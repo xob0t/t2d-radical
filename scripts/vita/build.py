@@ -102,10 +102,36 @@ def pack_command(radical, game):
             "--radical", str(radical), "--out", str(TEXTURE_PACK.parent)] + game
 
 
+def run_console(a, radical):
+    """--run --console HOST: Radical's tools/vita-console/run.py on the console, inside its lock (rubinite-vita's
+    lock.py run vita-device). The host pins the texture pack staged there by its manifest's SHA-256."""
+    tool = radical / "tools" / "vita-console" / "run.py"
+    if not tool.is_file():
+        sys.exit(f"{radical} has no tools/vita-console/run.py: running on a console needs Radical's console tools "
+                 "(branch vita/console-tools)")
+    cmd = [sys.executable, "-I", str(tool), "--host", a.console, "game", "--vpk", str(VPK),
+           "--out", str(locate.WORK / "vita" / "console"), "--seconds", str(a.seconds)]
+    if a.frames is not None:
+        cmd += ["--frames", str(a.frames)]
+    for e in a.env:
+        cmd += ["--env", e]
+    if a.input:
+        cmd += ["--input", str(Path(a.input).resolve())]
+    cmd += ["--keep-cache"] if a.keep_cache else []
+    cmd += ["--clear-saves"] if a.clear_saves else []
+    stage = stage_data()
+    env = stage.console_lock_env(a.console)  # Radical's binding of the host to its lock file; .151 or a typo exits
+    lock = ["uv", "run", "tools/downgrade/lock.py", "run", "vita-device", f"t2d-radical: game run on {a.console}",
+            "--wait", "3600", "--"]
+    sys.exit(subprocess.run(lock + cmd, cwd=stage.rubinite(), env=env).returncode)
+
+
 def run(a):
     radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)
     if not VPK.is_file():
         sys.exit(f"no {VPK}: build it first (python -I scripts/vita/build.py)")
+    if a.console:
+        return run_console(a, radical)
     bash = shutil.which("bash")
     if not bash:
         sys.exit("no bash on PATH (Git Bash runs Radical's tools/recovered/vita_emu.sh)")
@@ -172,6 +198,8 @@ def main(argv=None):
     ap.add_argument("--frames", type=int)
     ap.add_argument("--seconds", type=int, default=120)
     ap.add_argument("--instance", type=int, default=44)
+    ap.add_argument("--console", metavar="HOST",
+                    help="with --run: run on this PS Vita console (its address; no default) instead of Vita3K")
     ap.add_argument("--env", action="append", default=[], metavar="RADICAL_NAME=value")
     ap.add_argument("--keep-cache", action="store_true", help="keep the previous run's GXP shader cache")
     ap.add_argument("--input", help="an input script (Radical's runtime/input/script.cpp) for the run")
@@ -185,8 +213,8 @@ def main(argv=None):
             sys.exit("--run takes no stages and no build options")
         run(a)
     else:
-        if a.frames is not None or a.env or a.keep_cache or a.input or a.clear_saves:
-            sys.exit("--frames, --env, --input, --clear-saves and --keep-cache are for --run")
+        if a.frames is not None or a.env or a.keep_cache or a.input or a.clear_saves or a.console:
+            sys.exit("--frames, --env, --input, --clear-saves, --keep-cache and --console are for --run")
         build(a, rest)
 
 
