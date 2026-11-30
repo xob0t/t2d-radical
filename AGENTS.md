@@ -20,4 +20,4 @@ This repo is the T2D port on Radical. Radical (`xob0t/radical`, checked out at `
 
 - No game files: no assets, dumped data, recovered or decompiled code, pages or manifests built from the game. Output goes under `work/`, which is gitignored.
 - Code copied from t2d-no-fate-vita (MIT) is credited in the file and in `THIRD_PARTY_NOTICES`. That repo stays read-only.
-- Every tool that reads the game first runs Radical's ownership check: a Valve-signed `steam_api64.dll` and the expected game build.
+- Tools that read the game run Radical's ownership check automatically. Don't check signatures by hand.
