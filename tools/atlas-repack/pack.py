@@ -71,6 +71,7 @@ import io
 import json
 import os
 import re
+import stat
 import struct
 import sys
 import time
@@ -138,7 +139,11 @@ def inputs_record(build, pngs, asm_bytes, scenes_bytes, passes, options):
 
 
 def reusable(out, inputs, tp_manifest=None):
-    """None if the pack in `out` was built from `inputs` and is still what its report says; otherwise why not."""
+    """None if the pack in `out` was built from `inputs` and is still what its report says; otherwise why not. Its
+    manifest must be the one the report records, and every container that manifest lists must be a regular file in
+    `out` of the size it gives (a missing or cut container is a pack Radical doesn't open). The containers' bytes aren't
+    hashed here: the read-back check covered them when the pack was built, and scripts/vita/stage_data.py checks every
+    page's SHA-256 before it sends anything."""
     try:
         report = json.loads((out / 'report.json').read_text(encoding='utf-8'))
     except (OSError, ValueError) as e:
@@ -150,14 +155,27 @@ def reusable(out, inputs, tp_manifest=None):
         keys = sorted(k for k in set(recorded) | set(inputs) if recorded.get(k) != inputs.get(k))
         return 'it was built from other inputs: ' + ', '.join(keys)
     try:
-        digest = sha256_hex((out / MANIFEST).read_bytes())
+        data = (out / MANIFEST).read_bytes()
     except OSError:
         return f'no {MANIFEST}'
-    if digest != report.get('manifest_sha256'):
+    if sha256_hex(data) != report.get('manifest_sha256'):
         return f'its {MANIFEST} is not the one its report.json records'
     check = report.get('check')
     if not isinstance(check, dict) or check.get('mismatched') != 0:
         return "its read-back check didn't run or didn't pass"
+    try:
+        containers = read_manifest(data)[4]
+    except (AssertionError, ValueError, struct.error, UnicodeDecodeError, IndexError) as e:
+        return f'its {MANIFEST} is not one this packer reads ({e.__class__.__name__})'
+    for name, size in containers:
+        try:
+            st = os.lstat(out / name)
+        except OSError:
+            return f'its container {name} is missing'
+        if not stat.S_ISREG(st.st_mode):
+            return f'its container {name} is not a regular file'
+        if st.st_size != size:
+            return f'its container {name} has {st.st_size} bytes, not the {size} its {MANIFEST} gives'
     if tp_manifest is not None:
         try:
             why = tp_manifest.check_source_proof((out / MANIFEST).read_bytes(), report.get('source_identity'))

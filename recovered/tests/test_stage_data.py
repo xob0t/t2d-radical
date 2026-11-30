@@ -575,6 +575,17 @@ class Container(unittest.TestCase):
         with self.assertRaises((SystemExit, FileNotFoundError)):
             stage.texture_pack_files(m, "manifest.bin", self.BUILD, 7)
 
+    def test_no_proof_names_format_7(self):
+        """radical#39's review, finding 8: a format 7 pack without its source proof is named as format 7."""
+        d = fresh("tp7-no-proof")
+        m = write_pack7(d, self.SOURCES, self.BODIES)
+        r = json.loads((d / "report.json").read_text(encoding="utf-8"))
+        del r["source_identity"]
+        (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
+        why = self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 7)
+        self.assertIn("format 7, and its report.json", why)
+        self.assertIn("no record of the source check", why)
+
 
 class SourceIdentity(unittest.TestCase):
     """radical#37's review, finding 2: from format 6 the engine checks only a source's size and XXH3-128, so the stager

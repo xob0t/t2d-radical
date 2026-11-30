@@ -444,8 +444,10 @@ class Reuse(unittest.TestCase):
 
     def built(self, name, inputs, mismatched=0):
         d = fresh(name)
-        (d / pack.MANIFEST).write_bytes(b'manifest bytes')
-        report = {'build': inputs['build'], 'inputs': inputs, 'manifest_sha256': hashlib.sha256(b'manifest bytes').hexdigest(),
+        decoded, rects = synthetic(seed=4, packs=1, rects=5)
+        write(d, decoded, rects, 'rgba4444')
+        data = (d / pack.MANIFEST).read_bytes()
+        report = {'build': inputs['build'], 'inputs': inputs, 'manifest_sha256': hashlib.sha256(data).hexdigest(),
                   'check': {'rects': 10, 'mismatched': mismatched}}
         (d / 'report.json').write_text(json.dumps(report), encoding='utf-8')
         return d
@@ -490,6 +492,27 @@ class Reuse(unittest.TestCase):
         d = self.built('reuse-no-report', inputs)
         (d / 'report.json').unlink()
         self.assertIn('report.json', pack.reusable(d, inputs))
+
+    def test_not_reused_without_its_container(self):
+        """radical#39's review, finding 6: the manifest and report alone don't make a pack; Radical opens every
+        container the manifest lists, of the size it gives, when it opens the pack."""
+        inputs = self.inputs()
+        d = self.built('reuse-container', inputs)
+        self.assertIsNone(pack.reusable(d, inputs))
+        box = d / pack.CONTAINER
+        body = box.read_bytes()
+        box.unlink()
+        self.assertIn(f'container {pack.CONTAINER} is missing', pack.reusable(d, inputs))
+        box.write_bytes(body[:-1])
+        self.assertIn(f'{len(body) - 1} bytes, not the {len(body)}', pack.reusable(d, inputs))
+        box.write_bytes(body + b'x')
+        self.assertIn('bytes, not the', pack.reusable(d, inputs))
+        box.unlink()
+        box.mkdir()
+        self.assertIn('not a regular file', pack.reusable(d, inputs))
+        box.rmdir()
+        box.write_bytes(body)
+        self.assertIsNone(pack.reusable(d, inputs))
 
 
 class RadicalVariable(unittest.TestCase):

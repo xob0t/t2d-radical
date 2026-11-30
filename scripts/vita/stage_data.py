@@ -309,8 +309,9 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
     except (ValueError, struct.error, UnicodeDecodeError) as e:
         sys.exit(f"{m}: not a texture pack manifest Radical's tools read: {e}")
     if why:
-        sys.exit(f"texture pack {folder}: format 6, and its report.json doesn't show each source's size, SHA-256 and "
-                 f"XXH3-128 were checked against the game's bytes ({why}); rebuild it with tools/atlas-repack/pack.py")
+        sys.exit(f"texture pack {folder}: format {tp_manifest.version_of(data)}, and its report.json doesn't show each "
+                 f"source's size, SHA-256 and XXH3-128 were checked against the game's bytes ({why}); rebuild it with "
+                 "tools/atlas-repack/pack.py")
     try:
         version = tp_manifest.version_of(data)
         pages, _, sources = tp_manifest.read(data)
@@ -332,15 +333,15 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
             sys.exit(f"{m}: file name {file!r} is not a plain, distinct file name")
         out.append((regular(folder / file), file))
         want[file] = None
-    bodies = {}
-    bad = tp_manifest.verify_pack(folder, data, decompress, bodies)
+    digests = {}  # each file's SHA-256, hashed from the bytes its pages were checked in (one page held at a time)
+    bad = tp_manifest.verify_pack(folder, data, decompress, digests)
     if bad:
         i, why = bad[0]
         p = pages[i]
         sys.exit(f"{m}: page {i}: {why} (the manifest says {p['stored']} bytes{', LZ4' if p['codec'] else ''}); "
                  f"{len(bad)} pages fail; nothing was sent")
     for file, _size in listed:
-        want[file] = hashlib.sha256(bodies[file]).hexdigest()  # the bytes its pages were checked in
+        want[file] = digests[file]  # the bytes its pages were checked in
     boxes = f" in {len(listed)} container{'s' if len(listed) != 1 else ''}" if version >= 7 else ""
     print(f"texture pack {m}: format {version}, {len(sources)} sources, {len(pages)} pages{boxes}, "
           f"{sum(p['bytes'] for p in pages) / 2**20:.1f} MiB of texels in "
