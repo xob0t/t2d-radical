@@ -29,12 +29,12 @@ python -I -B -m unittest discover -s tools/atlas-repack/tests
 2. **The ownership check**, before anything reads the game. `steam_api64.dll` must pass `radical.exe --check-steam-api`, and `GameAssembly.dll` and `global-metadata.dat` must be Steam build 24040403's, by SHA-256.
 3. **The frame table.** It reads `AssetsPack`'s static initialisers in Rewind's `Assembly-CSharp.dll`: 1,211 image rows and 60,324 frames. It reads them only from the recover stage's output whose provenance record (`work/recovered/rewind/provenance.json`) has stage `recover`, pack `t2d`, and the build the check just passed: its name and both SHA-256s. The record must also list the assembly's SHA-256. The assembly is read once, as a regular file, checked, and parsed from those bytes. A folder with no record, such as the Vita port's `work/recover/assemblies`, is refused, because nothing says which build it came from. `--asm` may name another recover stage's `assemblies/Assembly-CSharp.dll`, under the same rule. The standalone `frametable.py` goes through the same checks and writes only under `work/`.
 4. **The packs**: the twelve `TexturePackN` TextAssets, read from the game's `resources.assets`.
-5. **The pass declarations** (`programs.py`). `radical.exe --probe programs`, run hidden and silent for one frame, lists the install's programs by SHA-256. They must be the ones pinned for the build:
-   - `Unlit/NormalShader`: samples `_MainTex` at uv0.
-   - `Unlit/ColorTransformShader`: samples at uv0, and is independent of `_MainTex` while `_Color` is 0 in all four components. That is `BitmapData.fillRect`: `o0 = tex2D(_MainTex, uv) * _Color + _Coloff`.
-   - `Hidden/BlitCopy`: samples at uv0, for Radical's draw check.
+5. **The pass declarations** (`programs.py`). `radical.exe --probe programs`, run hidden and silent for one frame, lists the install's programs: the DXBC's SHA-256, and the Cg digests of the programs Radical runs for them on GXM (Radical's `docs/texture-pack.md`, "Why the Cg digests"). Both must be the ones pinned:
+   - `Unlit/NormalShader`: samples `_MainTex` at uv0, and uses uv0 for nothing else.
+   - `Unlit/ColorTransformShader`: the same, and is independent of `_MainTex` while `_Color` is 0 in all four components. That is `BitmapData.fillRect`: `o0 = tex2D(_MainTex, uv) * _Color + _Coloff`.
+   - `Hidden/BlitCopy`: the same through `_MainTex_ST`, for Radical's draw check.
 
-   `Unlit/CRTShader` samples at coordinates it computes and isn't declared. The semantics come from the port's reading of the game's programs (`t2d-no-fate-vita/docs/shaders.md`).
+   Format 3's `kSamplesUV0` covers every use of uv0: no other output, interpolant or texture reads it. That was checked on 2026-11-30 for all three passes against the DXBC's disassembly (d3dcompiler_47, through t2d-no-fate-vita's `tools/downgrade/shaders/extract.py`, kept in `work/`) and against Radical's Cg ports. In each vertex program the position comes from POSITION and the constants alone, and TEXCOORD0 is read once: `mov o1.xy, v1.xyxx` (NormalShader and ColorTransformShader, which share it), or `mad o1.xy, v1.xyxx, cb0[2].xyxx, cb0[2].zwzz` (BlitCopy's `_MainTex_ST`). In each fragment program that interpolant is read once, by `sample ..., v1.xyxx, t0, s0` (`_MainTex` and its sampler, the only texture), whose result goes to the output alone or through `* _Color` (BlitCopy) or `* _Color + _Coloff` (ColorTransformShader). `programs.py` quotes these lines. A change to one of Radical's Cg ports changes its digest, and the build stops until the new program is checked and pinned. `Unlit/CRTShader` samples at coordinates it computes and isn't declared.
 6. **The scene data**: the Vita port's `tools/downgrade/atlas/scenes.json`, read in place. It lists which images each scene draws, from the port's static analysis.
 7. **Placement: pages are tori.**
    - Every rect goes into its page at its place in the pack modulo the page's size, and every page side is a power of two that divides 4096. Radical samples the page with Repeat and scales the UVs by a power of two, which is exact. Every sample therefore reads the very texels, with the very weights, it would in the pack, at any scale or rotation, point or bilinear.
@@ -44,8 +44,8 @@ python -I -B -m unittest discover -s tools/atlas-repack/tests
    - Pages are 256×256 (`--page`). A rect too big for that gets the smallest power-of-two page it fits, up to 4096.
    - The port's skyline packer and transparent padding are gone: frames can't move.
 8. **Output**, in `work/texture-pack/<format>/` (`--out` must be under `work/`):
-   - `manifest.bin`: Radical's manifest, format 2. Each pack is named by the SHA-256 and size of its PNG bytes, with edge Repeat. It lists every frame rect with its page and border, every page's file and SHA-256, and the three pass declarations.
-   - `pNNN.bin`: the pages, raw texels. RGBA 4444 is GXM's `U4U4U4U4_ABGR` layout; RGBA8 is exact. Rows run bottom first.
+   - `manifest.bin`: Radical's manifest, format 3. Each pack is named by the SHA-256 and size of its PNG bytes, with edge Repeat. It lists every frame rect with its page and border, every page's file and SHA-256, and the three pass declarations with their Cg digests.
+   - `pNNN.bin`: the pages, raw texels. RGBA 4444 is GXM's `U4U4U4U4_ABGR` layout; RGBA8 is exact. Rows run bottom first. Every `p<digits>.bin` an earlier run left that the new manifest doesn't name is removed. Before, the cleanup read three characters of the name, so it kept stale pages from p1000 on, and names like p0001.bin.
    - `report.json` and `memory.md`.
 9. **Read-back check.** Every rect of every pack, with its border, is read back through the manifest and the written pages as tori. It is compared byte for byte with its pack read with Repeat, rounded for RGBA 4444. Any difference stops the run.
 
@@ -117,7 +117,7 @@ These runs were made on 2026-11-30 with Radical's texture substitution (xob0t/ra
 | RGBA 4444 | Hidden/BlitCopy | the same, against the pack rounded to 4 bits | about 40 s |
 | RGBA8 | Unlit/NormalShader | the same | 46 s |
 
-**On Vita3K** (green, instance 42, under its lock; Radical's `tools/vita-engine/emu.sh --data t2d`, run `20261130-054437-i42`): the data was staged with `scripts/vita/stage_data.py`, and the RGBA 4444 pack with Radical's `tools/texture-pack/stage.sh`. The engine probe's `texture-pack` step drew all 197 frames of pack 0 in all 16 variants from RGBA 4444 pages through GXM, into a 1024² target in tiles: identical to the pack uploaded as RGBA 4444 in every variant, with every draw sent to a page. The step's synthetic cases pass too, among them A, B, A, B in one scene under a one-page budget: each page loaded once, no eviction. 118 probe checks passed, 0 failed.
+**On Vita3K** (green, instance 42, under its lock; Radical's `tools/vita-engine/emu.sh --data t2d`, run `20261130-064533-i42`, 2026-11-30, after the third review's fixes): the data was staged with `scripts/vita/stage_data.py`, and the RGBA 4444 pack with Radical's `tools/texture-pack/stage.sh`. The engine probe's `texture-pack` step drew all 197 frames of pack 0 in all 16 variants from RGBA 4444 pages through GXM, into a 1024² target in tiles: identical to the pack uploaded as RGBA 4444 in every variant, with every draw sent to a page. The step's synthetic cases pass too, among them A, B, A, B in one scene under a one-page budget (each page loaded once, no eviction), and a declaration whose Cg digests aren't the programs GXM runs, whose draws decode. The pack's BlitCopy declaration carries the Cg digests the build computed on PC, and GXM's programs matched them: every draw of the check went to a page. 152 probe checks passed, 0 failed.
 
 **In the game** (`RADICAL_FIXED_DT=1`, this repo's input scripts):
 
@@ -128,7 +128,7 @@ These runs were made on 2026-11-30 with Radical's texture substitution (xob0t/ra
   - Memory at the end: off, 769.4 MiB of Texture2D on the device and 1,204 MiB private. With pages, 1.4 MiB of Texture2D plus 160 pages, 56.8 MiB on PC (RGBA 4444 is expanded to RGBA8 there, so 28 MiB on a Vita), and 362 MiB private. Frame work p50 0.23 ms.
 - **Desert Town under an 8 MiB budget** (`--texture-budget 8`):
   - The peak was 8.0 MiB, resident and in flight, as the device allocates it, with 0 loads over budget, for both RGBA8 and RGBA 4444.
-  - The level draws from about 18 to 25 MiB a window, so pages thrash: 50,937 loads and 50,920 evictions. Frame work p50 rose to 45 ms (RGBA8) and 35 ms (RGBA 4444), mostly SHA-256 of reloaded pages.
+  - The level draws from about 18 to 25 MiB a window, so pages thrash. After the third review's eviction fix (a load waits for frees already in flight instead of evicting more), 39,514 loads and 39,489 evictions, with 21,618 waits for the GPU, for both formats. Before it, 50,937 loads and 50,920 evictions. The 3,100 frames took 260 s (RGBA8) and 100 s (RGBA 4444), mostly reloading and hashing pages.
   - The shots are unchanged: RGBA8 under the budget is identical to off, and RGBA 4444 under the budget is identical to RGBA 4444 without one.
 
 ## What's left

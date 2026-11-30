@@ -64,8 +64,9 @@ def synthetic(seed=7, packs=2, rects=60):
     return decoded, rects_
 
 
-PASSES = [(bytes([1]) * 32, bytes([2]) * 32, programs.SAMPLES_UV0, 0, ''),
-          (bytes([1]) * 32, bytes([3]) * 32, programs.SAMPLES_UV0 | programs.ZERO_INDEPENDENT, 15, '_Color')]
+PASSES = [(bytes([1]) * 32, bytes([2]) * 32, bytes([4]) * 32, bytes([5]) * 32, programs.SAMPLES_UV0, 0, ''),
+          (bytes([1]) * 32, bytes([3]) * 32, bytes([4]) * 32, bytes([6]) * 32,
+           programs.SAMPLES_UV0 | programs.ZERO_INDEPENDENT, 15, '_Color')]
 
 
 def write(out, decoded, rects, fmt, border=1):
@@ -244,9 +245,32 @@ class Guards(unittest.TestCase):
         self.assertEqual(port.inside_work(pack.WORK / 'x'), (pack.WORK / 'x').resolve())
 
     def test_every_declaration_is_pinned(self):
-        for build, pins in programs.PINNED.items():
-            for name, *_ in programs.DECLARED:
-                self.assertIn(name, pins, build)
+        for table in (programs.PINNED, programs.PINNED_CG):
+            for build, pins in table.items():
+                for name, *_ in programs.DECLARED:
+                    self.assertIn(name, pins, build)
+        self.assertEqual(sorted(programs.PINNED), sorted(programs.PINNED_CG))
+
+
+class Cleanup(unittest.TestCase):
+    def test_pages_an_earlier_run_left_go_whatever_their_number(self):
+        # p1000.bin and up: a name with four digits, which the earlier cleanup read as p100 and kept.
+        decoded, rects = synthetic(seed=11, packs=1, rects=4)
+        out = fresh('cleanup')
+        # p0001.bin, p7.bin: names the earlier cleanup's three-character slice kept too.
+        stale = ['p999.bin', 'p1000.bin', 'p1757.bin', 'p12345.bin', 'p0001.bin', 'p7.bin']
+        for name in stale:
+            (out / name).write_bytes(b'stale')
+        (out / 'notes.bin').write_bytes(b'not a page')
+        (out / 'p01x.bin').write_bytes(b'not a page name')
+        pages = write(out, decoded, rects, 'rgba8')
+        want = {pack.page_name(p) for p in range(len(pages))}
+        self.assertLess(len(pages), 999)
+        left = {f.name for f in out.glob('p*.bin')}
+        self.assertEqual(left, want | {'p01x.bin'})
+        self.assertTrue((out / 'notes.bin').exists())
+        names = [name for name, *_ in pack.read_manifest((out / pack.MANIFEST).read_bytes())[0]]
+        self.assertEqual(set(names), want)
 
 
 if __name__ == '__main__':

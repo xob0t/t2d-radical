@@ -2,24 +2,38 @@
 are the ones the declarations were written for.
 
 Radical redirects a draw from a stand-in to a page only through a pass the manifest declares (Radical's
-runtime/render/texture_pack_manifest.h, docs/texture-pack.md). A declaration names a pair of the game's programs
-by SHA-256 and says what the port knows about them, from the programs' disassembly (t2d-no-fate-vita's
-docs/shaders.md, "Where they come from"):
+runtime/render/texture_pack_manifest.h, docs/texture-pack.md, format 3). A declaration names a pair of the game's
+programs by SHA-256, and the pair of Cg programs Radical runs for them on GXM by their Cg digests, and says what the
+port knows about both. kSamplesUV0 covers every use of _MainTex and of the mesh's uv0 in the pass: _MainTex is sampled
+once, with its own sampler, at an interpolant the vertex program writes from TEXCOORD0 (as it is, or through
+_MainTex_ST); uv0 reaches nothing else, neither the position nor another interpolant nor another texture's
+coordinate; and the output depends on _MainTex only through that sample.
 
-  Unlit/NormalShader          o0 = tex2D(_MainTex, uv): it samples _MainTex once, with its own sampler, at the
-                              vertex program's TEXCOORD0, which is the mesh's uv0 as it is (no _MainTex_ST).
-  Unlit/ColorTransformShader  o0 = tex2D(_MainTex, uv) * _Color + _Coloff, all four channels; the same vertex
-                              program. So it samples as NormalShader does, and with _Color 0 in all four
-                              components the output is _Coloff whatever the texture holds (BitmapData.fillRect).
-  Hidden/BlitCopy             Unity's: tex2D(_MainTex, TRANSFORM_TEX(uv, _MainTex)) * _Color. It samples at uv0
-                              when _MainTex_ST is the identity, which Radical requires of any pass reading it.
+Checked on 2026-11-30 against the disassembly of the game's DXBC (d3dcompiler_47's D3DDisassemble, through
+t2d-no-fate-vita's tools/downgrade/shaders/extract.py; output kept in work/) and against Radical's Cg ports
+(runtime/render/vita_programs.cpp):
+
+  Unlit/NormalShader          vs: o0 (SV_POSITION) from v0 (POSITION) and cb0/cb1 alone; `mov o1.xy, v1.xyxx`,
+                              v1 = TEXCOORD0, its only use. ps: `sample o0, v1.xy, t0, s0`, v1's only use; t0/s0
+                              are _MainTex and its sampler, the only texture. Cg: o_texcoord = texcoord;
+                              tex2D(_MainTex, texcoord).
+  Unlit/ColorTransformShader  vs: NormalShader's (the same DXBC). ps: `sample r0, v1.xy, t0, s0` then
+                              `mad o0, r0, cb0[2] (_Color), cb0[3] (_Coloff)`: v1 and t0 used once each; with _Color 0
+                              in all four components the output is _Coloff whatever the texture holds
+                              (BitmapData.fillRect). Cg: saturate(tex2D(_MainTex, texcoord) * _Color + _Coloff), the
+                              same uses (saturate is D3D11's UNORM clamp, and keeps the independence).
+  Hidden/BlitCopy             vs: o0 from v0 alone; `mad o1.xy, v1.xy, cb0[2].xy, cb0[2].zw` (_MainTex_ST), v1's
+                              only use. ps: `sample r0, v1.xy, t0, s0` then `mul o0, r0, cb0[3]` (_Color).
+                              Cg: texcoord * _MainTex_ST.xy + _MainTex_ST.zw; tex2D(_MainTex, texcoord) * _Color.
                               Declared for Radical's draw check (--probe texture-pack draws with it).
 
 Unlit/CRTShader samples at coordinates it computes, and isn't declared: its draws decode their source (it only ever
 draws the camera's render texture).
 
-The digests are Steam build 24040403's. read() asks Radical for the install's (radical.exe --probe programs, hidden
-and silent) and the build fails if they aren't these: a declaration must not name programs it wasn't written for.
+The DXBC digests are Steam build 24040403's; the Cg digests are those of Radical's Cg ports as Radical computes them
+(radical.exe --probe programs prints both). read() asks Radical for the install's and the build fails if any isn't
+pinned here: a declaration must not name programs it wasn't checked against. A change to one of Radical's Cg ports
+changes its digest, and the pack can't be built until the port's program is checked again and its digest pinned.
 """
 
 import csv
@@ -51,15 +65,31 @@ PINNED = {
 }
 
 
+# Radical's Cg ports of the declared passes (runtime/render/vita_programs.cpp, at xob0t/radical PR #22): the vertex
+# and fragment Cg digests radical.exe --probe programs prints for build 24040403's variants (the digest covers the
+# port's source, its defines and the binding layout, which come from the game's reflection data).
+PINNED_CG = {
+    'Steam build 24040403': {
+        'Unlit/NormalShader': ('e576a4c111c49403d2fd4e5dad0d0bc3721ae6ff0b2d35313e0c0a4478ebab7a',
+                               'e01c0d242076537e5958d6032653cb435454035d878e6db616d941f6b54b677f'),
+        'Unlit/ColorTransformShader': ('e576a4c111c49403d2fd4e5dad0d0bc3721ae6ff0b2d35313e0c0a4478ebab7a',
+                                       '1926ba1934736d4d6e467a332f141f9ddb442aca21a11dfca2701b6888dd099d'),
+        'Hidden/BlitCopy': ('b8179f83d7ac33aed48c85872d2a22b8c4b7330d211eefa7a07f0e04297f384f',
+                            '6c97234b94d30570bee26a952a4fa65d18d59ee7879a686e790380317e633996'),
+    },
+}
+
+
 class Mismatch(Exception):
     pass
 
 
 def read(game, build, radical=None, schemas=None, timeout=300):
-    """The declarations, as (vs, ps, kind, mask, property) with digests as bytes, after checking that the install's
-    programs are the pinned ones. Runs radical.exe --probe programs (hidden, silent, one frame) in work/programs."""
-    pinned = PINNED.get(build)
-    if not pinned:
+    """The declarations, as (vs, ps, cg_vs, cg_ps, kind, mask, property) with digests as bytes, after checking that
+    the install's programs and Radical's Cg programs for them are the pinned ones. Runs radical.exe --probe programs
+    (hidden, silent, one frame) in work/programs."""
+    pinned, pinned_cg = PINNED.get(build), PINNED_CG.get(build)
+    if not pinned or not pinned_cg:
         raise Mismatch(f'no program digests pinned for {build}')
     root = port.radical_root(radical)
     exe = port.radical_exe(radical)
@@ -82,11 +112,16 @@ def read(game, build, radical=None, schemas=None, timeout=300):
     with open(tsv, encoding='utf-8', newline='') as fh:
         for row in csv.DictReader(fh, delimiter='\t'):
             if row['pass'] == '0' and row['keywords'] == '':
-                found[row['shader']] = (row['vertex_sha256'], row['fragment_sha256'])
+                found[row['shader']] = ((row['vertex_sha256'], row['fragment_sha256']),
+                                        (row.get('vertex_cg_sha256', ''), row.get('fragment_cg_sha256', '')))
     out = []
     for name, kind, mask, prop in DECLARED:
-        if found.get(name) != pinned[name]:
-            raise Mismatch(f'{name}: the install has programs {found.get(name)}, the declaration was written for {pinned[name]}')
-        vs, ps = pinned[name]
-        out.append((bytes.fromhex(vs), bytes.fromhex(ps), kind, mask, prop))
+        dxbc, cg = found.get(name, (None, None))
+        if dxbc != pinned[name]:
+            raise Mismatch(f'{name}: the install has programs {dxbc}, the declaration was written for {pinned[name]}')
+        if cg != pinned_cg[name]:
+            raise Mismatch(f"{name}: Radical's Cg programs for it are {cg}, the declaration was checked against "
+                           f'{pinned_cg[name]}: check the changed port (runtime/render/vita_programs.cpp) and pin it')
+        (vs, ps), (cg_vs, cg_ps) = pinned[name], pinned_cg[name]
+        out.append((bytes.fromhex(vs), bytes.fromhex(ps), bytes.fromhex(cg_vs), bytes.fromhex(cg_ps), kind, mask, prop))
     return out

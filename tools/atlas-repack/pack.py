@@ -1,6 +1,6 @@
 # ruff: noqa: N806, UP031
 """Repacks Terminator 2D: NO FATE's twelve 4096x4096 texture packs into small pages, and writes the texture pack
-Radical's texture substitution reads (Radical's runtime/render/texture_pack.h and docs/texture-pack.md, format 2).
+Radical's texture substitution reads (Radical's runtime/render/texture_pack.h and docs/texture-pack.md, format 3).
 
 The scheme (frames grouped by the scenes that draw them, so a scene draws from few pages) and the read-back check
 are the T2D Vita port's (t2d-no-fate-vita, tools/downgrade/atlas/repack.py at 5a6af17, MIT, (c) 2026 xob0t;
@@ -27,7 +27,7 @@ After writing, every rect and its border is read back through the manifest and t
 compared with its pack (rounded to 4 bits per channel for RGBA 4444) byte for byte; a difference stops the run.
 
 Outputs, in --out (under this repo's work/; default work/texture-pack/<format>):
-  manifest.bin   the texture pack's manifest (Radical's format 2, runtime/render/texture_pack_manifest.h)
+  manifest.bin   the texture pack's manifest (Radical's format 3, runtime/render/texture_pack_manifest.h)
   pNNN.bin       pages, raw texels
   report.json, memory.md   pages and bytes per scene
 
@@ -44,6 +44,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import struct
 import sys
 import time
@@ -66,7 +67,7 @@ WORK = port.WORK
 
 MB = 1024 * 1024
 LANGS = ('CNS', 'CNT', 'JP', 'KR')
-MAGIC, VERSION = b'RDTXPACK', 2
+MAGIC, VERSION = b'RDTXPACK', 3
 TEXEL_FORMATS = {'rgba4444': 1, 'rgba8': 2}
 EDGE_REPEAT = 2  # the border past a pack's edge holds its other side, as Repeat reads it
 MANIFEST = 'manifest.bin'
@@ -269,6 +270,8 @@ def page_name(i):
     return 'p%03d.bin' % i
 
 
+PAGE_FILE = re.compile(r'p[0-9]+\.bin')  # every name page_name() makes, and only those
+
 def write_if_changed(path, data):
     if path.exists() and path.read_bytes() == data:
         return
@@ -278,18 +281,18 @@ def write_if_changed(path, data):
 
 
 def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes):
-    """Radical's texture pack manifest, format 2 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
-    pack_rects: per pack, its rects (dicts with x, y, w, h, page); sizes: per pack, (w, h); passes: (vs, ps, kind,
-    mask, property)."""
+    """Radical's texture pack manifest, format 3 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
+    pack_rects: per pack, its rects (dicts with x, y, w, h, page); sizes: per pack, (w, h); passes: (vs, ps, cg_vs,
+    cg_ps, kind, mask, property): the DXBC's SHA-256 and the Cg digests of the programs Radical runs on GXM."""
     out = bytearray(MAGIC + struct.pack('<IIIII', VERSION, len(pngs), len(pages), len(passes), 0))
     for p, (w, h) in enumerate(pages):
         data = page_bytes[p]
         name = page_name(p).encode()
         out += struct.pack('<H', len(name)) + name
         out += struct.pack('<HHB3xI', w, h, TEXEL_FORMATS[fmt], len(data)) + sha256(data)
-    for vs, ps, kind, mask, prop in passes:
+    for vs, ps, cg_vs, cg_ps, kind, mask, prop in passes:
         name = prop.encode('ascii')
-        out += vs + ps + struct.pack('<BBH', kind, mask, len(name)) + name
+        out += vs + ps + cg_vs + cg_ps + struct.pack('<BBH', kind, mask, len(name)) + name
     for k in sorted(pngs):
         rects = sorted(pack_rects[k], key=lambda r: (r['x'], r['y'], r['w'], r['h']))
         w, h = sizes[k]
@@ -300,8 +303,8 @@ def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes):
 
 
 def read_manifest(data):
-    """manifest() back: (pages, passes, sources). pages: (name, w, h, format, bytes, sha256); passes: (vs, ps, kind,
-    mask, property); sources: (size, sha256, w, h, edge, rects) with rects (x, y, w, h, page, border)."""
+    """manifest() back: (pages, passes, sources). pages: (name, w, h, format, bytes, sha256); passes: (vs, ps, cg_vs,
+    cg_ps, kind, mask, property); sources: (size, sha256, w, h, edge, rects) with rects (x, y, w, h, page, border)."""
     assert data[:8] == MAGIC, 'not a texture pack manifest'
     version, nsources, npages, npasses, flags = struct.unpack_from('<IIIII', data, 8)
     assert version == VERSION and flags == 0
@@ -316,10 +319,10 @@ def read_manifest(data):
         pages.append((name, w, h, tf, size, data[pos : pos + 32]))
         pos += 32
     for _ in range(npasses):
-        vs, ps = data[pos : pos + 32], data[pos + 32 : pos + 64]
-        kind, mask, n = struct.unpack_from('<BBH', data, pos + 64)
-        passes.append((vs, ps, kind, mask, data[pos + 68 : pos + 68 + n].decode('ascii')))
-        pos += 68 + n
+        vs, ps, cg_vs, cg_ps = (data[pos + 32 * i : pos + 32 * (i + 1)] for i in range(4))
+        kind, mask, n = struct.unpack_from('<BBH', data, pos + 128)
+        passes.append((vs, ps, cg_vs, cg_ps, kind, mask, data[pos + 132 : pos + 132 + n].decode('ascii')))
+        pos += 132 + n
     for _ in range(nsources):
         (size,) = struct.unpack_from('<Q', data, pos)
         digest = data[pos + 8 : pos + 40]
@@ -383,8 +386,10 @@ def write_pack(out, rects, decoded, pngs, fmt, page, border, passes, open_pages=
         data = encode_values(pg.vals, fmt)
         page_bytes.append(data)
         write_if_changed(out / page_name(p), data)
+    # Every page file an earlier run left that this manifest doesn't name (p1000.bin and up included).
+    names = {page_name(p) for p in range(len(pages))}
     for f in out.glob('p*.bin'):
-        if f.name[1:4].isdigit() and int(f.name[1:4]) >= len(pages):
+        if PAGE_FILE.fullmatch(f.name) and f.name not in names:
             f.unlink()
     pack_rects = collections.defaultdict(list)
     for r in rects:
