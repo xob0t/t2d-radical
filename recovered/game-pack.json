@@ -5,7 +5,6 @@
     "install": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Terminator 2D NO FATE",
     "binary": "GameAssembly.dll",
     "metadata": "Terminator 2D NO FATE_Data/il2cpp_data/Metadata/global-metadata.dat",
-    "steam_api": "Terminator 2D NO FATE_Data/Plugins/x86_64/steam_api64.dll",
     "builds": [
       {
         "name": "Steam build 24040403",

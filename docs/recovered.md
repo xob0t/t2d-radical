@@ -46,7 +46,7 @@ The pipeline is Radical's (`tools/recovered/build.py`, Radical's `docs/recovered
 
 | Pack entry | T2D's |
 | --- | --- |
-| `game` | the Steam install, `GameAssembly.dll` and `Terminator 2D NO FATE_Data/il2cpp_data/Metadata/global-metadata.dat`, the installed `Plugins/x86_64/steam_api64.dll`; one known build, Steam build 24040403 (depot 1718464, manifest 503866610356912072), by the SHA-256 pair the T2D Vita port's `tools/downgrade/doctor.py` uses |
+| `game` | the Steam install, `GameAssembly.dll` and `Terminator 2D NO FATE_Data/il2cpp_data/Metadata/global-metadata.dat`; one known build, Steam build 24040403 (depot 1718464, manifest 503866610356912072), by the SHA-256 pair the T2D Vita port's `tools/downgrade/doctor.py` uses |
 | `toolchain` | from the T2D Vita port (`${T2D_PORT}`): its Rewind fork and the 6000.0.60f1 signature library, its repair engine (`tools/downgrade/repairs`), Mono.Cecil 0.10.0-beta6, and its Unity 6000.0.60f1 extraction |
 | `rules` | the port's rules (`tools/downgrade/repairs/rules/*.cs`), then this repo's (`recovered/rules/*.cs`) |
 | `pass_sources` | `recovered/passes/Platform.cs` |
@@ -54,11 +54,13 @@ The pipeline is Radical's (`tools/recovered/build.py`, Radical's `docs/recovered
 | Assembly-CSharp | every rule not named `InControl_*`; the pass `Platform`; forbids `Steamworks` and P/Invokes into `steam_api*` |
 | InControl | the rules named `InControl_*` (only with `--recovered InControl`); replaced by `recovered/incontrol`, against mscorlib, System, System.Core, netstandard, UnityEngine.CoreModule and UnityEngine.InputLegacyModule; Assembly-CSharp must bind to it |
 
-`recovered/build.py` runs Radical's `build.py` with that pack and this repo's `work/`, with `T2D_PORT` set. It finds Radical and the port as `scripts/locate.py` says: `RADICAL_ROOT` and `T2D_PORT`, or the sibling checkouts `../radical` and `../t2d-no-fate-vita`. A clean x64 build takes about 6 minutes: about 1 minute to repair and link, and 2 minutes for each of the two il2cpp passes (the C++ object cache makes the second cheaper).
+The pack doesn't say where `steam_api64.dll` is: Radical checks `Terminator 2D NO FATE_Data/Plugins/x86_64/steam_api64.dll`, beside the metadata, and no pack can point it elsewhere.
+
+`recovered/build.py` runs Radical's `build.py` with that pack and this repo's `work/`, with `T2D_PORT` set. It finds Radical and the port as `scripts/locate.py` says: `RADICAL_ROOT` and `T2D_PORT`, or the sibling checkouts `../radical` and `../t2d-no-fate-vita`. Radical must have pipeline API 2 (its `tools/api.json`) and a `build/radical.exe` that `ninja -n` finds up to date; the wrapper prints which checkout it took, and writes this repo's, Radical's and the port's revisions to `work/recovered/sources.json`. `--pack` and `--work` are the wrapper's, and it refuses them in any spelling, abbreviations included. A clean x64 build takes about 6 minutes: about 1 minute to repair and link, and 2 minutes for each of the two il2cpp passes (the C++ object cache makes the second cheaper).
 
 ```
 python -I recovered/build.py                                        # all stages, from the game
-python -I recovered/build.py --rewind-output <port>/work/recover/assemblies    # from the port's Rewind output
+python -I recovered/build.py --rewind-output <other work>/recovered/rewind   # an earlier checked recovery
 python -I recovered/build.py --recovered InControl                  # Rewind's InControl, repaired, instead of the replacement
 python -I recovered/build.py tools                                  # only the driver, for the tests
 python -I -m unittest discover -s recovered/tests                   # the platform pass and the replacement's reader
@@ -69,7 +71,7 @@ python -I <radical>/tools/recovered/compare.py run --work work --game "<T2D fold
     --input-script scripts/input/t2d-level1-pause.txt
 ```
 
-T2D's settings for il2cpp are Radical's defaults: null and bounds checks on, incremental GC at 3 ms; `--config Master` is ReleasePlus, T2D's. The game itself was built with MSVC 14.50, which the port has in `tools/external/msvc-14.50`; for behaviour the installed 14.44 is close enough. The port's `build_sigtest.py` `replay_msvc.py` can relink with 14.50 if a byte-level match is ever needed. The linked set holds 41 assemblies: the set the game ships minus `UnityEngine.dll`, `__Generated.dll` and `Steamworks.dll`. The port's `work/recover/assemblies` is Rewind's output from the same game files, Rewind build and library (`t2d-recover.txt` stamps it). `--rewind-output` copies only Assembly-CSharp, InControl and the assemblies they reference, 15 of the port's 44.
+T2D's settings for il2cpp are Radical's defaults: null and bounds checks on, incremental GC at 3 ms; `--config Master` is ReleasePlus, T2D's. The game itself was built with MSVC 14.50, which the port has in `tools/external/msvc-14.50`; for behaviour the installed 14.44 is close enough. The port's `build_sigtest.py` `replay_msvc.py` can relink with 14.50 if a byte-level match is ever needed. The linked set holds 41 assemblies: the set the game ships minus `UnityEngine.dll`, `__Generated.dll` and `Steamworks.dll`. `--rewind-output` takes only an earlier recover stage's output with its provenance record (Radical's `docs/recovered.md`), after the ownership check on the install, and copies only Assembly-CSharp, InControl and the assemblies they reference, 15 of Rewind's 44. The port's own `work/recover/assemblies` has no such record, so it is refused: nothing in it says which build it came from. Rewind takes about 30 s here, so a fresh recover is the way.
 
 The repair stage doesn't run the port's 2018.2 retargeting or its fold-back passes: Radical keeps Unity 6's engine and class libraries. Steamworks isn't repaired or built.
 
@@ -99,7 +101,7 @@ What the repair stage adds to the port's engine and rules for T2D:
   - `Delegates.cs`: an inlined `new D(target, method)`, written as stores to `Delegate`'s fields (with x64 addresses in `extra_arg`), becomes `newobj D(target, ldftn)`. 5 sites before the Steam removal, all in `SteamManager.OnEnable`, which is now a stub, so the pass finds none in this game.
   - `ArrayStores.cs`: `__ArraySetAt(arr, i, __frame())` after a struct is built into a local becomes `stelem`. 97 sites, in InControl's key table.
   - `Gate.cs`: the compile gate, with this repo's `recovered/gate.txt`.
-- **This repo's rules** (`recovered/rules`, in the port's style, pinned by hash, written from the native code read with Radical's `tools/recovered/disasm.py`). The Steam rules are retired. `SteamManager.cs` covered `Awake` and `OnEnable`. `Steamworks.cs` covered `InitEx`, `UTF8StringHandle`, `PtrToStringUTF8` and the `ByValArray(50)` marshaling that `Packsize.Test` checks. They existed only to make the real Steam work, and now the platform pass stubs those methods or leaves them out of the build. Git history keeps them.
+- **This repo's rules** (`recovered/rules`, in the port's style, pinned by hash, written from the native code read with Radical's `tools/recovered/disasm.py`). The Steam rules are retired. `SteamManager.cs` covered `Awake` and `OnEnable`. `Steamworks.cs` covered `InitEx`, `UTF8StringHandle`, `PtrToStringUTF8` and the `ByValArray(50)` marshaling that `Packsize.Test` checks. They existed only to make the real Steam work, and now the platform pass stubs those methods or leaves them out of the build. They never came to this repo: Radical's history keeps them, last as `tools/recovered/rules/SteamManager.cs` and `Steamworks.cs` at xob0t/radical 3054922, before #20 (acc9d44) removed them.
   - `MainMenu.cs`: `MainMenu.addFullScreenOption`, a silent error (divergence 10). The native code (0x1804E7BF0) does `add ebx, 0x10` on all three exits of the inlined `String.Equals` of the display state against `StageDisplayState.NORMAL`: the same object (0x1804E7DB0), a null or a length mismatch (0x1804E7DA4), and the characters compared (0x1804E7D67). Rewind kept only the last. On the other two the row's y and the return value stayed 0, and `MainMenu.showOptions` and `Game.pause` placed every row after it from 0. The rule moves the store before the compare. A scan of all 31 `String.Equals` sites in the repaired Assembly-CSharp (an inlined `String.Equals` or `op_Equality` whose fast paths skip code between the slow path's flag store and the flag's test) finds no other one, so this is a rule rather than a shape pass. The port has no rule for this method.
   - `InControl.cs`:
     - `InputDevice` ctor: `Guid.NewGuid()`.
