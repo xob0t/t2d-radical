@@ -25,6 +25,11 @@
     "rules/*.cs"
   ],
   "pass_sources": ["passes/*.cs"],
+  "vita": {
+    "title_id": "TNFR00001",
+    "title": "T2D: NO FATE (Radical)",
+    "data": "ux0:radical-data/t2d/Data"
+  },
   "gate": "gate.txt",
   "assemblies": [
     {

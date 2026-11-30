@@ -1,0 +1,95 @@
+"""Builds T2D for the PS Vita under Radical, and optionally runs it on Vita3K on green.
+
+    python -I scripts/vita/build.py [--game "<T2D folder>"] [--no-stage] [stage ...] [-- more options for build.py]
+    python -I scripts/vita/build.py --run [--frames N] [--seconds S] [--env RADICAL_NAME=value]... [--instance N]
+
+Building, in order:
+1. scripts/vita/stage_data.py: Radical's ownership check on the install (Valve's steam_api64.dll, Steam build 24040403),
+   then T2D's data folder and Radical's schemas to green's ux0:radical-data, where the pack's vita section says
+   (ux0:radical-data/t2d/Data). Nothing is sent if the check fails, and nothing that is already there unchanged.
+   --no-stage skips this step (the build itself makes the same ownership check before it reads the game).
+2. recovered/build.py --arch armv7: Radical's recovered-IL pipeline with this repo's game pack, for the Vita target
+   (Radical's docs/vita-game.md): repair, then UnityLinker and il2cpp.exe for 32-bit ARM, the package, and the VPK
+   compiled with vitasdk on green. Stages and other options are passed on (for example `link il2cpp package vpk` after
+   a PC build has made the repaired IL, or `--rewind-output <dir>`).
+The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk.
+
+--run runs that VPK headless on Vita3K on green under the shared instance lock (Radical's tools/recovered/vita_emu.sh;
+rubinite-vita's docs/console-queue.md), with --frames and --env passed to the game host's run.txt. The results go to
+work/vita/emu/<run>/: radical.log, icall-report.txt, screenshots and Vita3K's own log and screenshots.
+
+Every run is hidden and silent by construction: Vita3K runs headless on green, and its audio goes nowhere.
+"""
+
+import argparse
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+import locate  # noqa: E402
+
+VPK = locate.WORK / "recovered-build" / "armv7" / "vpk" / "radical_vita_game.vpk"
+
+
+def build(a, rest):
+    locate.radical(needs=("pipeline", "vita_target"))  # Radical's armv7 target (its docs/vita-game.md)
+    if not a.no_stage:
+        cmd = [sys.executable, "-I", str(HERE / "stage_data.py")] + (["--game", a.game] if a.game else [])
+        if subprocess.run(cmd).returncode != 0:
+            sys.exit("staging the data failed (see above); nothing was built")
+    cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"]
+    cmd += (["--game", a.game] if a.game else []) + list(a.stages) + rest
+    sys.exit(subprocess.run(cmd).returncode)
+
+
+def run(a):
+    radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)
+    if not VPK.is_file():
+        sys.exit(f"no {VPK}: build it first (python -I scripts/vita/build.py)")
+    bash = shutil.which("bash")
+    if not bash:
+        sys.exit("no bash on PATH (Git Bash runs Radical's tools/recovered/vita_emu.sh)")
+    cmd = [bash, str(radical / "tools" / "recovered" / "vita_emu.sh"), "--vpk", str(VPK),
+           "--out", str(locate.WORK / "vita" / "emu"), "--instance", str(a.instance), "--seconds", str(a.seconds)]
+    if a.frames is not None:
+        cmd += ["--frames", str(a.frames)]
+    for e in a.env:
+        cmd += ["--env", e]
+    if a.keep_cache:
+        cmd.append("--keep-cache")
+    sys.exit(subprocess.run(cmd).returncode)
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    rest = []
+    if "--" in args:
+        i = args.index("--")
+        args, rest = args[:i], args[i + 1:]
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
+    ap.add_argument("stages", nargs="*", help="recovered/build.py's stages (default: all, vpk included)")
+    ap.add_argument("--game", help="the T2D install (default: the pack's game.install)")
+    ap.add_argument("--no-stage", action="store_true", help="don't stage the data on green first")
+    ap.add_argument("--run", action="store_true", help="run the built VPK on Vita3K instead of building")
+    ap.add_argument("--frames", type=int)
+    ap.add_argument("--seconds", type=int, default=120)
+    ap.add_argument("--instance", type=int, default=44)
+    ap.add_argument("--env", action="append", default=[], metavar="RADICAL_NAME=value")
+    ap.add_argument("--keep-cache", action="store_true", help="keep the previous run's GXP shader cache")
+    a = ap.parse_args(args)
+    if a.run:
+        if a.stages or rest or a.no_stage:
+            sys.exit("--run takes no stages and no build options")
+        run(a)
+    else:
+        if a.frames is not None or a.env or a.keep_cache:
+            sys.exit("--frames, --env and --keep-cache are for --run")
+        build(a, rest)
+
+
+if __name__ == "__main__":
+    main()
