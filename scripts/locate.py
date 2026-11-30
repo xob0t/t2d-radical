@@ -33,7 +33,7 @@ WORK = REPO / "work"
 # tools/texture-pack/manifest.py source_proof and check_source_proof; 5 added LZ4 page files, 4 page groups), which
 # Radical must read. pipeline 3: Radical's pack.py reads the pack's vita section on every arch, PC builds too, and
 # 3 is the first to take its gc_time_slice_ms (an older one refuses the pack: "vita: unknown key").
-API = {"pipeline": 3, "run_harness": 1, "vita_target": 5, "texture_pack": 6}
+API = {"pipeline": 3, "run_harness": 1, "vita_target": 5, "texture_pack": 7}
 _reported = set()
 
 

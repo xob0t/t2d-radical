@@ -1,6 +1,6 @@
 # ruff: noqa: N806, UP031
 """Repacks Terminator 2D: NO FATE's twelve 4096x4096 texture packs into small pages, and writes the texture pack
-Radical's texture substitution reads (Radical's runtime/render/texture_pack.h and docs/texture-pack.md, format 5).
+Radical's texture substitution reads (Radical's runtime/render/texture_pack.h and docs/texture-pack.md, format 7).
 
 The scheme (frames grouped by the scenes that draw them, so a scene draws from few pages) and the read-back check
 are the T2D Vita port's (t2d-no-fate-vita, tools/downgrade/atlas/repack.py at 5a6af17, MIT, (c) 2026 xob0t;
@@ -27,6 +27,12 @@ docs/textures.md there). What changed for Radical:
     ("shared"), and of each language's fonts. The first draw from a page of a group has Radical read and check the
     group's other pages ahead, on a background thread (Radical's docs/texture-pack.md, "Loading ahead"). Frames no
     scene reaches are in no group.
+  - The pages are stored in one container, pages.bin (manifest format 7), each at an offset the manifest gives; the
+    engine opens it once and reads every page at its offset. On a PS Vita each file opened on the memory card cost
+    tens of milliseconds, and the pack was 1,759 files (docs/vita.md, "One container"). The container holds the pages
+    in the order they are read: group by group, in the manifest's order of groups, each group's pages in its own
+    order (the order Radical reads a group ahead in), a page in several groups with the first of them, and the pages
+    of no group last (--layout index: in the pages' order).
   - The game's files are read only after the ownership check (tools/port.py: Radical's radical.exe
     --check-steam-api on steam_api64.dll, and the known build's hashes). The frame table is read only from the
     Rewind output Radical's recover stage wrote for that build, by its provenance record (provenance.py).
@@ -36,8 +42,9 @@ decoded, to exactly the page's size), as a torus, and compared with its pack (ro
 4444) byte for byte; a difference stops the run.
 
 Outputs, in --out (under this repo's work/; default work/texture-pack/<format>):
-  manifest.bin   the texture pack's manifest (Radical's format 5, runtime/render/texture_pack_manifest.h)
-  pNNN.bin       pages: one LZ4 block of the texels each (--codec lz4, the default), or the raw texels (--codec none)
+  manifest.bin   the texture pack's manifest (Radical's format 7, runtime/render/texture_pack_manifest.h)
+  pages.bin      the pages, one after another: one LZ4 block of the texels each (--codec lz4, the default), or the raw
+                 texels (--codec none)
   report.json, memory.md   pages and bytes per scene; report.json also records what the pack was built from
                  ("inputs") and the SHA-256 of the manifest written ("manifest_sha256"), which the stager checks
 
@@ -54,7 +61,7 @@ Radical reads it with: radical.exe --game <T2D> --texture-pack <out>/manifest.bi
 Usage: python -I -B tools/atlas-repack/pack.py [--game <T2D folder>] [--radical <Radical checkout>]
            [--vita-port <t2d-no-fate-vita>] [--asm <recover stage>/assemblies/Assembly-CSharp.dll]
            [--schemas <Radical's work/typetrees>] [--format rgba4444|rgba8] [--codec lz4|none] [--out <dir under work/>]
-           [--reuse]
+           [--layout groups|index] [--reuse]
 """
 
 import argparse
@@ -89,7 +96,7 @@ WORK = port.WORK
 
 MB = 1024 * 1024
 LANGS = ('CNS', 'CNT', 'JP', 'KR')
-MAGIC, VERSION = b'RDTXPACK', 6
+MAGIC, VERSION = b'RDTXPACK', 7
 TEXEL_FORMATS = {'rgba4444': 1, 'rgba8': 2}
 CODECS = {'none': 0, 'lz4': 1}  # how a page file stores its texels (format 5)
 LZ4_LEVEL = 12  # LZ4-HC's highest: the decode is as fast at any level, and the pack is smallest
@@ -99,10 +106,12 @@ LZ4_LEVEL = 12  # LZ4-HC's highest: the decode is as fast at any level, and the 
 LZ4_PACKAGE, LZ4_LIBRARY = '4.4.5', '1.9.4'
 EDGE_REPEAT = 2  # the border past a pack's edge holds its other side, as Repeat reads it
 MANIFEST = 'manifest.bin'
+CONTAINER = 'pages.bin'  # format 7: every page's stored bytes, at the offsets the manifest gives
 # Raised with every change to what this tool writes for the same inputs (layout, encoding, manifest, check): a pack
 # built by another version is never reused (--reuse).
-PACKER_VERSION = 5  # 2: manifest format 4, with page groups; 3: format 5, pages stored as LZ4 blocks; 4: format 6,
-# each source's XXH3-128 beside its SHA-256; 5: report.json's source_identity
+PACKER_VERSION = 6  # 2: manifest format 4, with page groups; 3: format 5, pages stored as LZ4 blocks; 4: format 6,
+# each source's XXH3-128 beside its SHA-256; 5: report.json's source_identity; 6: format 7, the pages in one container
+# laid out in read order
 # XXH3-128 (manifest format 6) names each source by its encoded bytes beside their SHA-256: Radical identifies a source
 # by its size and XXH3-128 at LoadImage, which hashes at memory speed where SHA-256 took seconds on a Vita (Radical's
 # docs/texture-pack.md, "Identifying sources"). Its output is frozen since xxHash 0.8.0; xxh3_128_bytes() checks the
@@ -388,10 +397,11 @@ def xxh3_128_bytes(data):
 
 
 def page_name(i):
+    """The page files formats 3 to 6 had: an earlier run's are deleted (PAGE_FILE)."""
     return 'p%03d.bin' % i
 
 
-PAGE_FILE = re.compile(r'p[0-9]+\.bin')  # every name page_name() makes, and only those
+PAGE_FILE = re.compile(r'p[0-9]+\.bin')  # every name page_name() made, and only those
 
 def write_if_changed(path, data):
     if path.exists() and path.read_bytes() == data:
@@ -431,19 +441,52 @@ def decode_stored(data, codec, size):
     return texels
 
 
-def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes, groups=(), stored=None, codec='none'):
-    """Radical's texture pack manifest, format 6 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
-    page_bytes: each page's texels; stored: each page's file bytes (default: the texels), as `codec` stores them;
+def layout(npages, groups, how='groups'):
+    """The order the pages go into the container: group by group in the manifest's order, each group's pages in its
+    order, a page with the first group it is in, then the pages of no group ('groups'); or the pages' order
+    ('index')."""
+    if how == 'index':
+        return list(range(npages))
+    order, placed = [], set()
+    for _name, members in groups:
+        for p in members:
+            if p not in placed:
+                placed.add(p)
+                order.append(p)
+    return order + [p for p in range(npages) if p not in placed]
+
+
+def container_offsets(stored, order):
+    """Each page's offset in the container, laid out in `order`."""
+    offsets, at = [0] * len(stored), 0
+    for p in order:
+        offsets[p] = at
+        at += len(stored[p])
+    return offsets
+
+
+def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes, groups=(), stored=None, codec='none',
+             order=None):
+    """Radical's texture pack manifest, format 7 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
+    page_bytes: each page's texels; stored: each page's stored bytes (default: the texels), as `codec` stores them;
     pack_rects: per pack, its rects (dicts with x, y, w, h, page); sizes: per pack, (w, h); passes: (vs, ps, cg_vs,
     cg_ps, kind, mask, property): the DXBC's SHA-256 and the Cg digests of the programs Radical runs on GXM; groups:
-    (name, pages), the pages strictly increasing."""
-    out = bytearray(MAGIC + struct.pack('<IIIIII', VERSION, len(pngs), len(pages), len(passes), 0, len(groups)))
+    (name, pages), the pages strictly increasing; order: the pages' order in the one container, CONTAINER (default:
+    theirs)."""
+    stored = stored if stored is not None else page_bytes
+    order = order if order is not None else list(range(len(pages)))
+    assert sorted(order) == list(range(len(pages))), 'the layout names every page once'
+    offsets = container_offsets(stored, order)
+    total = sum(len(b) for b in stored)
+    out = bytearray(MAGIC + struct.pack('<IIIIIII', VERSION, len(pngs), len(pages), len(passes), 0, len(groups),
+                                        1 if pages else 0))
+    if pages:
+        name = CONTAINER.encode()
+        out += struct.pack('<H', len(name)) + name + struct.pack('<Q', total)
     for p, (w, h) in enumerate(pages):
-        data = page_bytes[p]
-        file = stored[p] if stored is not None else data
-        name = page_name(p).encode()
-        out += struct.pack('<H', len(name)) + name
-        out += struct.pack('<HHBBxxII', w, h, TEXEL_FORMATS[fmt], CODECS[codec], len(data), len(file)) + sha256(file)
+        data, file = page_bytes[p], stored[p]
+        out += struct.pack('<HHBBHIIQ', w, h, TEXEL_FORMATS[fmt], CODECS[codec], 0, len(data), len(file), offsets[p])
+        out += sha256(file)
     for vs, ps, cg_vs, cg_ps, kind, mask, prop in passes:
         name = prop.encode('ascii')
         out += vs + ps + cg_vs + cg_ps + struct.pack('<BBH', kind, mask, len(name)) + name
@@ -491,26 +534,30 @@ def page_groups(pages):
 
 
 def read_manifest(data):
-    """manifest() back: (pages, passes, sources, groups). pages: (name, w, h, format, bytes, sha256, codec, stored),
-    bytes the texels' size and stored the file's, which sha256 covers; passes: (vs, ps,
-    cg_vs, cg_ps, kind, mask, property); sources: (size, sha256, xxh3, w, h, edge, rects) with rects (x, y, w, h, page,
-    border); groups: (name, pages)."""
+    """manifest() back: (pages, passes, sources, groups, containers). pages: (container, offset, w, h, format, bytes,
+    sha256, codec, stored), bytes the texels' size and stored the stored bytes', which sha256 covers, at `offset` in
+    containers[container]; containers: (name, size); passes: (vs, ps, cg_vs, cg_ps, kind, mask, property); sources:
+    (size, sha256, xxh3, w, h, edge, rects) with rects (x, y, w, h, page, border); groups: (name, pages)."""
     assert data[:8] == MAGIC, 'not a texture pack manifest'
-    version, nsources, npages, npasses, flags, ngroups = struct.unpack_from('<IIIIII', data, 8)
+    version, nsources, npages, npasses, flags, ngroups, ncontainers = struct.unpack_from('<IIIIIII', data, 8)
     assert version == VERSION and flags == 0
-    pos = 32
-    pages, passes, sources, groups = [], [], [], []
-    for _ in range(npages):
+    pos = 36
+    pages, passes, sources, groups, containers = [], [], [], [], []
+    for _ in range(ncontainers):
         (n,) = struct.unpack_from('<H', data, pos)
         name = data[pos + 2 : pos + 2 + n].decode()
-        pos += 2 + n
-        w, h, tf, codec, zero, size, stored = struct.unpack_from('<HHBBHII', data, pos)
-        pos += 16
+        (size,) = struct.unpack_from('<Q', data, pos + 2 + n)
+        containers.append((name, size))
+        pos += 10 + n
+    for _ in range(npages):
+        w, h, tf, codec, box, size, stored, offset = struct.unpack_from('<HHBBHIIQ', data, pos)
+        pos += 24
         # Radical's checks (texture_pack_manifest.cpp): a known codec, uncompressed pages stored as their texels,
-        # LZ4 pages within the bound, reserved bytes 0.
-        assert zero == 0 and codec in CODECS.values(), (name, codec, zero)
-        assert stored == size if codec == CODECS['none'] else 0 < stored <= lz4_bound(size), (name, size, stored)
-        pages.append((name, w, h, tf, size, data[pos : pos + 32], codec, stored))
+        # LZ4 pages within the bound, a range inside its container.
+        assert codec in CODECS.values() and box < ncontainers, (codec, box)
+        assert stored == size if codec == CODECS['none'] else 0 < stored <= lz4_bound(size), (size, stored)
+        assert offset + stored <= containers[box][1], (offset, stored, containers[box])
+        pages.append((box, offset, w, h, tf, size, data[pos : pos + 32], codec, stored))
         pos += 32
     for _ in range(npasses):
         vs, ps, cg_vs, cg_ps = (data[pos + 32 * i : pos + 32 * (i + 1)] for i in range(4))
@@ -537,22 +584,31 @@ def read_manifest(data):
         groups.append((name, members))
         pos += 2 * count
     assert pos == len(data), 'bytes after the last record'
-    return pages, passes, sources, groups
+    # Each container is exactly its pages (Radical refuses gaps and overlaps).
+    for c, (_name, size) in enumerate(containers):
+        spans = sorted((off, stored) for box, off, *_r, stored in pages if box == c)
+        assert all(a[0] + a[1] <= b[0] for a, b in zip(spans, spans[1:])), 'pages overlap in a container'
+        assert sum(st for _o, st in spans) == size, 'a container is not exactly its pages'
+    return pages, passes, sources, groups, containers
 
 
 def check(out, decoded, fmt, pngs=None):
     """Every rect of every pack, with its border, through the manifest and the written pages read as tori, against
     its pack read with Repeat: the same texels (rounded for RGBA 4444). With pngs, each source's size, SHA-256 and
     XXH3-128 in the manifest must be its PNG's (AssertionError otherwise)."""
-    pages, _passes, packs, _groups = read_manifest((out / MANIFEST).read_bytes())
+    pages, _passes, packs, _groups, containers = read_manifest((out / MANIFEST).read_bytes())
+    files = {name: (out / name).read_bytes() for name, _size in containers}
+    for name, size in containers:
+        assert len(files[name]) == size, (name, len(files[name]), size)
     if pngs is not None:
         assert len(packs) == len(pngs), (len(packs), len(pngs))
         for (size, digest, xxh3, *_rest), k in zip(packs, sorted(pngs)):
             assert (size, digest, xxh3) == (len(pngs[k]), sha256(pngs[k]), xxh3_128_bytes(pngs[k])), k
     arrs = []
-    for name, w, h, _tf, size, hsh, codec, stored in pages:
-        data = (out / name).read_bytes()
-        assert len(data) == stored and sha256(data) == hsh, name
+    for box, offset, w, h, _tf, size, hsh, codec, stored in pages:
+        name = containers[box][0]
+        data = files[name][offset : offset + stored]
+        assert len(data) == stored and sha256(data) == hsh, (name, offset)
         arrs.append(decode_page(decode_stored(data, codec, size), w, h, fmt)[::-1])  # rows from the bottom
     bad, count = [], 0
     for k, (_size, _hsh, _xxh3, sw, sh, edge, rects) in enumerate(packs):
@@ -587,29 +643,29 @@ def overlaps(pack_rects):
     return n
 
 
-def write_pack(out, rects, decoded, pngs, fmt, page, border, passes, open_pages=8, codec='lz4'):
-    """Packs `rects` (see pack()) and writes the pages (stored as `codec` says) and the manifest to `out`. Returns
-    the Pages and each page's stored size."""
+def write_pack(out, rects, decoded, pngs, fmt, page, border, passes, open_pages=8, codec='lz4', how='groups'):
+    """Packs `rects` (see pack()) and writes the pages (stored as `codec` says) into the container, laid out as
+    layout(how) says, and the manifest to `out`. Returns the Pages and each page's stored size."""
     srcs = {k: page_values(arr, fmt) for k, arr in decoded.items()}
     pages = pack(rects, srcs, page, border, open_pages)
     page_bytes, stored = [], []
-    for p, pg in enumerate(pages):
+    for pg in pages:
         data = encode_values(pg.vals, fmt)
         page_bytes.append(data)
         stored.append(encode_page(data, codec))
-        write_if_changed(out / page_name(p), stored[-1])
-    # Every page file an earlier run left that this manifest doesn't name (p1000.bin and up included).
-    names = {page_name(p) for p in range(len(pages))}
+    groups, _ = page_groups(pages)
+    order = layout(len(pages), groups, how)
+    write_if_changed(out / CONTAINER, b''.join(stored[p] for p in order))
+    # The page files formats 3 to 6 wrote: none is part of this pack.
     for f in out.glob('p*.bin'):
-        if PAGE_FILE.fullmatch(f.name) and f.name not in names:
+        if PAGE_FILE.fullmatch(f.name):
             f.unlink()
     pack_rects = collections.defaultdict(list)
     for r in rects:
         pack_rects[r['k']].append(r)
     sizes = {k: (arr.shape[1], arr.shape[0]) for k, arr in decoded.items()}
-    groups, _ = page_groups(pages)
     data = manifest([(pg.w, pg.h) for pg in pages], page_bytes, pack_rects, pngs, sizes, fmt, border, passes, groups,
-                    stored, codec)
+                    stored, codec, order)
     write_if_changed(out / MANIFEST, data)
     return pages, [len(b) for b in stored]
 
@@ -633,6 +689,9 @@ def main():
                     help='how page files store their texels: LZ4-HC level %d blocks (default), or as they are' % LZ4_LEVEL)
     ap.add_argument('--out', help='output folder under work/ (default work/texture-pack/<format>, and '
                     'work/texture-pack/<format>-none with --codec none)')
+    ap.add_argument('--layout', choices=('groups', 'index'), default='groups',
+                    help="the pages' order in the container: group by group, as they are read ahead (default), or the "
+                    "pages' own order")
     ap.add_argument('--page', type=int, default=256, help='the side of a page (a power of two); bigger frames get bigger pages')
     ap.add_argument('--border', type=int, default=1, help="texels of each rect's pack neighbours around it (0..16)")
     ap.add_argument('--open-pages', type=int, default=8, help='how many recent pages of other scene sets a rect may share')
@@ -667,7 +726,7 @@ def main():
     scenes_bytes = scenes_path.read_bytes()
     pngs = packs_mod.load(a.game)
     options = {'format': a.format, 'codec': a.codec, 'page': a.page, 'border': a.border, 'open_pages': a.open_pages,
-               'global_frac': a.global_frac}
+               'global_frac': a.global_frac, 'layout': a.layout}
     if a.codec == 'lz4':
         options['lz4'] = {'package': LZ4_PACKAGE, 'library': LZ4_LIBRARY, 'level': LZ4_LEVEL}
     inputs = inputs_record(build, pngs, asm_bytes, scenes_bytes, passes, options)
@@ -717,8 +776,9 @@ def main():
     pack_rects = [[r for r in rects if r['k'] == k] for k in sorted(decoded)]
     log('%d distinct pack rects; %d pairs of rects overlap in a pack' % (len(rects), overlaps(pack_rects)))
 
-    pages, stored = write_pack(out, rects, decoded, pngs, a.format, a.page, a.border, passes, a.open_pages, a.codec)
-    log('%d pages; pages and %s written to %s' % (len(pages), MANIFEST, out))
+    pages, stored = write_pack(out, rects, decoded, pngs, a.format, a.page, a.border, passes, a.open_pages, a.codec,
+                               a.layout)
+    log('%d pages in %s (laid out by %s), and %s, written to %s' % (len(pages), CONTAINER, a.layout, MANIFEST, out))
     identity = source_identity(radical_manifest(a.radical), (out / MANIFEST).read_bytes(), pngs)
     log('%d sources: size, SHA-256 and XXH3-128 recomputed from the game\'s PNGs, and the manifest\'s' % len(pngs))
 
@@ -760,7 +820,8 @@ def main():
         'pages_by_group': {'shared': groups[0], 'scene': groups[1], 'language': groups[2], 'unreached': groups[3]},
         'total_mb': sum(size(p) for p in range(len(pages))) / MB,
         'total_mb_4444': sum(size(p, 2) for p in range(len(pages))) / MB,
-        'stored_mb': sum(stored) / MB,  # the page files on disk
+        'stored_mb': sum(stored) / MB,  # the container on disk
+        'container': {'file': CONTAINER, 'bytes': sum(stored), 'layout': a.layout},
         'fill': sum(r['w'] * r['h'] for r in rects) / sum(pg.w * pg.h for pg in pages),
         'claimed': claimed / sum(pg.w * pg.h for pg in pages),
         'distinct_rects': len(rects),

@@ -266,7 +266,7 @@ class TexturePack(unittest.TestCase):
         self.assertIn("report.json", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
         d = fresh("tp-name")
         m = write_pack(d, [("manifest.bin", b"a" * 32)])
-        self.assertIn("page name", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
+        self.assertIn("file name", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
         self.assertIn("no texture pack", self.exits(stage.texture_pack_files, d / "nothing.bin", "manifest.bin",
                                                     self.BUILD))
 
@@ -376,7 +376,7 @@ class Formats(unittest.TestCase):
         pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))["vita"]["texture_pack"]
         remote, _ = stage.texture_pack_remote(pack)
         self.assertEqual((stage.console_path(remote), stage.endpoint_format(remote)),
-                         ("ux0:radical-data/t2d/texture-pack-f6", 6))
+                         ("ux0:radical-data/t2d/texture-pack-f7", 7))
 
     def test_engine_checks(self):
         # A 3x1 page (6 bytes of RGBA 4444: 3 x 1 x 2), whose byte count is right but whose side isn't a power of
@@ -504,6 +504,76 @@ def write_pack6(d, sources, build="Steam build 24040403", proof=True, swap=False
         report["source_identity"] = stage.tp_manifest.source_proof(data, sources)
     (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
     return d / "manifest.bin"
+
+
+def write_pack7(d, sources, bodies, layout=None, build="Steam build 24040403"):
+    """A format 7 pack: the pages' stored bytes (uncompressed 4x4 RGBA 4444, 32 bytes each) in one container,
+    pages.bin, laid out in `layout` (default: their order); each source one frame on page 0; and its report.json with
+    the source proof."""
+    layout = layout if layout is not None else list(range(len(bodies)))
+    offsets, box = {}, b""
+    for i in layout:
+        offsets[i] = len(box)
+        box += bodies[i]
+    data = b"RDTXPACK" + struct.pack("<IIIIIII", 7, len(sources), len(bodies), 0, 0, 0, 1)
+    data += struct.pack("<H", 9) + b"pages.bin" + struct.pack("<Q", len(box))
+    for i, body in enumerate(bodies):
+        data += struct.pack("<HHBBHIIQ", 4, 4, 1, 0, 0, 32, len(body), offsets[i]) + hashlib.sha256(body).digest()
+    for b in sources:
+        data += struct.pack("<Q", len(b)) + hashlib.sha256(b).digest() + bytes.fromhex(stage.tp_manifest.xxh3_128_hex(b))
+        data += struct.pack("<HHB3xI", 64, 64, 2, 1) + struct.pack("<HHHHHBx", 0, 0, 4, 4, 0, 0)
+    (d / "pages.bin").write_bytes(box)
+    (d / "manifest.bin").write_bytes(data)
+    report = {"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest(),
+              "source_identity": stage.tp_manifest.source_proof(data, sources)}
+    (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    return d / "manifest.bin"
+
+
+class Container(unittest.TestCase):
+    """Format 7: the pack is its manifest and one container, each page checked at its range, and the container sent
+    with the SHA-256 of the bytes its pages were checked in."""
+    BUILD = "Steam build 24040403"
+    SOURCES = [b"\x89PNG A" + b"a" * 200]
+    BODIES = [b"a" * 32, b"b" * 32, b"c" * 32]
+
+    def exits(self, f, *args, **kw):
+        with self.assertRaises(SystemExit) as e:
+            f(*args, **kw)
+        return str(e.exception.code)
+
+    def test_files(self):
+        d = fresh("tp7-good")
+        m = write_pack7(d, self.SOURCES, self.BODIES, layout=[2, 0, 1])
+        (d / "p000.bin").write_bytes(b"a page file a format 6 pack left")
+        files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD, 7)
+        self.assertEqual([n for _, n in files], ["manifest.bin", "pages.bin"])
+        box = (d / "pages.bin").read_bytes()
+        self.assertEqual(box, b"c" * 32 + b"a" * 32 + b"b" * 32)
+        self.assertEqual(want, {"manifest.bin": hashlib.sha256(m.read_bytes()).hexdigest(),
+                                "pages.bin": hashlib.sha256(box).hexdigest()})
+        # The folder's format must be the manifest's.
+        self.assertIn("format 7", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 6))
+
+    def test_refused(self):
+        d = fresh("tp7-flipped")
+        m = write_pack7(d, self.SOURCES, self.BODIES)
+        box = bytearray((d / "pages.bin").read_bytes())
+        box[40] ^= 1  # page 1
+        (d / "pages.bin").write_bytes(bytes(box))
+        why = self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 7)
+        self.assertIn("page 1", why)
+        self.assertIn("SHA-256", why)
+        self.assertIn("1 pages fail", why)
+        d = fresh("tp7-long")
+        m = write_pack7(d, self.SOURCES, self.BODIES)
+        (d / "pages.bin").write_bytes((d / "pages.bin").read_bytes() + b"\0")
+        self.assertIn("3 pages fail", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 7))
+        d = fresh("tp7-missing")
+        m = write_pack7(d, self.SOURCES, self.BODIES)
+        (d / "pages.bin").unlink()
+        with self.assertRaises((SystemExit, FileNotFoundError)):
+            stage.texture_pack_files(m, "manifest.bin", self.BUILD, 7)
 
 
 class SourceIdentity(unittest.TestCase):

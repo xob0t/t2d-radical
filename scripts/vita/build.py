@@ -12,7 +12,7 @@ Building, in order:
    armv7, and --game, given once, goes to both steps. Any spelling of them after -- (--arch x64, --arch=x64, a prefix
    such as --ar or --gam) is refused, as recovered/build.py refuses --pack and --work.
 The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk. Its radical-game.txt names the texture pack's
-   manifest on the Vita (the pack's vita.texture_pack, ux0:radical-data/t2d/texture-pack-f6/manifest.bin: a folder
+   manifest on the Vita (the pack's vita.texture_pack, ux0:radical-data/t2d/texture-pack-f7/manifest.bin: a folder
    for the manifest format the packer writes), which the game host opens before the first scene.
 2. The texture pack: tools/atlas-repack/pack.py --reuse (RGBA 4444, the Vita's format; it reads the recover stage's
    output, so it runs after step 1; docs/atlas-repack.md), with --radical set to the Radical checkout this wrapper took

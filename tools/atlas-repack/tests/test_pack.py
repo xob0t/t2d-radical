@@ -76,10 +76,37 @@ PASSES = [(bytes([1]) * 32, bytes([2]) * 32, bytes([4]) * 32, bytes([5]) * 32, p
            programs.SAMPLES_UV0 | programs.ZERO_INDEPENDENT, 15, '_Color')]
 
 
-def write(out, decoded, rects, fmt, border=1, codec='lz4'):
+def write(out, decoded, rects, fmt, border=1, codec='lz4', how='groups'):
     pngs = {k: bytes([k]) * 100 for k in decoded}  # stand-ins for the PNG bytes: only their size and SHA-256 are written
-    pages, _stored = pack.write_pack(out, rects, decoded, pngs, fmt, PAGE, border, PASSES, codec=codec)
+    pages, _stored = pack.write_pack(out, rects, decoded, pngs, fmt, PAGE, border, PASSES, codec=codec, how=how)
     return pages
+
+
+def stored_bytes(out):
+    """Each page's stored bytes, from its range of the container, in the pages' order."""
+    pages, *_rest, containers = pack.read_manifest((out / pack.MANIFEST).read_bytes())
+    box = (out / containers[0][0]).read_bytes()
+    return [box[off : off + stored] for _box, off, *_r, stored in pages]
+
+
+def replace_stored(out, p, new):
+    """Page p's stored bytes replaced by `new`, and in the manifest its stored size and SHA-256, the container's size
+    and every page's offset with them, so only the decode and the comparison can catch it."""
+    man = bytearray((out / pack.MANIFEST).read_bytes())
+    pages, *_rest, containers = pack.read_manifest(bytes(man))
+    blobs = stored_bytes(out)
+    blobs[p] = new
+    order = sorted(range(len(pages)), key=lambda i: pages[i][1])
+    offsets, box = pack.container_offsets(blobs, order), b''.join(blobs[i] for i in order)
+    (out / containers[0][0]).write_bytes(box)
+    (n,) = struct.unpack_from('<H', man, 36)
+    struct.pack_into('<Q', man, 38 + n, len(box))
+    base = 46 + n  # format 7, one container: the page records, 56 bytes each
+    for i, blob in enumerate(blobs):
+        rec = base + 56 * i
+        struct.pack_into('<IQ', man, rec + 12, len(blob), offsets[i])
+        man[rec + 24 : rec + 56] = pack.sha256(blob)
+    (out / pack.MANIFEST).write_bytes(bytes(man))
 
 
 class Encoding(unittest.TestCase):
@@ -160,9 +187,14 @@ class Manifest(unittest.TestCase):
         decoded, rects = synthetic(seed=3, packs=1, rects=20)
         out = fresh('manifest')
         pages = write(out, decoded, rects, 'rgba4444', border=1)
-        got_pages, got_passes, got_packs, got_groups = pack.read_manifest((out / pack.MANIFEST).read_bytes())
-        self.assertEqual([(w, h) for _name, w, h, *_ in got_pages], [(pg.w, pg.h) for pg in pages])
-        self.assertEqual([name for name, *_ in got_pages], [pack.page_name(p) for p in range(len(pages))])
+        got_pages, got_passes, got_packs, got_groups, containers = pack.read_manifest((out / pack.MANIFEST).read_bytes())
+        self.assertEqual([(w, h) for _box, _off, w, h, *_ in got_pages], [(pg.w, pg.h) for pg in pages])
+        # One container, pages.bin, exactly the pages' stored bytes, laid out group by group.
+        self.assertEqual(containers, [(pack.CONTAINER, (out / pack.CONTAINER).stat().st_size)])
+        self.assertEqual([box for box, *_ in got_pages], [0] * len(pages))
+        order = sorted(range(len(pages)), key=lambda p: got_pages[p][1])
+        self.assertEqual(order, pack.layout(len(pages), got_groups))
+        self.assertEqual([f for f in out.glob('p*.bin') if pack.PAGE_FILE.fullmatch(f.name)], [])
         self.assertEqual(got_passes, PASSES)
         self.assertEqual(len(got_packs), 1)
         size, digest, xxh3, w, h, edge, frames = got_packs[0]
@@ -225,16 +257,33 @@ class Manifest(unittest.TestCase):
             pages = write(out, decoded, [dict(r)], 'rgba8', codec='none')
             pg = pages[0]
             # The changed texel and the manifest's SHA-256 for it, so only the comparison can catch it.
-            data = bytearray((out / pack.page_name(0)).read_bytes())
+            data = bytearray(stored_bytes(out)[0])
             at = (((r['y'] + dy) % pg.h) * pg.w + (r['x'] + dx) % pg.w) * 4
             data[at] ^= 0xFF
-            (out / pack.page_name(0)).write_bytes(bytes(data))
-            man = bytearray((out / pack.MANIFEST).read_bytes())
-            old = pack.sha256(pack.encode_values(pg.vals, 'rgba8'))
-            i = man.index(old)
-            man[i : i + 32] = pack.sha256(bytes(data))
-            (out / pack.MANIFEST).write_bytes(bytes(man))
+            replace_stored(out, 0, bytes(data))
             self.assertEqual(len(pack.check(out, decoded, 'rgba8')['mismatched']), 1, name)
+
+    def test_layout(self):
+        groups = [('shared', [1, 3]), ('set-0', [0, 3, 4]), ('lang-JP', [4, 6])]
+        self.assertEqual(pack.layout(8, groups), [1, 3, 0, 4, 6, 2, 5, 7])
+        self.assertEqual(pack.layout(8, groups, 'index'), list(range(8)))
+        # Each group's pages that weren't placed before it are contiguous, in its order.
+        decoded, rects = synthetic(seed=8, packs=2, rects=30)
+        out = fresh('layout')
+        write(out, decoded, rects, 'rgba4444')
+        pages, _p, _s, groups, _c = pack.read_manifest((out / pack.MANIFEST).read_bytes())
+        offset = {p: pages[p][1] for p in range(len(pages))}
+        placed = set()
+        for _name, members in groups:
+            new = [p for p in members if p not in placed]
+            spans = [(offset[p], offset[p] + pages[p][8]) for p in new]
+            self.assertEqual(spans, sorted(spans))
+            self.assertTrue(all(a[1] == b[0] for a, b in zip(spans, spans[1:])), _name)
+            placed.update(new)
+        out = fresh('layout-index')
+        write(out, decoded, rects, 'rgba4444', how='index')
+        pages = pack.read_manifest((out / pack.MANIFEST).read_bytes())[0]
+        self.assertEqual([pg[1] for pg in pages], sorted(pg[1] for pg in pages))
 
 
 class Codecs(unittest.TestCase):
@@ -243,8 +292,9 @@ class Codecs(unittest.TestCase):
         out = fresh('lz4')
         pages = write(out, decoded, [dict(r) for r in rects], 'rgba4444')
         got_pages = pack.read_manifest((out / pack.MANIFEST).read_bytes())[0]
-        for p, (name, w, h, tf, size, digest, codec, stored) in enumerate(got_pages):
-            data = (out / name).read_bytes()
+        blobs = stored_bytes(out)
+        for p, (_box, _off, w, h, tf, size, digest, codec, stored) in enumerate(got_pages):
+            data = blobs[p]
             texels = pack.encode_values(pages[p].vals, 'rgba4444')
             self.assertEqual((codec, size, stored, digest), (pack.CODECS['lz4'], len(texels), len(data), pack.sha256(data)))
             self.assertLessEqual(stored, pack.lz4_bound(size))
@@ -254,16 +304,17 @@ class Codecs(unittest.TestCase):
         blank[100:120, 100:120] = 200
         out = fresh('lz4-padding')
         pg = write(out, {0: blank}, [{'k': 0, 'x': 100, 'y': 392, 'w': 20, 'h': 20, 'key': (1, (0,))}], 'rgba4444')[0]
-        self.assertLess((out / pack.page_name(0)).stat().st_size * 20, pg.w * pg.h * 2)
+        self.assertLess((out / pack.CONTAINER).stat().st_size * 20, pg.w * pg.h * 2)
 
     def test_none_stores_the_texels(self):
         decoded, rects = synthetic(seed=6, packs=1, rects=5)
         out = fresh('codec-none')
         pages = write(out, decoded, [dict(r) for r in rects], 'rgba8', codec='none')
-        for p, (name, *_rest, codec, stored) in enumerate(pack.read_manifest((out / pack.MANIFEST).read_bytes())[0]):
+        blobs = stored_bytes(out)
+        for p, (*_rest, codec, stored) in enumerate(pack.read_manifest((out / pack.MANIFEST).read_bytes())[0]):
             self.assertEqual(codec, pack.CODECS['none'])
-            self.assertEqual((out / name).read_bytes(), pack.encode_values(pages[p].vals, 'rgba8'))
-            self.assertEqual(stored, len((out / name).read_bytes()))
+            self.assertEqual(blobs[p], pack.encode_values(pages[p].vals, 'rgba8'))
+            self.assertEqual(stored, len(blobs[p]))
 
     def test_check_catches_a_changed_texel_in_an_lz4_page(self):
         decoded, _ = synthetic(seed=5, packs=1, rects=0)
@@ -288,16 +339,9 @@ class Codecs(unittest.TestCase):
 
     @staticmethod
     def reseal(out, pg, block):
-        """Page 0's file replaced by `block`, and its stored size and SHA-256 in the manifest with it, so only the
-        decode and the comparison can catch it."""
-        old = (out / pack.page_name(0)).read_bytes()
-        (out / pack.page_name(0)).write_bytes(block)
-        man = bytearray((out / pack.MANIFEST).read_bytes())
-        i = man.index(pack.sha256(old))
-        man[i : i + 32] = pack.sha256(block)
-        assert struct.unpack_from('<I', man, i - 4)[0] == len(old)
-        struct.pack_into('<I', man, i - 4, len(block))
-        (out / pack.MANIFEST).write_bytes(bytes(man))
+        """Page 0's stored bytes replaced by `block`, and its stored size and SHA-256 in the manifest with it, so only
+        the decode and the comparison can catch it."""
+        replace_stored(out, 0, block)
 
 
 def record(folder, data, build='Steam build 24040403', pack_name='t2d', binary=None, stage='recover'):
@@ -381,14 +425,12 @@ class Cleanup(unittest.TestCase):
             (out / name).write_bytes(b'stale')
         (out / 'notes.bin').write_bytes(b'not a page')
         (out / 'p01x.bin').write_bytes(b'not a page name')
-        pages = write(out, decoded, rects, 'rgba8')
-        want = {pack.page_name(p) for p in range(len(pages))}
-        self.assertLess(len(pages), 999)
+        write(out, decoded, rects, 'rgba8')
+        # Format 7 writes no page files: every one an earlier run left goes (pages.bin isn't one of their names).
         left = {f.name for f in out.glob('p*.bin')}
-        self.assertEqual(left, want | {'p01x.bin'})
+        self.assertEqual(left, {'p01x.bin', pack.CONTAINER})
         self.assertTrue((out / 'notes.bin').exists())
-        names = [name for name, *_ in pack.read_manifest((out / pack.MANIFEST).read_bytes())[0]]
-        self.assertEqual(set(names), want)
+        self.assertEqual(pack.read_manifest((out / pack.MANIFEST).read_bytes())[4][0][0], pack.CONTAINER)
 
 
 class Reuse(unittest.TestCase):
