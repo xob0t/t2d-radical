@@ -56,7 +56,7 @@ python -I coverage/vita_save_test.py                # the save round trip, two r
   - `radical.log`, `icall-report.txt` and `frames.tsv` (one row a frame: work time, draws, the texture pack's residency, loads and evictions, the heaps; Radical's `tools/frames.py` summarizes it);
   - `shot-<frame>-backbuffer.png` and `-cam_rt.png`;
   - Vita3K's `vita3k.log`.
-- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 3 (the `vita` section's `texture_pack`; xob0t/radical#26, branch `vita/texture-pack-host`). Holding a version needs that PR's host too, which reads `RADICAL_TEXTURE_PACK_SHA256`.
+- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 4: the `vita` section's `data` and `texture_pack` must be inside `ux0:radical-data/`, where Radical's safe eboots can open them (xob0t/radical#31, branch `vita/gc-thread-stop`; 3 added `texture_pack`, xob0t/radical#26). Holding a version needs #26's host too, which reads `RADICAL_TEXTURE_PACK_SHA256`.
 
 ## How far it gets
 

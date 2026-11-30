@@ -29,7 +29,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 WORK = REPO / "work"
 # The Radical API versions this repo is written for (Radical's tools/api.json; its docs/game-pack.md, "Versions").
-API = {"pipeline": 2, "run_harness": 1, "vita_target": 3}
+API = {"pipeline": 2, "run_harness": 1, "vita_target": 4}
 _reported = set()
 
 
