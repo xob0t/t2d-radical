@@ -31,7 +31,7 @@ WORK = REPO / "work"
 # The Radical API versions this repo is written for (Radical's tools/api.json; its docs/game-pack.md, "Versions").
 # texture_pack: the manifest format tools/atlas-repack/pack.py writes (5: LZ4 page files; 4 added page groups),
 # which Radical must read.
-API = {"pipeline": 2, "run_harness": 1, "vita_target": 4, "texture_pack": 5}
+API = {"pipeline": 2, "run_harness": 1, "vita_target": 5, "texture_pack": 5}
 _reported = set()
 
 

@@ -71,7 +71,8 @@ The console's two need Radical's `tools/vita-console` (xob0t/radical, branch `vi
   - `build.py --run` holds the folder the VPK names, so a VPK built before a format change runs with its own pack.
   - The console (`stage_data.py --console`) has the same destinations as console paths, and each part runs the same `main()` inside the console's lock, so the same rule holds there. The format 5 pack goes to `ux0:radical-data/t2d/texture-pack-f5` on the console too, beside `texture-pack`. Radical's `device.publish` puts it in place by renames under a journalled intent, and `--keep` prunes with `device.prune`, which takes only this stager's versions of that folder (`texture-pack-f5.v-...`, never `texture-pack.v-...`). Radical's console `run.py` pins the pack the VPK's own `radical-game.txt` names, as `build.py --run` does on green. On the console the pack part is staged and checked after the data and the schemas (each part is its own locked step); on green, the pack is checked before anything is sent.
   - The other choice was to publish only while installing the matching VPK. It wasn't taken: Vita3K instances share green's `ux0:radical-data` and each installs its own VPK, so one publish can't be tied to every VPK that reads the folder. A console run installs its VPK apart from staging, and could find a pack staged since its install.
-- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 4: the `vita` section's `data` and `texture_pack` must be inside `ux0:radical-data/`, where Radical's safe eboots can open them (xob0t/radical#31, branch `vita/gc-thread-stop`; 3 added `texture_pack`, xob0t/radical#26). Holding a version needs #26's host too, which reads `RADICAL_TEXTURE_PACK_SHA256`. The pack is manifest format 5, with page groups and LZ4 page files, so `scripts/vita/build.py` and the packer also need Radical's `texture_pack` API 5 (branch `render/texture-pack-lz4`).
+- **GC.** The pack's `vita.gc_time_slice_ms` is 3: T2D's own build uses Unity's incremental GC with a 3 ms time slice, so its VPK builds Boehm in incremental mode (Radical's `docs/vita-game.md`, "The GC"; "The GC on the console", below). `-- --vita-gc-time-slice-ms 0` builds the GC that stops the world, for comparisons.
+- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 5, which added the `vita` section's `gc_time_slice_ms` (xob0t/radical, branch `vita/gc-incremental`). Since 4 the `vita` section's `data` and `texture_pack` must be inside `ux0:radical-data/`, where Radical's safe eboots can open them (xob0t/radical#31, branch `vita/gc-thread-stop`; 3 added `texture_pack`, xob0t/radical#26). Holding a version needs #26's host too, which reads `RADICAL_TEXTURE_PACK_SHA256`. The pack is manifest format 5, with page groups and LZ4 page files, so `scripts/vita/build.py` and the packer also need Radical's `texture_pack` API 5 (branch `render/texture-pack-lz4`).
 
 ## How far it gets
 
@@ -379,7 +380,7 @@ The console is slower than Vita3K on green at nearly everything but GPU work. Wi
 
 The console gives the app 16 MiB less CDRAM than Vita3K: 74 MiB free from the kernel plus a 16 MiB heap block once GXM is up, against 90 plus 16. So the auto budget is 64 MiB, and level 1's 31 MiB of pages fit with room to spare.
 
-**GC pauses** (the clocks build times every collection from Boehm's events; non-incremental, so the world is stopped for all of it): 11 collections in the title run and 12 in level 1, each p50 82.7 ms, max 92.3 ms. Six to eight fall in frames 0 and 49-57, during start-up, and one in level 1 at frame 2681. That fits gate 1's figure of 12.9 ms per MB live at about 6-7 MB live. The GC isn't what makes frames 49-58 slow: at most 120 ms of each is collecting. In the #31 and main runs the slow-frame lines show 4-5 collections in the same frames. Their time isn't recorded there.
+**GC pauses** (the clocks build times every collection from Boehm's events; non-incremental, so the world is stopped for all of it): 11 collections in the title run and 12 in level 1, each p50 82.7 ms, max 92.3 ms. Six to eight fall in frames 0 and 49-57, during start-up, and one in level 1 at frame 2681. That fits gate 1's figure of 12.9 ms per MB live at about 6-7 MB live. The GC isn't what makes frames 49-58 slow: at most 120 ms of each is collecting. In the #31 and main runs the slow-frame lines show 4-5 collections in the same frames. Their time isn't recorded there. Since Radical's `vita/gc-incremental` the VPK builds the incremental GC ("The GC on the console", below).
 
 **Shader compile, first launch against cached** (the game's 3 shaders plus BlitCopy, 8 programs):
 
@@ -409,6 +410,32 @@ On Vita3K the first launch's compiles took about 1 s. CRTShader's fragment progr
 - **It also made two frames worse.** At 1520, the cut into Desert Town, the worker read the group's other pages while the main thread read the ones it needed. On the console both read the same card, and the frame took 950 ms against 677 with read-ahead off (clocks build). On Vita3K the reads don't compete. At 3355, just after the playing section's start, one page was read on the main thread in 475 ms (440 at 333 MHz). With read-ahead off no playing frame loaded for more than 55 ms, so with it on a page of a group the worker had started went to the main thread. Not diagnosed further.
 - **Its cost** is the C heap: up to 32 MiB of prepared pages, peak 155.9 of the 192 MiB taken.
 - **With read-ahead off at 444 MHz**, playing frames that load a page take about 25 ms (p99 36 ms, worst 62 ms).
+
+### The GC on the console (2026-11-30)
+
+Until Radical's `vita/gc-incremental`, T2D's Vita build compiled IL2CPP's write barriers out, and Boehm stopped the world for each collection's whole mark. T2D's PC build has always used the incremental GC (3 ms). These runs compare the two on .139 at 444 MHz:
+- **Builds.** One Radical tree (`vita/gc-incremental`, on main with LZ4 pages) and one package from this branch. The two VPKs differ only in `-- --vita-gc-time-slice-ms 0` (the GC stops the world) and `3` (incremental).
+- **Pack.** Both read the format 5 pack, version `4d6cfef500e7f17c`, pinned by its SHA-256.
+- **Runs.** The title run (2,400 frames) once each, and the level 1 run (4,000 frames, `scripts/input/t2d-vita-level1.txt`) twice each, interleaved. Each run took the console's lock alone.
+- **Results.** Every run passed, in `work/vita/console/`:
+  - stopping the world: title `20261130-191247-console`, level `-191723-` and `-200148-`;
+  - incremental: title `-193832-`, level `-194035-` and `-200622-`.
+
+| | stops the world | incremental, 3 ms |
+|---|---|---|
+| collections, title / level 1 | 11 / 12 | 20 / 22 |
+| level 1: world stops, p50 / p90 / max | 78.9 / 79.2 / 84.8 and 86.4 ms | 3.3 / 19.3 / 19.7 and 20.1 ms |
+| level 1: the world stopped in all | 669 and 672 ms | 323 and 324 ms |
+| collections after start-up (frames 100-3999) | 1, frame 2681, a 99.5 ms frame | 2, frames 2294 and 3811 or 3813, 35.5-37.0 ms frames |
+| title, frames 1800-2399: work p50 / p99 | 16.53 / 16.66 | 16.52 / 16.59 |
+| start-up: frame 100 ends after | 34.6 (title); 35.7 and 34.5 s (level) | 34.3 (title); 36.2 and 36.5 s (level) |
+| GC heap; C heap peak taken (level) | 28.7 MiB; 158.1 and 153.9 MiB | 28.7 MiB; 160.9 and 158.1 MiB |
+
+- **What T2D allocates** (`gc_alloc_kib`): 64-67 MiB in a run, nearly all in start-up. Frame 0 allocates 15.5 MiB, and frames 49-57 allocate 2.4-10.6 MiB each: the atlases' PNG bytes, each of which set off a collection. After frame 100 it allocates 0.6 KiB a frame on the title and about 1 KiB a frame while playing. So the GC that stops the world collects about every 2,600 frames of play (45 s), each time stopping for about 85 ms. The incremental GC collects about every 1,500 frames, each costing one frame of about 36 ms: a 3 ms start, steps in the frame slices, and a finishing stop of 19-20 ms.
+- **Frames that read texture pages** vary between runs as much as between the modes. Level 1's playing frames (3000-3699) had p99 25.9 and 92.6 ms with the GC that stops the world, and 111.1 and 20.1 ms with the incremental GC; the slow ones read pages for 130-270 ms. So the comparison is by the GC's own columns.
+- **Start-up** is within the runs' spread. The write barriers cost at most about 1 s of the 35 s.
+- **Vita3K**, the same level 1 run (instance 44): the stops are 23.5 ms p50, 28.1 ms max with the GC that stops the world, against 3.1 ms p50, 7.5 ms max incremental. Playing p99 was 16.57 and 16.58 ms.
+- **What is left** is the finishing stop, 19-20 ms. Radical's `docs/vita-game.md` ("The GC") has a guess, not measured: the strong GC handles for T2D's ~155,000 Mesh wrappers, which every stop scans as roots.
 
 ### Hardware-only failures
 
