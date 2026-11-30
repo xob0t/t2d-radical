@@ -101,8 +101,8 @@ EDGE_REPEAT = 2  # the border past a pack's edge holds its other side, as Repeat
 MANIFEST = 'manifest.bin'
 # Raised with every change to what this tool writes for the same inputs (layout, encoding, manifest, check): a pack
 # built by another version is never reused (--reuse).
-PACKER_VERSION = 4  # 2: manifest format 4, with page groups; 3: format 5, pages stored as LZ4 blocks; 4: format 6,
-# each source's XXH3-128 beside its SHA-256
+PACKER_VERSION = 5  # 2: manifest format 4, with page groups; 3: format 5, pages stored as LZ4 blocks; 4: format 6,
+# each source's XXH3-128 beside its SHA-256; 5: report.json's source_identity
 # XXH3-128 (manifest format 6) names each source by its encoded bytes beside their SHA-256: Radical identifies a source
 # by its size and XXH3-128 at LoadImage, which hashes at memory speed where SHA-256 took seconds on a Vita (Radical's
 # docs/texture-pack.md, "Identifying sources"). Its output is frozen since xxHash 0.8.0; xxh3_128_bytes() checks the
@@ -128,7 +128,7 @@ def inputs_record(build, pngs, asm_bytes, scenes_bytes, passes, options):
     }
 
 
-def reusable(out, inputs):
+def reusable(out, inputs, tp_manifest=None):
     """None if the pack in `out` was built from `inputs` and is still what its report says; otherwise why not."""
     try:
         report = json.loads((out / 'report.json').read_text(encoding='utf-8'))
@@ -149,7 +149,37 @@ def reusable(out, inputs):
     check = report.get('check')
     if not isinstance(check, dict) or check.get('mismatched') != 0:
         return "its read-back check didn't run or didn't pass"
+    if tp_manifest is not None:
+        try:
+            why = tp_manifest.check_source_proof((out / MANIFEST).read_bytes(), report.get('source_identity'))
+        except (ValueError, struct.error, UnicodeDecodeError) as e:
+            why = f'its {MANIFEST} is not one Radical reads ({e})'
+        if why:
+            return f'its source check: {why}'
     return None
+
+
+def radical_manifest(radical):
+    """Radical's reader of texture-pack manifests (its tools/texture-pack/manifest.py): source_proof and
+    check_source_proof."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location('radical_texture_pack_manifest',
+                                                  port.radical_root(radical) / 'tools' / 'texture-pack' / 'manifest.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def source_identity(tp_manifest, manifest_bytes, pngs):
+    """report.json's source_identity: each source's size, SHA-256 and XXH3-128 recomputed from the game's own PNG bytes
+    (pngs, read from its resources after the ownership check) and required to be the manifest's records, in the
+    manifest's order (Radical's source_proof). The stager (scripts/vita/stage_data.py) refuses a pack without it.
+    Exits if a record isn't its source's."""
+    try:
+        return tp_manifest.source_proof(manifest_bytes, [pngs[k] for k in sorted(pngs)])
+    except ValueError as e:
+        sys.exit(f'the manifest names a source by bytes that are not its: {e}')
 
 
 def log(msg, t0=[time.time()]):  # noqa: B006
@@ -642,7 +672,7 @@ def main():
         options['lz4'] = {'package': LZ4_PACKAGE, 'library': LZ4_LIBRARY, 'level': LZ4_LEVEL}
     inputs = inputs_record(build, pngs, asm_bytes, scenes_bytes, passes, options)
     if a.reuse:
-        why = reusable(out, inputs)
+        why = reusable(out, inputs, radical_manifest(a.radical))
         if why is None:
             log(f'reusing the pack in {out}: built from these inputs (packer {PACKER_VERSION}, {build}), manifest as '
                 'recorded, read-back check passed')
@@ -689,6 +719,8 @@ def main():
 
     pages, stored = write_pack(out, rects, decoded, pngs, a.format, a.page, a.border, passes, a.open_pages, a.codec)
     log('%d pages; pages and %s written to %s' % (len(pages), MANIFEST, out))
+    identity = source_identity(radical_manifest(a.radical), (out / MANIFEST).read_bytes(), pngs)
+    log('%d sources: size, SHA-256 and XXH3-128 recomputed from the game\'s PNGs, and the manifest\'s' % len(pngs))
 
     bpt = 2 if a.format == 'rgba4444' else 4
 
@@ -715,6 +747,7 @@ def main():
         'packer_version': PACKER_VERSION,
         'inputs': inputs,
         'manifest_sha256': sha256_hex((out / MANIFEST).read_bytes()),
+        'source_identity': identity,
         'radical': {'path': str(port.radical_root(a.radical))},
         'format': a.format,
         'codec': a.codec,

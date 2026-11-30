@@ -30,6 +30,10 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
   gets the host's lock file and absolute paths (findings 1, 7); a dry run makes no connection (8); a lost rename
   reply, or a staging cut off between the renames, is settled from what is on the console (2); a running app or a run
   marker that can't be settled blocks publishing, and --keep prunes only this stager's verified versions (4).
+- Format 6 (radical#37's review, finding 2): report.json must hold source_identity, each source's size, SHA-256 and
+  XXH3-128 recomputed from the game's bytes, and they must be the manifest's records. A pack without it, with a
+  record of another manifest, or whose records' sizes and XXH3-128 were swapped (with a report carrying the swapped
+  manifest's SHA-256) is refused before anything is sent.
 
 Needs Radical (RADICAL_ROOT or ../radical), as the tool does. Everything is written under work/tests/stage-data.
 """
@@ -475,6 +479,77 @@ class ManifestDigest(unittest.TestCase):
         with mock.patch.object(stage, "ssh", ssh):
             self.assertIn("its manifest gives", self.exits(stage.send, files, f"{stage.PORT_DEST}/texture-pack",
                                                             dry_run=False, expect=want))
+
+
+def write_pack6(d, sources, build="Steam build 24040403", proof=True, swap=False):
+    """A format 6 pack of the given sources' encoded bytes, one frame each on one 4x4 RGBA 4444 page, and its
+    report.json. proof: report.json's source_identity made by Radical's source_proof from `sources` (the game's bytes);
+    swap: sources 0 and 1 swap their records' size and XXH3-128 (their SHA-256 and frames stay), as a packer bug
+    might, with the report made of the swapped manifest."""
+    xxh = [bytes.fromhex(stage.tp_manifest.xxh3_128_hex(b)) for b in sources]
+    sizes = [len(b) for b in sources]
+    if swap:
+        sizes[0], sizes[1], xxh[0], xxh[1] = sizes[1], sizes[0], xxh[1], xxh[0]
+    body = b"t" * 32
+    data = b"RDTXPACK" + struct.pack("<IIIIII", 6, len(sources), 1, 0, 0, 0)
+    data += struct.pack("<H", 8) + b"p000.bin" + struct.pack("<HHBBHII", 4, 4, 1, 0, 0, 32, 32)
+    data += hashlib.sha256(body).digest()
+    for k, b in enumerate(sources):
+        data += struct.pack("<Q", sizes[k]) + hashlib.sha256(b).digest() + xxh[k]
+        data += struct.pack("<HHB3xI", 64, 64, 2, 1) + struct.pack("<HHHHHBx", 0, 0, 4, 4, 0, 0)
+    (d / "p000.bin").write_bytes(body)
+    (d / "manifest.bin").write_bytes(data)
+    report = {"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest()}
+    if proof:
+        report["source_identity"] = stage.tp_manifest.source_proof(data, sources)
+    (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    return d / "manifest.bin"
+
+
+class SourceIdentity(unittest.TestCase):
+    """radical#37's review, finding 2: from format 6 the engine checks only a source's size and XXH3-128, so the stager
+    requires the pack's proof that those are the game's bytes' and the manifest's."""
+    BUILD = "Steam build 24040403"
+    SOURCES = [b"\x89PNG A" + b"a" * 200, b"\x89PNG B" + b"b" * 300]
+
+    def exits(self, f, *args, **kw):
+        with self.assertRaises(SystemExit) as e:
+            f(*args, **kw)
+        return str(e.exception.code)
+
+    def test_proof_accepted(self):
+        m = write_pack6(fresh("tp6-good"), self.SOURCES)
+        files, _ = stage.texture_pack_files(m, "manifest.bin", self.BUILD, 6)
+        self.assertEqual([n for _, n in files], ["manifest.bin", "p000.bin"])
+
+    def test_no_proof(self):
+        m = write_pack6(fresh("tp6-no-proof"), self.SOURCES, proof=False)
+        self.assertIn("no record of the source check", self.exits(stage.texture_pack_files, m, "manifest.bin",
+                                                                  self.BUILD, 6))
+
+    def test_swapped_records(self):
+        # The packer can't make a proof of the swapped records from the game's bytes...
+        with self.assertRaises(ValueError):
+            write_pack6(fresh("tp6-swapped-proof"), self.SOURCES, swap=True)
+        # ...and a report of the swapped manifest (its SHA-256 matching) without one, or with the good pack's, is
+        # refused.
+        d = fresh("tp6-swapped")
+        m = write_pack6(d, self.SOURCES, swap=True, proof=False)
+        self.assertIn("no record", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 6))
+        good = json.loads((write_pack6(fresh("tp6-good-for-swap"), self.SOURCES).parent / "report.json")
+                          .read_text(encoding="utf-8"))["source_identity"]
+        r = json.loads((d / "report.json").read_text(encoding="utf-8"))
+        r["source_identity"] = good
+        (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
+        self.assertIn("not this one", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 6))
+        r["source_identity"] = dict(good, manifest_sha256=r["manifest_sha256"])
+        (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
+        self.assertIn("source 0", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 6))
+
+    def test_format5_needs_none(self):
+        d = fresh("tp5-no-proof")
+        m = write_pack5(d, [("p000.bin", 4, 4, b"t" * 32, b"t" * 32, 0)])
+        stage.texture_pack_files(m, "manifest.bin", self.BUILD, 5)
 
 
 class Apart(unittest.TestCase):

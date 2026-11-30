@@ -269,7 +269,8 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
     before upload: opened once, its size on that handle the stored size the manifest gives, its SHA-256 the
     manifest's, and an LZ4 page's block decoded to exactly the page's texels (the lz4 package is needed for that). The
     pack's report.json (tools/atlas-repack/pack.py) must record that manifest SHA-256 and name build_name, the build
-    the ownership check passed."""
+    the ownership check passed; from format 6 it must also hold source_identity, each source's size, SHA-256 and
+    XXH3-128 recomputed from the game's bytes, which must be the manifest's source records (check_source_proof)."""
     manifest_path = Path(manifest_path)
     if not manifest_path.is_file():
         sys.exit(f"no texture pack at {manifest_path}: build it with python -I -B tools/atlas-repack/pack.py "
@@ -294,6 +295,17 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
     if report.get("manifest_sha256") != digest:
         sys.exit(f"texture pack {folder}: its report.json records manifest SHA-256 {report.get('manifest_sha256')!r}, "
                  f"the manifest is {digest}: the two aren't one build of the pack; rebuild it")
+    # From format 6 the engine identifies a source by its size and XXH3-128 alone, so a record with another's would
+    # give an atlas the other's pages. The pack must show those were recomputed from the game's own bytes and are the
+    # manifest's records (pack.py's source_identity, Radical's check_source_proof).
+    try:
+        fmt6 = tp_manifest.version_of(data) >= 6
+        why = tp_manifest.check_source_proof(data, report.get("source_identity")) if fmt6 else None
+    except (ValueError, struct.error, UnicodeDecodeError) as e:
+        sys.exit(f"{m}: not a texture pack manifest Radical's tools read: {e}")
+    if why:
+        sys.exit(f"texture pack {folder}: format 6, and its report.json doesn't show each source's size, SHA-256 and "
+                 f"XXH3-128 were checked against the game's bytes ({why}); rebuild it with tools/atlas-repack/pack.py")
     try:
         version = tp_manifest.version_of(data)
         pages, _, sources = tp_manifest.read(data)
