@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "name": "t2d",
+  "game": {
+    "install": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Terminator 2D NO FATE",
+    "binary": "GameAssembly.dll",
+    "metadata": "Terminator 2D NO FATE_Data/il2cpp_data/Metadata/global-metadata.dat",
+    "builds": [
+      {
+        "name": "Steam build 24040403",
+        "binary": "2d7f522d1035eb181dc4161b20b8ce5c822805f8217f0b6826e0802907892c8c",
+        "metadata": "fed567b826eff1310181c843ac25b449cc8119709329f5cedc177640521022be"
+      }
+    ]
+  },
+  "toolchain": {
+    "rewind": "${T2D_PORT}/tools/external/rewind/src/Rewind.Cli/bin/Release/net10.0/rewind.exe",
+    "signatures": "${T2D_PORT}/tools/rewind/signatures/unity-6000.0.60f1-windows-x64.sig",
+    "engine": "${T2D_PORT}/tools/downgrade/repairs",
+    "cecil": "${T2D_PORT}/tools/external/mono.cecil-0.10.0-beta6/Mono.Cecil.dll",
+    "unity": "${T2D_PORT}/tools/external/unity-6000.0.60f1/Editor/Data"
+  },
+  "rules": [
+    "${T2D_PORT}/tools/downgrade/repairs/rules/*.cs",
+    "rules/*.cs"
+  ],
+  "pass_sources": ["passes/*.cs"],
+  "gate": "gate.txt",
+  "assemblies": [
+    {
+      "name": "Assembly-CSharp",
+      "rules": "*",
+      "passes": ["Platform"],
+      "forbid": ["Steamworks"],
+      "forbid_native": ["steam_api"]
+    },
+    {
+      "name": "InControl",
+      "rules": "InControl_",
+      "replacement": {
+        "sources": ["incontrol/*.cs"],
+        "references": ["mscorlib.dll", "System.dll", "System.Core.dll", "netstandard.dll",
+                       "UnityEngine.CoreModule.dll", "UnityEngine.InputLegacyModule.dll"],
+        "bound_by": ["Assembly-CSharp"]
+      }
+    }
+  ]
+}

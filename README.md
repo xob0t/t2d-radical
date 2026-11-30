@@ -4,15 +4,63 @@ Terminator 2D: NO FATE on [Radical](https://github.com/xob0t/radical), on PC and
 
 Radical is the engine: a Unity-compatible runtime that loads a game's shipped Unity data and runs its code. It knows nothing about any one game. This repo holds everything that applies only to T2D:
 
-- the repair rules and the compile gate for T2D's Rewind-recovered IL;
-- the platform pass that takes Steamworks out of T2D's code;
-- the InControl replacement T2D links against;
-- the atlas repack: the page layout and the manifest Radical's texture substitution reads ([docs/atlas-repack.md](docs/atlas-repack.md), `tools/atlas-repack`);
-- the input scripts and level coverage runs;
-- packaging for the Vita.
+- `recovered/`: T2D's game pack for Radical's recovered-IL pipeline (`game-pack.json`):
+  - the repair rules (`rules/`) and the compile gate (`gate.txt`) for T2D's Rewind-recovered IL;
+  - the platform pass that takes Steamworks out of T2D's code (`passes/Platform.cs`);
+  - the InControl replacement T2D links against (`incontrol/`);
+  - the build pin: Steam build 24040403's hashes, and the toolchain from the T2D Vita port;
+  - `build.py`, which runs Radical's pipeline with this pack, and the pack's tests (`tests/`);
+- `scripts/input/`: input scripts for T2D's menus and levels; `scripts/vita/stage_data.py`, which stages T2D's data for Radical's Vita probes after the ownership check; `scripts/locate.py`, which finds Radical and the Vita port;
+- `coverage/`: the level coverage runs, the save round trip and the test-harness checks;
+- `docs/`: what the recovered build, the level runs, the performance work and the Vita probes found ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md));
+- `tools/atlas-repack`: the atlas repack, the page layout and the manifest Radical's texture substitution reads ([atlas-repack.md](docs/atlas-repack.md));
+- packaging for the Vita (in progress).
 
 You need the game from Steam (build 24040403, Unity 6000.0.60f1). Nothing from the game is in this repo. Every tool here reads your own install, and only after checking that it is a genuine Steam install.
 
-Status: the work is moving here from Radical's repo. See `AGENTS.md`.
+## Building and running T2D on Radical
 
-MIT licence. Parts come from [t2d-no-fate-vita](../t2d-no-fate-vita) (MIT) and are credited where they appear.
+You need:
+- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must have the API versions this repo is written for (Radical's `tools/api.json`: pipeline 2, run harness 1), and its `build/radical.exe` must be up to date with its sources (`ninja -n` in its `build/` has nothing to do). The tools stop otherwise, and print the checkout, its git revision and its versions when they take it (`scripts/locate.py`). The recovered build records all three repos' revisions in `work/recovered/sources.json`.
+- **The T2D Vita port** (`t2d-no-fate-vita`), for the recovered build only: next to this one, or `T2D_PORT`. It is only read. Its setup provides the toolchain the pack names: the Rewind fork and its 6000.0.60f1 signature library, the repair engine and its rules, Mono.Cecil 0.10.0-beta6, and the extracted Unity 6000.0.60f1 editor.
+- **The game**, installed by Steam, with Valve's `steam_api64.dll` in place. `radical.exe` and the build both refuse to run otherwise (Radical's AGENTS.md).
+
+Every run is hidden, silent and bounded: `RADICAL_WINDOW=hidden`, `RADICAL_AUDIO=null` (or `wav:<file>`), and always `--frames N`.
+
+The shipped game, under Radical:
+
+```sh
+RADICAL_WINDOW=hidden RADICAL_AUDIO=null ../radical/build/radical.exe --frames 600 \
+    --game "C:\Program Files (x86)\Steam\steamapps\common\Terminator 2D NO FATE"
+```
+
+T2D's code built from recovered IL (about 6 minutes), then run:
+
+```sh
+python -I recovered/build.py                      # into work/recovered-build/x64
+RADICAL_WINDOW=hidden RADICAL_AUDIO=null RADICAL_FIXED_DT=1 RADICAL_INPUT_SCRIPT=scripts/input/t2d-level1-pause.txt \
+    ../radical/build/radical.exe --game "<T2D folder>" --frames 3100 \
+    --work work/runs/level1 --schemas ../radical/work/typetrees \
+    --game-assembly work/recovered-build/x64/GameAssembly.dll --il2cpp-data work/recovered-build/x64/Data/il2cpp_data
+```
+
+The level runs and the save test, on either build (add `--game-assembly ... --il2cpp-data ...` for the recovered one):
+
+```sh
+python -I coverage/run_levels.py make-save        # once: a sandbox save with every level unlocked
+python -I coverage/run_levels.py run --play-frames 14400
+python -I coverage/save_test.py
+```
+
+The tests:
+
+```sh
+python -I recovered/build.py tools                # the repair driver with this pack, for the tests
+python -I -m unittest discover -s recovered/tests # the platform pass, the replacement's reader, the wrapper and locate
+```
+
+Everything is written under `work/`. The game folder and the port are only read.
+
+## Licence
+
+MIT. Parts come from [t2d-no-fate-vita](../t2d-no-fate-vita) (MIT) and are credited where they appear and in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
