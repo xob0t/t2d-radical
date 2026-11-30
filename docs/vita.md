@@ -648,6 +648,45 @@ The fix needs no change to T2D's assets: no re-encode, no list of clips. Its sou
 
 **radical#38's start-up** (radical#38 added a lock per wrapper bind, about 155,000 at T2D's start). The same session, one title run each, T2D at `3ffb592` with the format 6 pack: Radical `1cadab0` (before #38) frame 0 at 15.4 s and frame 100 at 22.8 s (`-004751-`); `9bfa482` (#38) 15.3 and 22.7 s (`-004930-`). No cost shows, within one run each.
 
+### Frame hitches (2026-12-01)
+
+After the format 7 pack and the first-play work (radical#40, still in review), the console's worst frames were log writes, frame 393, the attract sequence's frames every 72 frames, frame 2939 and the page reads at scene cuts. Radical's `vita/hitches` timed them (its `docs/vita-game.md`, "Frame hitches on a console") and fixed the engine's part:
+- **Log lines** were flushed writes to `ux0:` on the game's thread, 5-10 ms each and sometimes 650-800 ms. A writer thread now takes them.
+- **Frame 393** is the first draw batch: it made the batcher's 4 MiB vertex ring, a kernel memory block of its own (`sceKernelAllocMemBlock` 51-55 ms; mapping it under 1 ms) and cleared 5 MiB (7 ms), beside 24-49 ms of page reads. The rings are now made at the first frame.
+- **The attract sequence's frames every 72 frames** (74-76 ms) were the vertex ring going round: about 57 KiB of batches a frame fill 4 MiB in 72 frames, and at offset 0 the ring got a new block while the old one was released. It is now written in place, fenced per frame.
+- **Frame 2939** is the game's own level start: with `RADICAL_PROFILE=1` (run `20261201-011513-console`), 86 ms of `FixedUpdate`'s own code, about 2 ms in icalls, 287 KiB allocated and no collection; on PC the same frame's `FixedUpdate` is 3.1 ms. Nothing of the engine's is left to cut there. With main's audio it also opens three streams (radical#40 takes those off).
+
+**Diagnosis** (session 1, 01:15-01:26): a VPK of `vita/hitches` with radical#40 merged, `RADICAL_PROFILE=1` level `20261201-011513-console` and title `-011724-`; level `-011906-` and title `-012319-`, and the same with `RADICAL_LOG_SYNC=1` (the old synchronous log) level `-012112-` and title `-012456-`. The writer alone: level frames over 25 ms 18 → 9, title menu max 52.8 → 17.0 ms, frame 0 at 15.9 → 14.4 s (level) and 15.8 → 14.2 s (title).
+
+**The A/B** (session 2, 01:29-01:56, .139, interleaved, each run in the console's lock alone; 444 MHz, `RADICAL_FIXED_DT=1`, the shader cache kept, the format 7 pack in `texture-pack-f7`, no trace). Both VPKs are this repo's main package built against Radical main `76ff3c6` ("main") and `vita/hitches` `e15f8a9` ("branch"); radical#40 is in neither. Every run passed (`RESULT exit 0` after every frame). Runs: level main `20261201-012908-console` and `-014328-`, branch `-013121-` and `-014756-`; title main `-013543-` and `-015148-`, branch `-013939-` and `-015523-`.
+
+| | main | branch |
+|---|---|---|
+| Level, frames 100-3999: p50 / p99 / max | 16.51 / 20.96 / 197.8; 16.51 / 22.02 / 235.3 | 16.50 / 16.73 / 180.1; 16.50 / 16.72 / 167.7 |
+| Level, frames over 25 / 50 / 100 ms | 25 / 13 / 3; 27 / 12 / 3 | 17 / 9 / 3; 17 / 7 / 2 |
+| Playing (3000-3699): p99 / max | 22.00 / 79.1; 23.37 / 46.0 | 17.32 / 42.8; 18.47 / 42.7 |
+| Paused (3700-3999): p99 | 36.91; 50.37 | 16.58; 16.61 |
+| Title, frames 100-2399: p99 / max; over 25 / 50 ms | 20.06 / 206.0, 17 / 10; 19.92 / 196.1, 16 / 10 | 19.79 / 159.4, 8 / 3; 19.75 / 183.1, 8 / 4 |
+| Attract (900-1499): p50 / p99; over 50 ms | 18.94 / 52.78, 6; 19.09 / 51.40, 6 | 19.03 / 20.67, 1; 18.91 / 20.62, 1 |
+| Attract frames 1158, 1230, ... 1517 | 74-76 ms each | 17-19 ms |
+| Frame 393 (level; title) | 96, 96; 98, 96 | 52, 44; 44, 53 (page reads alone) |
+| Frame 888 (level, the title music's first play) | 98, 101 | 67, 66 |
+| Frame 1804 (title, the title music's first play) | 117, 94 | 67, 70 |
+| Frame 392 (the first audio plays; radical#40's) | level 198, 235; title 206, 196 | level 165, 160; title 159, 183 |
+| Frame 2939 | 169, 173 | 180, 168 |
+| Frames 1520 / 2425 / 2670 (page reads at cuts) | 102, 93 / 64, 72 / 71, 74 | 105, 99 / 70, 69 / 82, 76 |
+| Start-up, frame 0 / frame 100 (level; title) | 15.9 / 23.1, 15.7 / 22.9; 15.5 / 22.5, 15.8 / 22.8 s | 15.0 / 22.2, 14.9 / 21.9; 14.5 / 21.6, 14.7 / 21.8 s |
+| C heap peak used / taken (level) | 147.9 / 158.9, 147.8 / 158.5 MiB | 148.4 / 159.4, 148.4 / 158.2 MiB |
+| GC heap, CDRAM, LPDDR peaks (level); kernel user free, lowest | 28.7, 34.8-35.0, 10.0 MiB; 77 MiB | the same |
+| The log's thread: longest write | | 798, 656 ms (level); 651, 679 ms (title) |
+
+- **Where the branch's worst frames go**: 392 and 2939 are first audio plays (radical#40) and, at 2939, the game's level start; 1520, 2425, 2670 and 1663 are page reads at scene cuts (main-thread loads 27-94 ms); 1245 and 3236/3267 (level) and 1582 (title) make a 16 MiB CDRAM heap block as pages fill the heap, 27 ms each.
+- **Start-up** is 0.7-1.0 s sooner at frame 0 and frame 100: the start-up's log lines no longer wait for the card.
+- **Memory**: the C heap is 0.5 MiB higher (the log's queue and the writer's buffer, 256 KiB each); nothing else changed.
+- **On Vita3K** (green, instance 44, the branch VPK, level 1): `RESULT exit 0` after 4,000 frames, textured (Desert Town at 3350), playing p50 / p99 16.41 / 16.58 ms (`work/vita/emu/20261130-234137-i44`).
+- **On PC** (hidden, silent, `RADICAL_FIXED_DT=1`, the recovered x64 build with the format 7 pack): the title (shots at 300, 800, 1200, 2399), `t2d-level1-pause.txt` (1050 to 3050 every 200) and the title to a WAV (1,500 frames) give the same 32 PNGs and WAV, byte for byte, on Radical main and the branch.
+- **Not done here**: the pages of a scene cut read ahead before it (a hook that the game's code reaches before the cut, and this port's list of groups per scene). After this branch, those page reads are the largest engine-side cost left in a frame.
+
 ### Hardware-only failures
 
 1. **The engine probe's texture-pack draw check fails on the console** (Radical `work/vita-console/probes/20261130-155908-console/log.txt`). In each of the 16 variants, 1 of 211-276 draws didn't go to a page, so 349 to 184,666 pixels differ. Every other probe check passed: SceShaccCg, the GXM device, the asset database on the staged data, the game's shaders, the synthetic texture-pack cases, the atlas decode, the frame, BlitCopy, CRT, RGBA4444, BC1, audio, and 600 frames at 59.9 fps (CPU work p50 6.48 ms). Diagnosis: the check opens T2D's pack with no budget and draws source 0. Its first frame needs page 834, 4096x4096, 32 MiB as RGBA 4444 and so a CDRAM block of its own. GXM couldn't get one (`out of CDRAM memory for 32768 KiB`) while the check's own targets held CDRAM: the console has 90 MiB for this against Vita3K's 106. The page's draws fall back to the source, whose 64 MiB decode doesn't fit either, so they get the default texture. This is the check harness, not the game: the game never decodes a source, its auto budget stays inside CDRAM, and its runs had 0 failed allocations. A fix belongs in Radical's check (a reference in LPDDR, or the check under a budget). Not done here.
