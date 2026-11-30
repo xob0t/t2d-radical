@@ -20,12 +20,21 @@ The T2D Vita port (`t2d-no-fate-vita`, MIT) solved this by repacking every frame
 
 ```
 python -I recovered/build.py recover          # once: Rewind's output and its provenance record, in work/recovered/rewind
-python -I -B tools/atlas-repack/pack.py [--format rgba4444|rgba8] [--radical <Radical checkout>] [--vita-port <t2d-no-fate-vita>]
+python -I -B tools/atlas-repack/pack.py [--format rgba4444|rgba8] [--radical <Radical checkout>] [--vita-port <t2d-no-fate-vita>] [--reuse]
 python -I -B tools/atlas-repack/levels.py work/texture-pack/rgba4444/report.json
 python -I -B -m unittest discover -s tools/atlas-repack/tests
 ```
 
-1. **Finding Radical.** `--radical`, then the `RADICAL` environment variable, then a checkout named `radical` next to this one or in a `projects` folder above it (`tools/port.py`). Its `build/radical.exe` must be built, and its `work/typetrees` must hold the schemas (or pass `--schemas`).
+1. **Finding Radical.** `--radical`, then `RADICAL_ROOT`, the variable every tool of this repo reads (`scripts/locate.py`), then a checkout named `radical` next to this one or in a `projects` folder above it (`tools/port.py`). `RADICAL`, which this tool once read instead, is a deprecated alias: taken with a warning when `RADICAL_ROOT` isn't set, and an error when the two name different checkouts. `scripts/vita/build.py` passes `--radical` with the checkout it took. Its `build/radical.exe` must be built, and its `work/typetrees` must hold the schemas (or pass `--schemas`).
+   - **Reuse.** `--reuse` keeps the pack already in `--out` only if its `report.json` records the very inputs of this run, under `inputs`:
+     - `PACKER_VERSION`, raised with every change to what the tool writes;
+     - the game build;
+     - each source PNG's SHA-256;
+     - the recovered `Assembly-CSharp.dll`'s and `scenes.json`'s SHA-256;
+     - the declared passes, with their DXBC and Cg digests;
+     - the options.
+
+     Its `manifest.bin` must also have the SHA-256 the report records (`manifest_sha256`), and its read-back check must have passed. Otherwise it builds the pack again, and the old `report.json` goes first, so a half-written pack has none. `scripts/vita/stage_data.py` stages only a pack whose `report.json` records the SHA-256 of the manifest it sends.
 2. **The ownership check**, before anything reads the game. `steam_api64.dll` must pass `radical.exe --check-steam-api`, and `GameAssembly.dll` and `global-metadata.dat` must be Steam build 24040403's, by SHA-256.
 3. **The frame table.** It reads `AssetsPack`'s static initialisers in Rewind's `Assembly-CSharp.dll`: 1,211 image rows and 60,324 frames. It reads them only from the recover stage's output whose provenance record (`work/recovered/rewind/provenance.json`) has stage `recover`, pack `t2d`, and the build the check just passed: its name and both SHA-256s. The record must also list the assembly's SHA-256. The assembly is read once, as a regular file, checked, and parsed from those bytes. A folder with no record, such as the Vita port's `work/recover/assemblies`, is refused, because nothing says which build it came from. `--asm` may name another recover stage's `assemblies/Assembly-CSharp.dll`, under the same rule. The standalone `frametable.py` goes through the same checks and writes only under `work/`.
 4. **The packs**: the twelve `TexturePackN` TextAssets, read from the game's `resources.assets`.

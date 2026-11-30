@@ -10,7 +10,7 @@ Since 2026-11-30 it draws textured, from the texture pack (docs/atlas-repack.md)
 ## Build and run
 
 ```
-python -I scripts/vita/build.py                     # recover .. vpk, the texture pack if missing, then staging; ~15 min from scratch
+python -I scripts/vita/build.py                     # recover .. vpk, the texture pack (reused if current), then staging; ~15 min from scratch
 python -I scripts/vita/build.py --no-stage vpk      # after a Radical change: the VPK only (~2 min incremental)
 python -I scripts/vita/build.py --run --frames 2400 --seconds 360 --env RADICAL_FIXED_DT=1 --env RADICAL_RENDER_SHOT=1200,2399
 python -I scripts/vita/build.py --run --frames 4000 --seconds 480 --clear-saves --input scripts/input/t2d-vita-level1.txt \
@@ -18,21 +18,45 @@ python -I scripts/vita/build.py --run --frames 4000 --seconds 480 --clear-saves 
 python -I coverage/vita_save_test.py                # the save round trip, two runs (~7 min)
 ```
 
-- **Order.** `scripts/vita/build.py` builds (below), then builds the texture pack if `work/texture-pack/rgba4444/manifest.bin` isn't there (`tools/atlas-repack/pack.py`, RGBA 4444; it reads the recover stage's output, so it comes after the build), then stages. `--no-stage` skips the last two, `--no-texture-pack` the pack (the staged one stays as it is).
+- **Order.** `scripts/vita/build.py` builds (below), then the texture pack, then stages. `--no-stage` skips the last two, `--no-texture-pack` the pack (the staged one stays as it is).
+  - The pack comes from `tools/atlas-repack/pack.py --reuse --radical <the Radical the wrapper took>` (RGBA 4444). It reads the recover stage's output, so it comes after the build. Both use one Radical checkout: `RADICAL_ROOT` (`scripts/locate.py`), passed to the packer explicitly. `RADICAL`, which the packer once read, is a deprecated alias: a warning alone, an error if it names another checkout.
+  - The pack in `work/texture-pack/rgba4444` is reused only if its `report.json` records the very inputs of this build:
+    - the packer's version;
+    - the game build;
+    - each source PNG's SHA-256;
+    - the recovered `Assembly-CSharp.dll`'s and `scenes.json`'s SHA-256;
+    - the declared passes' DXBC and Cg digests;
+    - the options.
+
+    The manifest must also be the one the report records, and the read-back check must have passed. Otherwise the pack is built again. Before, any `manifest.bin` there was reused.
 - **Staging.** `scripts/vita/stage_data.py`:
   - Radical's ownership check (Valve's `steam_api64.dll`, Steam build 24040403);
   - then `Terminator 2D NO FATE_Data` without `il2cpp_data` and `Plugins` to green's `ux0:radical-data/t2d/Data` (the pack's `vita.data`), with Radical's schemas;
-  - then the texture pack to `ux0:radical-data/t2d/texture-pack` (the folder of the pack's `vita.texture_pack`): the manifest and exactly the pages it lists, nothing else. Each page must be a regular file in the manifest's folder with the manifest's size and SHA-256, and the pack's `report.json` must name the build the ownership check passed; otherwise nothing of the pack is sent. 1,759 files, 625 MiB. `--texture-pack <manifest>` stages another, `--no-texture-pack` none.
-  - It writes only inside `ux0:radical-data/t2d/` (the pack's `vita.data` and `vita.texture_pack` must be there) and `ux0:radical-data/typetrees`.
-  - Each staged folder is a link to a version folder (`Data.v-<digest>`). A new version is unpacked into a folder of its own, checked on green against the manifest sent with it (every name, size and SHA-256, and no other file), and then put in place by renaming a new link over the old one, under a lock on green per folder (Radical's `vita.py` `remote_lock`). A run never sees half a copy; the version before stays for a run still reading it.
+  - then the texture pack to `ux0:radical-data/t2d/texture-pack` (the folder of the pack's `vita.texture_pack`): the manifest and exactly the pages it lists, nothing else. 1,759 files, 625 MiB. `--texture-pack <manifest>` stages another, `--no-texture-pack` none.
+    - The manifest is read once. The pages sent are the ones those bytes list.
+    - The pack's `report.json` must record those bytes' SHA-256 (`manifest_sha256`) and name the build the ownership check passed.
+    - The manifest file sent must still have that SHA-256, here and on green.
+    - Each page must be a regular file in the manifest's folder with the manifest's size and SHA-256.
+
+    Otherwise nothing of the pack is sent. Before, the report and the pages were checked against the build and a manifest read at another time.
+  - It writes only inside `ux0:radical-data/t2d/` (the pack's `vita.data` and `vita.texture_pack` must be there) and `ux0:radical-data/typetrees`. Before anything is read or sent, it refuses two destinations that would replace each other: the same folder, one inside the other, or one in the other's versions (`Data` and `Data.v-...`). So a `vita.texture_pack` of `ux0:radical-data/t2d/Data/manifest.bin` is an error, not a pack published over the game's data.
+  - Each staged folder is a link to a version folder (`Data.v-<digest>`). A new version is unpacked into a folder of its own (`<version>.tmp-<random>`) and checked on green against the manifest sent with it: every name, size and SHA-256, and no other file. Only then is it put in place, by renaming a new link over the old one. A run never sees half a copy.
+  - Only that publish (the rename, the link and the cleanup) takes the lock on green per folder (Radical's `vita.py` `remote_lock`). The upload and the check don't, so a run can take its hold while a version uploads. Before, the lock was held through the whole 8-minute upload, and a run that started then waited for it. The cleanup leaves another staging's `.tmp-` folder alone.
+  - **Versions in use stay.** After a publish the newest `--keep` versions stay (2 by default), and so does any version a run holds. An older one goes only if an exclusive flock on its `<version>.hold` can be had at once; otherwise the log says `kept ...: a run holds it`.
   - It sends nothing that is already there unchanged (the version's `.radical-stage` record), so later builds don't resend the 551 MB.
 - **Building.** `recovered/build.py --arch armv7`: Radical's pipeline with this pack. The VPK is `work/recovered-build/armv7/vpk/radical_vita_game.vpk`, title `TNFR00001` (the pack's `vita` section). Its `radical-game.txt` names the texture pack, `ux0:radical-data/t2d/texture-pack/manifest.bin` (the pack's `vita.texture_pack`), which Radical's host opens before the first scene. `--arch` and `--game` are the wrapper's: any spelling of them after `--` is refused, and `--game` goes to both the staging and the build.
 - **Application.platform** is `WindowsPlayer` on the Vita too, by the pack's `vita.platform`: the recovered code is the PC build's, and its menus, input and saves are the Windows player's.
-- **Running.** `--run` uses Radical's `tools/recovered/vita_emu.sh`: Vita3K instance 44, under the `vita3k-44` lock and green's lock on the title. `--input <script>` drives it, `--clear-saves` starts with no saves. It fails unless the game ended this run with exit 0 after every frame. Results go to `work/vita/emu/<run>/`:
+- **Running.** `--run` uses Radical's `tools/recovered/vita_emu.sh`: Vita3K instance 44, under the `vita3k-44` lock and green's lock on the title. `--input <script>` drives it, `--clear-saves` starts with no saves. It fails unless the game ended this run with exit 0 after every frame.
+  - **One pack version a run.** Before the run starts, `--run` holds the texture pack's published version (`stage_data.py`, `hold_texture_pack`). Under the pack's staging lock it reads which version the link names. It takes a shared flock on that version's `.hold`, held by a process on green that lives as long as the run's ssh session, and releases the staging lock.
+  - The host gets that version's own folder and its manifest's SHA-256: `RADICAL_TEXTURE_PACK=ux0:radical-data/t2d/texture-pack.v-<digest>/manifest.bin` and `RADICAL_TEXTURE_PACK_SHA256`. Radical opens only that manifest (its `docs/vita-game.md`).
+  - So a pack published during the run neither reaches the run nor deletes the version it reads. Before, the host opened `texture-pack/manifest.bin` through the link, and Vita3K resolved the link again on every page read. A publish mid-run could mix two versions' pages, and its cleanup could delete the version being read.
+  - An `--env RADICAL_TEXTURE_PACK=...` of your own takes no hold.
+
+  Results go to `work/vita/emu/<run>/`:
   - `radical.log`, `icall-report.txt` and `frames.tsv` (one row a frame: work time, draws, the texture pack's residency, loads and evictions, the heaps; Radical's `tools/frames.py` summarizes it);
   - `shot-<frame>-backbuffer.png` and `-cam_rt.png`;
   - Vita3K's `vita3k.log`.
-- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 3 (the `vita` section's `texture_pack`; xob0t/radical PR from branch `vita/texture-pack-host`).
+- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 3 (the `vita` section's `texture_pack`; xob0t/radical#26, branch `vita/texture-pack-host`). Holding a version needs that PR's host too, which reads `RADICAL_TEXTURE_PACK_SHA256`.
 
 ## How far it gets
 
@@ -150,5 +174,29 @@ Without the pack, CDRAM peaked at 67.7 MiB for one decoded atlas, and eleven atl
 - The level's opening dialogue and the Level 1 card come later than on PC, so the card's Cross is at 2650 and play starts at 3100.
 
 The first try reached nothing: Radical's Vita host polled the real pad every frame after the script and overwrote its buttons. That is fixed in Radical (its `docs/vita-game.md`): with a script, the pad and the touch panel stay off, as on PC.
+
+### After the review fixes (2026-11-30)
+
+The same runs again, with this repo's review fixes and xob0t/radical#26's (Radical `da9a13e`, VPK and pack rebuilt; the pack came out byte-identical, version `texture-pack.v-a75a57ed53ad8970`). Each run held its version and gave the host its own folder and manifest SHA-256 (`16c753c16c1bc30b...`). The budget is now "auto, pages in CDRAM only". All passed, with 0 managed exceptions, 0 sources decoded, 0 fallbacks, 0 failed allocations and 0 unusable pages.
+
+| Run (`work/vita/emu/`) | What | Loads | Evictions | Peak pages | Work p50 / p99 / max |
+|---|---|---|---|---|---|
+| `20261130-094203-i44` | title, 2,400 frames | 93 (237 ms) | 0 | 16.6 MiB | title menu 16.50 / 16.64 / 17.1 |
+| `20261130-094431-i44` | level 1, 4,000 frames | 183 (463 ms) | 0 | 31.2 MiB | playing (3000-3699) 16.48 / 16.64 / 16.9 |
+| `20261130-094743-i44` | level 1, `RADICAL_TEXTURE_BUDGET=8` | 461 | 426 | 8.0 MiB, 0 over | playing 16.49 / 16.67 / 16.9 |
+| `20261130-103823-i44` | level 1, 9,000 frames, a new version published during it | 181 | 0 | 31.0 MiB | playing 16.49 / 16.69 / 17.5 |
+
+- The figures match the runs before the fixes (93 / 183 loads; 427 loads and 392 evictions under 8 MiB then, 461 and 426 now, as the game's state diverges from frame 1668 on).
+- Under 8 MiB, the shots at 1050, 2600 and 2800 are byte-identical to the 80 MiB run's. The ones at 3350 and 3850 differ by the game's state: the paused frame has a second enemy on screen, and both are fully textured.
+- The new `frames.tsv` columns: `trim_ms` is in the work time, and `host_ms` (the heap queries) is 0.1-0.2 ms a frame, outside it.
+
+**A version published during a run** (review finding 1).
+- The run held version B, `texture-pack.v-7fe6dc7a20315eda`: another layout of the same pack, `pack.py --open-pages 7`, 1,772 pages.
+- `stage_data.py --keep 1` published A, `a75a57ed`, at 12:39:09, about frame 2220 by the Vita3K log's times. Its cleanup logged `kept texture-pack.v-7fe6dc7a20315eda: a run holds it`, and the link moved to A.
+- The run read 65 more pages after that, in 54 frames, all from B's own folder and checked against B's manifest. It ended with 0 unusable pages and nothing decoded.
+- After the run, B's `.hold` was free.
+- Before the fix, the host opened `texture-pack/manifest.bin` through the link. Those 65 reads would have gone to A's folder, where B's pages don't exist or differ. A `--keep 1` publish (or the third publish with the default 2) would also have deleted B under the run.
+
+Three earlier tries didn't overlap: the upload took longer than the run. One of them showed the lock problem above.
 
 **Still open:** loading pages ahead (above); a run on a console; the other 18 levels' working sets on the Vita. By `docs/atlas-repack.md`'s static figures they need 41 to 112 MiB of pages as RGBA 4444; those over the 80 MiB budget would evict. A run draws less than the static figure: level 1 took 31 MiB here, against 47 MiB static.

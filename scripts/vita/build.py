@@ -14,19 +14,27 @@ Building, in order:
 The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk. Its radical-game.txt names the texture pack's
    manifest on the Vita (the pack's vita.texture_pack, ux0:radical-data/t2d/texture-pack/manifest.bin), which the
    game host opens before the first scene.
-2. The texture pack, if work/texture-pack/rgba4444/manifest.bin isn't there: tools/atlas-repack/pack.py (RGBA 4444,
-   the Vita's format; it reads the recover stage's output, so it runs after step 1; docs/atlas-repack.md).
+2. The texture pack: tools/atlas-repack/pack.py --reuse (RGBA 4444, the Vita's format; it reads the recover stage's
+   output, so it runs after step 1; docs/atlas-repack.md), with --radical set to the Radical checkout this wrapper took
+   (scripts/locate.py), so both use one Radical. The pack in work/texture-pack/rgba4444 is kept only if its report
+   records these very inputs (the build, the source PNGs, the recovered assembly, the scenes, the declared passes'
+   DXBC and Cg digests, the options and the packer's version) and its manifest is the one recorded; otherwise it is
+   built again.
 3. scripts/vita/stage_data.py: Radical's ownership check on the install (Valve's steam_api64.dll, Steam build
    24040403), then T2D's data folder, Radical's schemas and the texture pack to green's ux0:radical-data, where the
    pack's vita section says (ux0:radical-data/t2d/Data, ux0:radical-data/t2d/texture-pack). Nothing is sent if the
    check fails, and nothing that is already there unchanged.
 --no-stage skips steps 2 and 3 (the build itself makes the same ownership check before it reads the game).
 --no-texture-pack skips step 2 and leaves the staged pack as it is; the VPK still names it, and a run without it
-draws untextured (the atlases don't fit without it).
+stops (the host refuses to run untextured: the atlases don't fit).
 
 --run runs that VPK headless on Vita3K on green under the shared instance lock (Radical's tools/recovered/vita_emu.sh;
 rubinite-vita's docs/console-queue.md), with --frames, --env and --input (an input script) passed to the game host's
-run.txt. The saves stay on the instance between runs; --clear-saves starts from none. The results go to
+run.txt. Before it starts, it takes a hold on the texture pack's published version (stage_data.py hold_texture_pack:
+under the pack's staging lock, the version the link names, held with a shared flock on green until the run ends) and
+passes that version's own folder and its manifest's SHA-256 to the host (RADICAL_TEXTURE_PACK and
+RADICAL_TEXTURE_PACK_SHA256). A pack published while the run goes doesn't reach it, and its version isn't deleted
+under it. An --env RADICAL_TEXTURE_PACK=... of its own (none, for example) takes no hold. The saves stay on the instance between runs; --clear-saves starts from none. The results go to
 work/vita/emu/<run>/: radical.log, icall-report.txt, screenshots, the saves and Vita3K's own log and screenshots. The
 run fails unless the game ended this run with exit 0 (and, with --frames, ran that many frames).
 
@@ -34,6 +42,8 @@ Every run is hidden and silent by construction: Vita3K runs headless on green, a
 """
 
 import argparse
+import contextlib
+import importlib.util
 import shutil
 import subprocess
 import sys
@@ -65,7 +75,7 @@ def owned(args):
 
 
 def build(a, rest):
-    locate.radical(needs=("pipeline", "vita_target"))  # Radical's armv7 target (its docs/vita-game.md)
+    radical = locate.radical(needs=("pipeline", "vita_target"))  # Radical's armv7 target (its docs/vita-game.md)
     game = ["--game", a.game] if a.game else []
     cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"] + game + list(a.stages) + rest
     rc = subprocess.run(cmd).returncode
@@ -73,15 +83,20 @@ def build(a, rest):
         sys.exit(rc)
     if a.no_stage:
         return
-    if not a.no_texture_pack and not TEXTURE_PACK.is_file():
-        print(f"no {TEXTURE_PACK}: building the texture pack (tools/atlas-repack/pack.py)", flush=True)
-        if subprocess.run([sys.executable, "-I", "-B", str(REPO / "tools" / "atlas-repack" / "pack.py")] + game
-                          ).returncode != 0:
+    if not a.no_texture_pack:
+        # The pack, kept only if built from these very inputs, with the Radical this wrapper took.
+        if subprocess.run(pack_command(radical, game)).returncode != 0:
             sys.exit("building the texture pack failed (see above); nothing was staged")
     cmd = [sys.executable, "-I", str(HERE / "stage_data.py")] + game
     cmd += ["--no-texture-pack"] if a.no_texture_pack else []
     if subprocess.run(cmd).returncode != 0:
         sys.exit("staging failed (see above)")
+
+
+def pack_command(radical, game):
+    """tools/atlas-repack/pack.py --reuse, given the Radical checkout explicitly."""
+    return [sys.executable, "-I", "-B", str(REPO / "tools" / "atlas-repack" / "pack.py"), "--reuse",
+            "--radical", str(radical), "--out", str(TEXTURE_PACK.parent)] + game
 
 
 def run(a):
@@ -95,6 +110,7 @@ def run(a):
            "--out", str(locate.WORK / "vita" / "emu"), "--instance", str(a.instance), "--seconds", str(a.seconds)]
     if a.frames is not None:
         cmd += ["--frames", str(a.frames)]
+    own_pack = any(e.split("=", 1)[0] in ("RADICAL_TEXTURE_PACK", "RADICAL_TEXTURE_PACK_SHA256") for e in a.env)
     for e in a.env:
         cmd += ["--env", e]
     if a.input:
@@ -103,7 +119,23 @@ def run(a):
         cmd.append("--keep-cache")
     if a.clear_saves:
         cmd.append("--clear-saves")
-    sys.exit(subprocess.run(cmd).returncode)
+    stage = stage_data()
+    hold = contextlib.nullcontext(None) if own_pack else stage.hold_texture_pack()
+    with hold as held:
+        if held:
+            cmd += ["--env", f"RADICAL_TEXTURE_PACK={held.manifest}", "--env", f"RADICAL_TEXTURE_PACK_SHA256={held.sha256}"]
+            print(f"texture pack: version {held.version} held for the run ({held.manifest}, manifest SHA-256 "
+                  f"{held.sha256[:16]}...)", flush=True)
+        rc = subprocess.run(cmd).returncode
+    sys.exit(rc)
+
+
+def stage_data():
+    """scripts/vita/stage_data.py, for its hold on the published texture pack."""
+    spec = importlib.util.spec_from_file_location("t2d_stage_data", HERE / "stage_data.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def main(argv=None):

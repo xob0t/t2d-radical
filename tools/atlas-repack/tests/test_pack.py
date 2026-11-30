@@ -1,21 +1,27 @@
 """Tests for tools/atlas-repack on synthetic packs (random pixels, no game file): the texel encodings, the torus
 placement (every rect at its place modulo its page, with its border of pack neighbours; cells shared only where they
 agree), the manifest round trip, the read-back check (which must catch a changed texel, in a rect or its border),
-the frame table's provenance binding and the command line's guards.
+the frame table's provenance binding, the command line's guards, when a pack is reused (--reuse: only when built from
+the very same inputs and still as its report says), and how the tools find Radical (RADICAL_ROOT; RADICAL a deprecated
+alias that may not name another checkout).
 
     python -I -B -m unittest discover -s tools/atlas-repack/tests -v
 
 Everything is written under work/tests/atlas-repack/.
 """
 
+import contextlib
 import hashlib
+import io
 import json
+import os
 import shutil
 import struct
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -271,6 +277,93 @@ class Cleanup(unittest.TestCase):
         self.assertTrue((out / 'notes.bin').exists())
         names = [name for name, *_ in pack.read_manifest((out / pack.MANIFEST).read_bytes())[0]]
         self.assertEqual(set(names), want)
+
+
+class Reuse(unittest.TestCase):
+    OPTIONS = {'format': 'rgba4444', 'page': 256, 'border': 1, 'open_pages': 8, 'global_frac': 0.5}
+
+    def inputs(self, **change):
+        args = dict(build='Steam build 24040403', pngs={0: b'png0', 1: b'png1'}, asm_bytes=b'asm', scenes_bytes=b'{}',
+                    passes=PASSES, options=dict(self.OPTIONS))
+        args.update(change)
+        return pack.inputs_record(**args)
+
+    def built(self, name, inputs, mismatched=0):
+        d = fresh(name)
+        (d / pack.MANIFEST).write_bytes(b'manifest bytes')
+        report = {'build': inputs['build'], 'inputs': inputs, 'manifest_sha256': hashlib.sha256(b'manifest bytes').hexdigest(),
+                  'check': {'rects': 10, 'mismatched': mismatched}}
+        (d / 'report.json').write_text(json.dumps(report), encoding='utf-8')
+        return d
+
+    def test_reused_only_with_the_same_inputs(self):
+        inputs = self.inputs()
+        d = self.built('reuse-same', json.loads(json.dumps(inputs)))  # as report.json gives it back
+        self.assertIsNone(pack.reusable(d, inputs))
+        cg = list(PASSES)
+        cg[0] = cg[0][:3] + (bytes([9]) * 32,) + cg[0][4:]  # one Cg digest changed
+        changes = {
+            'build': self.inputs(build='Steam build 1'),
+            'sources': self.inputs(pngs={0: b'png0', 1: b'other'}),
+            'assembly_sha256': self.inputs(asm_bytes=b'other asm'),
+            'scenes_sha256': self.inputs(scenes_bytes=b'{"x": 1}'),
+            'passes': self.inputs(passes=cg),
+            'options': self.inputs(options=dict(self.OPTIONS, border=2)),
+        }
+        for key, other in changes.items():
+            with self.subTest(key=key):
+                why = pack.reusable(d, other)
+                self.assertIsNotNone(why)
+                self.assertIn(key, why)
+        older = dict(inputs, packer_version=pack.PACKER_VERSION - 1)
+        self.assertIn('packer_version', pack.reusable(self.built('reuse-older', older), inputs))
+
+    def test_not_reused_when_the_pack_is_not_what_its_report_says(self):
+        inputs = self.inputs()
+        d = self.built('reuse-manifest', inputs)
+        (d / pack.MANIFEST).write_bytes(b'another manifest')
+        self.assertIn('not the one', pack.reusable(d, inputs))
+        d = self.built('reuse-check', inputs, mismatched=3)
+        self.assertIn('check', pack.reusable(d, inputs))
+        d = self.built('reuse-unchecked', inputs)
+        r = json.loads((d / 'report.json').read_text(encoding='utf-8'))
+        del r['check']
+        (d / 'report.json').write_text(json.dumps(r), encoding='utf-8')
+        self.assertIn('check', pack.reusable(d, inputs))
+        d = self.built('reuse-old-report', inputs)
+        (d / 'report.json').write_text(json.dumps({'build': inputs['build']}), encoding='utf-8')
+        self.assertIn('records no inputs', pack.reusable(d, inputs))
+        d = self.built('reuse-no-report', inputs)
+        (d / 'report.json').unlink()
+        self.assertIn('report.json', pack.reusable(d, inputs))
+
+
+class RadicalVariable(unittest.TestCase):
+    def setUp(self):
+        self.a, self.b = fresh('radical-a'), fresh('radical-b')
+
+    def env(self, **values):
+        env = {k: v for k, v in os.environ.items() if k not in ('RADICAL', 'RADICAL_ROOT')}
+        env.update(values)
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_radical_root_is_the_variable(self):
+        with self.env(RADICAL_ROOT=str(self.a)):
+            self.assertEqual(port.radical_root(), self.a)
+            self.assertEqual(port.radical_root(str(self.b)), self.b)  # --radical wins
+
+    def test_radical_is_a_deprecated_alias(self):
+        err = io.StringIO()
+        with self.env(RADICAL=str(self.a)), contextlib.redirect_stderr(err):
+            self.assertEqual(port.radical_root(), self.a)
+        with self.env(RADICAL=str(self.a), RADICAL_ROOT=str(self.a)):
+            self.assertEqual(port.radical_root(), self.a)  # the same checkout: fine
+
+    def test_two_checkouts_are_refused(self):
+        with self.env(RADICAL=str(self.a), RADICAL_ROOT=str(self.b)):
+            with self.assertRaises(SystemExit) as e:
+                port.radical_root()
+            self.assertIn('two Radical checkouts', str(e.exception.code))
 
 
 if __name__ == '__main__':

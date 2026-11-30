@@ -2,8 +2,10 @@
 before it reads the game.
 
 Radical (the engine, xob0t/radical) is found, first match wins:
-  1. --radical <checkout>, for tools that take it;
-  2. the RADICAL environment variable;
+  1. --radical <checkout>, for tools that take it (scripts/vita/build.py passes the checkout it took);
+  2. the RADICAL_ROOT environment variable, as every other tool of this repo reads it (scripts/locate.py). RADICAL,
+     which this file once read instead, is a deprecated alias: taken with a warning when RADICAL_ROOT isn't set, and
+     an error when the two name different checkouts;
   3. a checkout named "radical" next to this repo's checkout, or in a "projects" folder above it (this repo may be
      a worktree under <home>/.t3/worktrees/t2d-radical/<name>, with the checkouts in <home>/.t3/projects).
 Its build/radical.exe must exist (cmake -G Ninja -B build && cmake --build build there).
@@ -43,8 +45,16 @@ class Refused(Exception):
     pass
 
 
+def _locate():
+    """scripts/locate.py, which holds the rule for the variables that name Radical."""
+    if str(PORT / 'scripts') not in sys.path:
+        sys.path.insert(0, str(PORT / 'scripts'))
+    import locate
+    return locate
+
+
 def _find_sibling(name, marker, env):
-    v = os.environ.get(env)
+    v = os.environ.get(env) if env else None
     if v:
         return Path(v)
     for parent in PORT.parents:
@@ -55,7 +65,12 @@ def _find_sibling(name, marker, env):
 
 
 def radical_root(arg=None):
-    return Path(arg) if arg else _find_sibling('radical', 'hosts/pc/checks.cpp', 'RADICAL')
+    if arg:
+        return Path(arg)
+    given, _ = _locate().radical_env()
+    if given:
+        return Path(given)
+    return _find_sibling('radical', 'hosts/pc/checks.cpp', None)
 
 
 def radical_exe(arg=None):

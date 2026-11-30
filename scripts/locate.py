@@ -1,6 +1,8 @@
 """Where this repo's tools find Radical and the T2D Vita port, and whether the Radical found is one they can use.
 
-- Radical (xob0t/radical, the engine): RADICAL_ROOT, or else a checkout named `radical` next to this repo. In a
+- Radical (xob0t/radical, the engine): RADICAL_ROOT, or else a checkout named `radical` next to this repo. RADICAL is
+  a deprecated alias of RADICAL_ROOT, taken with a warning when RADICAL_ROOT isn't set; both set to different
+  checkouts is an error. Every tool here, the atlas repack's included (tools/port.py), finds Radical this way. In a
   worktree under <home>/.t3/worktrees/t2d-radical/<name>, or under <projects>/t2d-radical/.claude/worktrees/<name>, the
   search goes up the folders and also tries <folder>/projects/radical, so it finds <home>/.t3/projects/radical.
 - The T2D Vita port (t2d-no-fate-vita, MIT; read-only): T2D_PORT, or else a checkout found the same way. It holds the
@@ -31,8 +33,28 @@ API = {"pipeline": 2, "run_harness": 1, "vita_target": 3}
 _reported = set()
 
 
+def radical_env():
+    """(value, variable) for the Radical checkout the environment names, or (None, None). RADICAL_ROOT is the variable;
+    RADICAL, which tools/port.py once read, is a deprecated alias: taken with a warning when RADICAL_ROOT isn't set, and
+    an error when both name different checkouts (the wrapper and the packer would use two Radicals)."""
+    root, old = os.environ.get("RADICAL_ROOT"), os.environ.get("RADICAL")
+    if old:
+        if root and Path(root).resolve() != Path(old).resolve():
+            sys.exit(f"RADICAL_ROOT={root} and RADICAL={old} name two Radical checkouts. RADICAL is a deprecated alias of "
+                     "RADICAL_ROOT: unset it")
+        if not root:
+            if "RADICAL" not in _reported:
+                _reported.add("RADICAL")
+                print("RADICAL is deprecated: set RADICAL_ROOT to the Radical checkout instead", file=sys.stderr, flush=True)
+            return old, "RADICAL"
+    return (root, "RADICAL_ROOT") if root else (None, None)
+
+
 def _find(env, name, marker):
     given = os.environ.get(env)
+    if env == "RADICAL_ROOT":
+        given, env = radical_env()
+        given, env = given or None, env or "RADICAL_ROOT"
     if given:
         p = Path(given).resolve()
         if not (p / marker).is_file():

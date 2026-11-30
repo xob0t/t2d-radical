@@ -14,6 +14,13 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
   manifest (under the name vita.texture_pack gives it) and exactly the pages it lists, each a regular file of the
   manifest's size, from a pack whose report.json names the checked build; a page whose SHA-256 isn't the manifest's
   stops send() before anything is sent.
+- The manifest is read once: the pages sent are those its bytes list, report.json must record the SHA-256 of those
+  bytes, and a manifest file changed after it was parsed stops send() (review finding 5).
+- Destinations apart: vita.data and vita.texture_pack (and the schemas) may not be one folder, one inside the other, or
+  one in the other's versions; main() refuses before the game is read (finding 6).
+- Versions a run holds: the publish deletes old versions only when an exclusive flock on their .hold can be had at
+  once; hold_texture_pack holds the version the link names and gives the run its own folder and manifest SHA-256
+  (finding 1).
 
 Needs Radical (RADICAL_ROOT or ../radical), as the tool does. Everything is written under work/tests/stage-data.
 """
@@ -158,15 +165,17 @@ class Publish(unittest.TestCase):
                         stage.send(files, remote, dry_run=False)
             Proc.stdin = open(OUT / "pub-src" / "tar.out", "wb")
             kinds = [e[0] for e in events]
-            self.assertEqual(kinds[1], "lock", events)
-            self.assertEqual(events[1][1], "stage-t2d-Data")
             published = [e for e in events if e[0] == "ssh" and "ln -sfn" in e[1]]
             if verify_ok:
+                # The copy and its check outside the lock (a run can take its hold meanwhile); the publish inside.
                 self.assertTrue(published, events)
-                self.assertLess(kinds.index("run"), events.index(published[0]))
+                self.assertEqual(events[kinds.index("lock")][1], "stage-t2d-Data")
+                self.assertLess(kinds.index("run"), kinds.index("lock"))
+                self.assertLess(kinds.index("lock"), events.index(published[0]))
                 self.assertLess(events.index(published[0]), kinds.index("unlock"))
             else:
                 self.assertFalse(published, events)
+                self.assertNotIn("lock", kinds)
 
     def test_publish_script(self):
         s = stage.publish_script(f"{stage.PORT_DEST}/Data", f"{stage.PORT_DEST}/Data.v-0123456789abcdef",
@@ -186,7 +195,8 @@ def write_pack(d, pages, build="Steam build 24040403"):
         data += hashlib.sha256(body).digest()
         (d / name).write_bytes(body)
     (d / "manifest.bin").write_bytes(data)
-    (d / "report.json").write_text(json.dumps({"build": build}), encoding="utf-8")
+    (d / "report.json").write_text(json.dumps({"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest()}),
+                                   encoding="utf-8")
     return d / "manifest.bin"
 
 
@@ -213,7 +223,8 @@ class TexturePack(unittest.TestCase):
         (d / "memory.md").write_text("not a page", encoding="utf-8")
         files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD)
         self.assertEqual([n for _, n in files], ["manifest.bin", "p000.bin", "p001.bin"])
-        self.assertEqual(want, {"p000.bin": hashlib.sha256(b"a" * 32).hexdigest(),
+        self.assertEqual(want, {"manifest.bin": hashlib.sha256(m.read_bytes()).hexdigest(),
+                                "p000.bin": hashlib.sha256(b"a" * 32).hexdigest(),
                                 "p001.bin": hashlib.sha256(b"b" * 32).hexdigest()})
 
     def test_files_refused(self):
@@ -251,6 +262,146 @@ class TexturePack(unittest.TestCase):
         with mock.patch.object(stage, "ssh", ssh):
             self.assertIn("its manifest gives", self.exits(stage.send, files, f"{stage.PORT_DEST}/texture-pack",
                                                             dry_run=False, expect=want))
+
+
+class ManifestDigest(unittest.TestCase):
+    BUILD = "Steam build 24040403"
+
+    def exits(self, f, *args, **kw):
+        with self.assertRaises(SystemExit) as e:
+            f(*args, **kw)
+        return str(e.exception.code)
+
+    def test_report_must_record_the_manifest_parsed(self):
+        d = fresh("tp-digest-report")
+        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        r = json.loads((d / "report.json").read_text(encoding="utf-8"))
+        r["manifest_sha256"] = "0" * 64
+        (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
+        self.assertIn("aren't one build", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
+        del r["manifest_sha256"]
+        (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
+        self.assertIn("aren't one build", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
+
+    def test_manifest_changed_after_it_was_parsed_stops_send(self):
+        d = fresh("tp-digest-swap")
+        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD)
+        # Another manifest, of pages that are all there, in its place: the pages checked would be the old one's.
+        other = fresh("tp-digest-other")
+        m2 = write_pack(other, [("p000.bin", b"a" * 32), ("p001.bin", b"b" * 32)])
+        (d / "manifest.bin").write_bytes(m2.read_bytes())
+        (d / "p001.bin").write_bytes(b"b" * 32)
+
+        def ssh(*a, **k):
+            raise AssertionError("nothing may be sent")
+
+        with mock.patch.object(stage, "ssh", ssh):
+            self.assertIn("its manifest gives", self.exits(stage.send, files, f"{stage.PORT_DEST}/texture-pack",
+                                                            dry_run=False, expect=want))
+
+
+class Apart(unittest.TestCase):
+    def exits(self, f, *args, **kw):
+        with self.assertRaises(SystemExit) as e:
+            f(*args, **kw)
+        return str(e.exception.code)
+
+    def test_disjoint(self):
+        p = stage.PORT_DEST
+        self.assertEqual(stage.checked_disjoint([f"{p}/Data", stage.SCHEMAS_DEST, f"{p}/texture-pack", None]),
+                         [f"{p}/Data", stage.SCHEMAS_DEST, f"{p}/texture-pack"])
+        for a, b in ((f"{p}/Data", f"{p}/Data"), (f"{p}/Data", f"{p}/Data/texture-pack"),
+                     (f"{p}/texture-pack", f"{p}/texture-pack/Data"), (f"{p}/Data", f"{p}/Data.v-0123"),
+                     (f"{p}/Data", f"{p}/Data.link-new")):
+            with self.subTest(a=a, b=b):
+                self.assertIn("overlap", self.exits(stage.checked_disjoint, [a, b]))
+                self.assertIn("overlap", self.exits(stage.checked_disjoint, [b, a]))
+
+    def test_main_refuses_before_reading_the_game(self):
+        for tp in ("ux0:radical-data/t2d/Data/manifest.bin", "ux0:radical-data/t2d/Data/tp/manifest.bin"):
+            with self.subTest(texture_pack=tp):
+                pack = mock.Mock()
+                pack.vita.data = "ux0:radical-data/t2d/Data" if "/tp/" not in tp else "ux0:radical-data/t2d/Data"
+                pack.vita.texture_pack = tp
+                pack.install.return_value = Path("C:/nowhere")
+
+                def check_game(*a, **k):
+                    raise AssertionError("the game was read")
+
+                with mock.patch.object(stage.packs, "load", return_value=pack), \
+                        mock.patch.object(stage.build, "check_game", check_game), \
+                        mock.patch.object(stage, "send", side_effect=AssertionError("something was sent")):
+                    self.assertIn("overlap", self.exits(stage.main, []))
+
+
+class Holds(unittest.TestCase):
+    def test_publish_keeps_held_versions(self):
+        s = stage.publish_script(f"{stage.PORT_DEST}/texture-pack", f"{stage.PORT_DEST}/texture-pack.v-0123456789abcdef",
+                                 f"{stage.PORT_DEST}/texture-pack.v-0123456789abcdef.tmp-aa", keep=1)
+        self.assertIn("flock -n -x 9", s)
+        self.assertIn('9>>"$old.hold"', s)
+        self.assertIn("kept $old: a run holds it", s)
+        self.assertIn("tail -n +1", s)
+        self.assertIn("-e '[.]tmp-'", s)  # another staging's upload in progress isn't touched
+        self.assertNotIn("xargs -r rm -rf", s)  # nothing deleted without trying for the lock
+
+    def test_hold_gives_the_version(self):
+        pack = mock.Mock()
+        pack.vita.texture_pack = "ux0:radical-data/t2d/texture-pack/manifest.bin"
+        digest = "ab" * 32
+        commands = []
+
+        class Proc:
+            def __init__(self, cmd, **kw):
+                commands.append(cmd)
+                import io as _io
+                self.stdout = _io.BytesIO(f"HELD texture-pack.v-0123456789abcdef {digest}\n".encode())
+                self.stdin = _io.BytesIO()
+                self.closed = False
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        with mock.patch.object(stage.subprocess, "Popen", Proc):
+            with stage.hold_texture_pack(pack) as held:
+                self.assertEqual(held.version, "texture-pack.v-0123456789abcdef")
+                self.assertEqual(held.manifest, "ux0:radical-data/t2d/texture-pack.v-0123456789abcdef/manifest.bin")
+                self.assertEqual(held.sha256, digest)
+        cmd = commands[0][-1]
+        self.assertIn("locks/stage-t2d-texture-pack.lock", cmd)
+        self.assertIn("flock -s 9", cmd)
+
+    def test_hold_refuses_without_a_version(self):
+        pack = mock.Mock()
+        pack.vita.texture_pack = "ux0:radical-data/t2d/texture-pack/manifest.bin"
+
+        class Proc:
+            def __init__(self, cmd, **kw):
+                import io as _io
+                self.stdout = _io.BytesIO(b"NOVERSION none\n")
+                self.stdin = _io.BytesIO()
+
+            def wait(self, timeout=None):
+                return 3
+
+            def kill(self):
+                pass
+
+        with mock.patch.object(stage.subprocess, "Popen", Proc):
+            with self.assertRaises(SystemExit) as e:
+                with stage.hold_texture_pack(pack):
+                    pass
+        self.assertIn("no published texture pack", str(e.exception.code))
+
+    def test_no_texture_pack_no_hold(self):
+        pack = mock.Mock()
+        pack.vita.texture_pack = None
+        with stage.hold_texture_pack(pack) as held:
+            self.assertIsNone(held)
 
 
 if __name__ == "__main__":

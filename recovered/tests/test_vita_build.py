@@ -7,6 +7,7 @@
 - --arch and --game are the wrapper's: any spelling of them after -- is refused, so the stage step and the build step
   always get the same game and the build is always armv7.
 - The pack's vita section names the title ID, title and data folder that stage_data.py stages to and the VPK reads.
+- The texture pack is built with --reuse and --radical set to the checkout the wrapper took (review finding 4).
 """
 
 import importlib.util
@@ -61,6 +62,30 @@ class Options(unittest.TestCase):
             vita_build.main(["--no-stage", "link", "vpk", "--", "--vita-jobs", "4"])
         a, rest = b.call_args[0]
         self.assertEqual((a.stages, a.no_stage, rest), (["link", "vpk"], True, ["--vita-jobs", "4"]))
+
+
+class PackCommand(unittest.TestCase):
+    def test_reuse_and_radical(self):
+        cmd = vita_build.pack_command(Path("C:/radical-here"), ["--game", "C:/game"])
+        self.assertIn("--reuse", cmd)
+        self.assertEqual(cmd[cmd.index("--radical") + 1], str(Path("C:/radical-here")))
+        self.assertEqual(cmd[cmd.index("--out") + 1], str(vita_build.TEXTURE_PACK.parent))
+        self.assertEqual(cmd[-2:], ["--game", "C:/game"])
+
+    def test_build_always_asks_the_packer(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return type("R", (), {"returncode": 0})()
+
+        a = vita_build.argparse.Namespace(game=None, stages=[], no_stage=False, no_texture_pack=False)
+        with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/radical-here")), \
+                mock.patch.object(vita_build.subprocess, "run", run):
+            vita_build.build(a, [])
+        packers = [c for c in calls if any("pack.py" in str(x) for x in c)]
+        self.assertEqual(len(packers), 1)
+        self.assertIn("--reuse", packers[0])
 
 
 class Pack(unittest.TestCase):

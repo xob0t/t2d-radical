@@ -29,13 +29,22 @@ compared with its pack (rounded to 4 bits per channel for RGBA 4444) byte for by
 Outputs, in --out (under this repo's work/; default work/texture-pack/<format>):
   manifest.bin   the texture pack's manifest (Radical's format 3, runtime/render/texture_pack_manifest.h)
   pNNN.bin       pages, raw texels
-  report.json, memory.md   pages and bytes per scene
+  report.json, memory.md   pages and bytes per scene; report.json also records what the pack was built from
+                 ("inputs") and the SHA-256 of the manifest written ("manifest_sha256"), which the stager checks
+
+--reuse keeps the pack already in --out when it was built from exactly these inputs, and builds it otherwise. The
+inputs are everything the pack's bytes depend on: PACKER_VERSION (raised with any change to what this tool writes),
+the game build the ownership check passed, the SHA-256 of each source PNG, of the recovered Assembly-CSharp.dll the
+frame table is read from and of scenes.json, the declared passes (the game's DXBC digests and Radical's Cg digests,
+as programs.read checked them), and the options. The pack must also still be what its report says: the manifest's
+SHA-256 as recorded, and a read-back check that ran and found no difference. scripts/vita/build.py runs this with
+--reuse and --radical set to the Radical checkout it took.
 
 Radical reads it with: radical.exe --game <T2D> --texture-pack <out>/manifest.bin [--texture-budget <MiB>]
 
 Usage: python -I -B tools/atlas-repack/pack.py [--game <T2D folder>] [--radical <Radical checkout>]
            [--vita-port <t2d-no-fate-vita>] [--asm <recover stage>/assemblies/Assembly-CSharp.dll]
-           [--schemas <Radical's work/typetrees>] [--format rgba4444|rgba8] [--out <dir under work/>]
+           [--schemas <Radical's work/typetrees>] [--format rgba4444|rgba8] [--out <dir under work/>] [--reuse]
 """
 
 import argparse
@@ -71,6 +80,51 @@ MAGIC, VERSION = b'RDTXPACK', 3
 TEXEL_FORMATS = {'rgba4444': 1, 'rgba8': 2}
 EDGE_REPEAT = 2  # the border past a pack's edge holds its other side, as Repeat reads it
 MANIFEST = 'manifest.bin'
+# Raised with every change to what this tool writes for the same inputs (layout, encoding, manifest, check): a pack
+# built by another version is never reused (--reuse).
+PACKER_VERSION = 1
+
+
+def sha256_hex(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def inputs_record(build, pngs, asm_bytes, scenes_bytes, passes, options):
+    """What the pack's bytes depend on, as report.json records it (--reuse compares it whole)."""
+    return {
+        'packer_version': PACKER_VERSION,
+        'build': build,
+        'sources': {str(k): sha256_hex(v) for k, v in sorted(pngs.items())},
+        'assembly_sha256': sha256_hex(asm_bytes),
+        'scenes_sha256': sha256_hex(scenes_bytes),
+        'passes': [{'vs': vs.hex(), 'ps': ps.hex(), 'cg_vs': cg_vs.hex(), 'cg_ps': cg_ps.hex(), 'kind': kind, 'mask': mask,
+                    'property': prop} for vs, ps, cg_vs, cg_ps, kind, mask, prop in passes],
+        'options': options,
+    }
+
+
+def reusable(out, inputs):
+    """None if the pack in `out` was built from `inputs` and is still what its report says; otherwise why not."""
+    try:
+        report = json.loads((out / 'report.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError) as e:
+        return f'no readable report.json ({e.__class__.__name__})'
+    recorded = report.get('inputs')
+    if not isinstance(recorded, dict):
+        return 'its report.json records no inputs (built by an older pack.py)'
+    if recorded != inputs:
+        keys = sorted(k for k in set(recorded) | set(inputs) if recorded.get(k) != inputs.get(k))
+        return 'it was built from other inputs: ' + ', '.join(keys)
+    try:
+        digest = sha256_hex((out / MANIFEST).read_bytes())
+    except OSError:
+        return f'no {MANIFEST}'
+    if digest != report.get('manifest_sha256'):
+        return f'its {MANIFEST} is not the one its report.json records'
+    check = report.get('check')
+    if not isinstance(check, dict) or check.get('mismatched') != 0:
+        return "its read-back check didn't run or didn't pass"
+    return None
 
 
 def log(msg, t0=[time.time()]):  # noqa: B006
@@ -421,6 +475,8 @@ def main():
     ap.add_argument('--open-pages', type=int, default=8, help='how many recent pages of other scene sets a rect may share')
     ap.add_argument('--global-frac', type=float, default=0.5, help='frames in at least this share of scenes share pages')
     ap.add_argument('--no-check', action='store_true')
+    ap.add_argument('--reuse', action='store_true',
+                    help='keep the pack in --out if it was built from these very inputs (see the top of this file)')
     a = ap.parse_args()
     if not 0 <= a.border <= 16 or a.page < 1 or a.page & (a.page - 1):
         sys.exit('--border is 0..16 and --page a power of two')
@@ -439,18 +495,31 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     vita = port.vita_port(a.vita_port)
     scenes_path = Path(a.scenes) if a.scenes else vita / 'tools/downgrade/atlas/scenes.json'
+    scenes_bytes = scenes_path.read_bytes()
+    pngs = packs_mod.load(a.game)
+    options = {'format': a.format, 'page': a.page, 'border': a.border, 'open_pages': a.open_pages,
+               'global_frac': a.global_frac}
+    inputs = inputs_record(build, pngs, asm_bytes, scenes_bytes, passes, options)
+    if a.reuse:
+        why = reusable(out, inputs)
+        if why is None:
+            log(f'reusing the pack in {out}: built from these inputs (packer {PACKER_VERSION}, {build}), manifest as '
+                'recorded, read-back check passed')
+            return
+        log(f'building the pack in {out}: {why}')
+    # A pack being rebuilt is no pack until it is whole: its report goes first, and comes back last.
+    (out / 'report.json').unlink(missing_ok=True)
 
     table = frametable.read(asm_bytes, log=log)
     if table['problems']:
         sys.exit('frame table: %d problems, e.g. %s' % (len(table['problems']), table['problems'][:5]))
     log('frame table: %d rows, %d frames' % (table['rows'], sum(len(i['frames']) for i in table['images'])))
-    pngs = packs_mod.load(a.game)
     decoded = {k: decode(v) for k, v in sorted(pngs.items())}
     for k, arr in decoded.items():
         if arr.shape[:2] != (table['pack_size'], table['pack_size']):
             sys.exit('pack %d is %s, not %d square' % (k, arr.shape, table['pack_size']))
     log('%d packs decoded' % len(decoded))
-    scenes_json = json.loads(scenes_path.read_text(encoding='utf-8'))
+    scenes_json = json.loads(scenes_bytes.decode('utf-8'))
     n = len(scenes_json['scenes'])
     use, unknown = scene_use(table, scenes_json)
     if unknown:
@@ -500,6 +569,10 @@ def main():
     claimed = sum(int(pg.claimed.sum()) for pg in pages)
     report = {
         'build': build,
+        'packer_version': PACKER_VERSION,
+        'inputs': inputs,
+        'manifest_sha256': sha256_hex((out / MANIFEST).read_bytes()),
+        'radical': {'path': str(port.radical_root(a.radical))},
         'format': a.format,
         'layout': 'torus',
         'page': a.page,
