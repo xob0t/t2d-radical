@@ -40,7 +40,7 @@ The console's two need Radical's `tools/vita-console` (xob0t/radical, branch `vi
   - then `Terminator 2D NO FATE_Data` without `il2cpp_data` and `Plugins` to green's `ux0:radical-data/t2d/Data` (the pack's `vita.data`), with Radical's schemas;
   - then the texture pack to `ux0:radical-data/t2d/texture-pack-f6` (the folder of the pack's `vita.texture_pack`; "One folder per manifest format", below): the manifest and exactly the pages it lists, nothing else. 1,759 files: 26 MiB with LZ4 pages (the default), 625 MiB with `--codec none`. `--texture-pack <manifest>` stages another, `--no-texture-pack` none.
     - The manifest is read once. The pages sent are the ones those bytes list.
-    - The pack's `report.json` must record those bytes' SHA-256 (`manifest_sha256`) and name the build the ownership check passed.
+    - The pack's `report.json` must record those bytes' SHA-256 (`manifest_sha256`) and name the build the ownership check passed. For format 6 it must also hold `source_identity`: each source's size, SHA-256 and XXH3-128 recomputed from the game's bytes and matched to the manifest's records (`docs/atlas-repack.md`, "Source identity").
     - The manifest file sent must still have that SHA-256, here and on green.
     - The manifest must pass Radical's checks: its `tools/texture-pack/manifest.py` makes every check the engine's parser makes (page names, formats, power-of-two sizes, codecs, frames, groups), so the stager publishes no manifest Radical refuses. Before, it read page sizes and names without them, and would have sent a 3x1 page.
     - The manifest's format must be the folder's (`-f6`: format 6).
