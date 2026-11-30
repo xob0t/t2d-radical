@@ -3,6 +3,7 @@ T2D's Vita build (scripts/vita/build.py) and Radical's Vita engine probes (Radic
 t2d). It replaces Radical's tools/vita-engine/stage_data.sh, which had no ownership check.
 
     python -I scripts/vita/stage_data.py [--game "<T2D folder>"] [--schemas <radical>/work/typetrees] [--dry-run]
+                                         [--console <host>]
                                          [--force] [--keep N] [--texture-pack <manifest> | --no-texture-pack]
 
 First Radical's ownership check, as the recovered build makes it (Radical's tools/recovered/build.py check_game, with
@@ -47,10 +48,28 @@ deleted only under the destination's lock, so a version can't go between being c
 
 Nothing goes into a repository. The game folder is only read. green is shared: this only writes radical-data, which
 no instance's run deletes.
+
+On a PS Vita console (--console HOST, the console's address, with no default): the same destinations
+(ux0:radical-data/t2d/Data, ux0:radical-data/typetrees, ux0:radical-data/t2d/texture-pack), the same checks, over
+vitacompanion's FTP, with Radical's console tools (tools/vita-console: device.py and its console agent). Each part (the
+data, the schemas, the pack) is staged by this script again inside the console's lock (rubinite-vita's
+`lock.py run vita-device`; RUBINITE_VITA names that checkout, else <home>/.t3/projects/rubinite-vita), one at a time.
+- Free space: before anything is sent, the agent asks the console how much of ux0: is free (sceAppMgrGetDevInfo; FTP
+  can't say). The upload, a 128 KiB cluster per file and 256 MiB spare must fit, or nothing is sent.
+- Verified on the console: the copy goes into <dest>.v-<digest>.tmp-console, and the agent hashes every file in it
+  there (SHA-256, the whole file). Every name, size and SHA-256 must be the manifest's, with no other file; files that
+  differ are sent again once and the folder hashed again. Then the version record is written.
+- Published by renaming, since a console has no links: the folder in place goes aside as <dest>.v-<its digest> (with
+  .radical-retired, the time), the verified copy takes the destination's name, and all but the newest --keep versions
+  go, with other versions' .tmp-console folders. Console runs take the same lock, so none reads during the renames.
+- An interrupted upload resumes: the .tmp-console folder stays, and files already there at the right size are not
+  sent again (they are hashed with the rest).
 """
 
 import argparse
 import contextlib
+import functools
+import ftplib
 import hashlib
 import importlib.util
 import io
@@ -65,6 +84,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -406,8 +426,208 @@ def send(files, remote, dry_run, force=False, expect=None, keep=KEEP):
         sys.exit(str(e))
 
 
+# ---- A PS Vita console (--console HOST) ----
+# The same destinations as on green, as console paths; the same checks before anything is read or sent. A console has
+# no links, so the destination itself is the published version: a new version is uploaded over FTP into
+# <dest>.v-<digest>.tmp-console, hashed file by file on the console by Radical's console agent
+# (tools/vita-console/device.py), and only then put in place by two renames: the folder in place goes aside as
+# <dest>.v-<its digest> and the new one takes its name. Each destination is staged inside the console's lock
+# (rubinite-vita's lock.py run vita-device), which every console run takes too, so no run is reading while a version
+# is put in place, and no other staging writes the .tmp-console folder: an interrupted upload resumes there (files of
+# the right size are kept, and every file is hashed on the console anyway).
+CONSOLE_RECORD_RETIRED = ".radical-retired"  # in a version put aside: when, so --keep removes the oldest first
+CONSOLE_MARGIN = 256 << 20  # free space left on ux0: after the upload, besides a cluster per file
+CONSOLE_CLUSTER = 128 << 10
+CONSOLE_PARTS = ("data", "schemas", "pack")
+
+
+def console_path(remote):
+    """The console's path for a green destination (checked_dest's), ux0:radical-data/..."""
+    return "ux0:" + remote[len(UX0) + 1:]
+
+
+def console_device():
+    """Radical's tools/vita-console/device.py (xob0t/radical, vita/console-tools)."""
+    f = RADICAL / "tools" / "vita-console" / "device.py"
+    if not f.is_file():
+        sys.exit(f"{RADICAL} has no tools/vita-console/device.py: staging to a console needs Radical's console tools "
+                 "(branch vita/console-tools)")
+    spec = importlib.util.spec_from_file_location("radical_vita_console_device", f)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def rubinite():
+    p = Path(os.environ.get("RUBINITE_VITA") or Path.home() / ".t3" / "projects" / "rubinite-vita")
+    if not (p / "tools" / "downgrade" / "lock.py").is_file():
+        sys.exit(f"no rubinite-vita at {p} (its tools/downgrade/lock.py holds the console's lock); set RUBINITE_VITA")
+    return p
+
+
+def console_tree(c, folder, rel=""):
+    """{relative path: size} of the files under a console folder (FTP listings), or {} if there is none."""
+    out = {}
+    for name, is_dir, size in c.listing(f"{folder}/{rel}" if rel else folder) or []:
+        sub = f"{rel}/{name}" if rel else name
+        if is_dir:
+            out.update(console_tree(c, folder, sub))
+        else:
+            out[sub] = size
+    return out
+
+
+def console_upload(c, files, folder, sizes):
+    """Sends [(file, name)] into the console folder, making the folders on the way; prints progress."""
+    made, sent, total, t0, shown = set(), 0, sum(sizes[n] for _, n in files), time.time(), 0
+    for f, name in files:
+        parent = posixpath.dirname(name)
+        if parent not in made:
+            c.mkdirs(f"{folder}/{parent}" if parent else folder)
+            made.add(parent)
+        for attempt in (1, 2):
+            try:
+                c.put(f, f"{folder}/{name}", blocksize=1 << 20)
+                break
+            except (OSError, EOFError, ftplib.Error) as e:
+                if attempt == 2:
+                    sys.exit(f"sending {name} to {c.host} failed twice: {e}")
+                c.close()
+        sent += sizes[name]
+        if sent - shown >= 64 << 20 or sent == total:
+            shown = sent
+            dt = max(time.time() - t0, 0.001)
+            print(f"  {sent / 2**20:.0f} of {total / 2**20:.0f} MiB ({sent / 2**20 / dt:.2f} MiB/s)", flush=True)
+
+
+def console_check(m, tree_hashes, manifest_bytes):
+    """What differs between the manifest and the agent's hashes of the folder: [name]."""
+    want = {e["name"]: e for e in m["files"]}
+    have = dict(tree_hashes)
+    meta = have.pop(MANIFEST, None)
+    bad = sorted(set(have) ^ set(want))
+    for name, e in want.items():
+        if name in have and have[name] != (e["size"], e["sha256"]):
+            bad.append(name)
+    if meta != (len(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest()):
+        bad.append(MANIFEST)
+    return bad
+
+
+def console_send(c, files, remote, dry_run, force=False, expect=None, keep=KEEP):
+    dest = console_path(checked_dest(remote))
+    total = sum(f.stat().st_size for f, _ in files)
+    m = manifest(files)
+    for e in m["files"]:
+        if expect and e["name"] in expect and e["sha256"] != expect[e["name"]]:
+            sys.exit(f"{e['name']}: SHA-256 {e['sha256'][:16]}..., not the {expect[e['name']][:16]}... its manifest "
+                     "gives; nothing was sent")
+    want = m["digest"]
+    have = (c.get_or_none(f"{dest}/{RECORD}") or b"").decode("utf-8", "replace").strip()
+    if have == want and not force:
+        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {c.host}:{dest} (sha256 {want[:16]})")
+        return
+    tmp = f"{dest}.v-{want[:16]}.tmp-console"
+    sizes = {e["name"]: e["size"] for e in m["files"]}
+    there = console_tree(c, tmp)
+    todo = [(f, n) for f, n in files if there.get(n) != sizes[n]]
+    need = sum(sizes[n] for _, n in todo) + CONSOLE_CLUSTER * len(todo) + CONSOLE_MARGIN
+    mx, free, how = c.df("ux0:")
+    print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {c.host}:{dest} ({len(files) - len(todo)} already in "
+          f"{tmp}); ux0: has {free / 2**20:.0f} MiB free of {mx / 2**30:.1f} GiB ({how}), this needs {need / 2**20:.0f}")
+    if free < need:
+        sys.exit(f"not enough room on {c.host}'s ux0: {free / 2**20:.0f} MiB free, {need / 2**20:.0f} MiB needed "
+                 f"(the upload, a {CONSOLE_CLUSTER >> 10} KiB cluster per file and {CONSOLE_MARGIN >> 20} MiB "
+                 "spare); nothing was sent")
+    if dry_run:
+        return
+    console_upload(c, todo, tmp, sizes)
+    meta = json.dumps(m).encode("utf-8")
+    c.put_bytes(meta, f"{tmp}/{MANIFEST}")
+    seconds = int(total / (2 << 20)) + 600
+    for attempt in (1, 2):
+        hashes, _, secs = c.hash(tmp, seconds=seconds)
+        bad = console_check(m, hashes, meta)
+        print(f"  hashed on the console: {len(hashes)} files, {sum(s for s, _ in hashes.values()) / 2**20:.1f} MiB in "
+              f"{secs:.1f} s; {len(bad)} differ from the manifest")
+        if not bad:
+            break
+        if attempt == 2:
+            c.remove_tree(tmp)
+            sys.exit(f"the copy on {c.host} didn't verify ({', '.join(bad[:10])}); it was removed, nothing replaced")
+        by_name = dict((n, f) for f, n in files)
+        for name in bad:
+            if name in by_name:
+                continue
+            if name != MANIFEST:
+                c.remove(f"{tmp}/{name}")  # a file the manifest doesn't list
+        console_upload(c, [(by_name[n], n) for n in bad if n in by_name], tmp, sizes)
+        if MANIFEST in bad:
+            c.put_bytes(meta, f"{tmp}/{MANIFEST}")
+    c.put_bytes((want + "\n").encode(), f"{tmp}/{RECORD}")
+    console_publish(c, dest, tmp, keep)
+
+
+def console_publish(c, dest, tmp, keep):
+    """The folder in place goes aside as <dest>.v-<its digest>, the verified copy takes its name; then all but the
+    newest `keep` versions (the new one included) go, and so do other versions' .tmp-console folders."""
+    parent, base = posixpath.split(dest)
+    if c.exists(dest):
+        old = (c.get_or_none(f"{dest}/{RECORD}") or b"").decode("utf-8", "replace").strip()
+        aside = f"{dest}.v-{old[:16] if re.fullmatch(r'[0-9a-f]{64}', old) else 'old-' + secrets.token_hex(4)}"
+        if c.exists(aside):
+            aside += "-" + secrets.token_hex(3)
+        c.put_bytes(f"{time.time():.3f}\n".encode(), f"{dest}/{CONSOLE_RECORD_RETIRED}")
+        c.rename(dest, aside)
+        print(f"  {dest} -> {aside}")
+    c.rename(tmp, dest)
+    print(f"  {tmp} -> {dest}")
+    versions = []
+    for name, is_dir, _ in c.listing(parent) or []:
+        if not is_dir or not name.startswith(base + ".v-"):
+            continue
+        if ".tmp-" in name:
+            c.remove_tree(f"{parent}/{name}")  # another version's interrupted upload; we hold the console's lock
+            print(f"  removed {parent}/{name}")
+            continue
+        try:
+            when = float((c.get_or_none(f"{parent}/{name}/{CONSOLE_RECORD_RETIRED}") or b"0").strip() or 0)
+        except ValueError:
+            when = 0.0
+        versions.append((when, name))
+    for _, name in sorted(versions, reverse=True)[keep - 1:]:
+        c.remove_tree(f"{parent}/{name}")
+        print(f"  removed {parent}/{name}")
+
+
+def console_main(a, argv):
+    """--console: each part is staged by this script again inside the console's lock (lock.py run vita-device), so
+    the lock is held for one destination at a time."""
+    if "vita-device" not in (os.environ.get("RUB_LOCKS") or "").split(","):
+        parts = [a.only] if a.only else [p for p in CONSOLE_PARTS if p != "pack" or not a.no_texture_pack]
+        rest, skip = [], False
+        for x in argv:
+            if skip or x == "--only" or x.startswith("--only="):
+                skip = x == "--only"
+                continue
+            rest.append(x)
+        for part in parts:
+            cmd = ["uv", "run", "tools/downgrade/lock.py", "run", "vita-device",
+                   f"t2d-radical stage_data: {part} to {a.console}", "--wait", "3600", "--",
+                   sys.executable, "-I", str(Path(__file__).resolve())] + rest + ["--only", part]
+            rc = subprocess.run(cmd, cwd=rubinite()).returncode
+            if rc != 0:
+                sys.exit(f"staging {part} to {a.console} failed (exit {rc})")
+        return True
+    return False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
+    ap.add_argument("--console", metavar="HOST",
+                    help="stage to this PS Vita console (its address; no default) instead of green, each part inside "
+                         "the console's lock")
+    ap.add_argument("--only", choices=CONSOLE_PARTS, help=argparse.SUPPRESS)
     ap.add_argument("--game", help="the T2D install (default: the pack's game.install)")
     ap.add_argument("--schemas", type=Path, default=RADICAL / "work" / "typetrees")
     ap.add_argument("--dry-run", action="store_true")
@@ -418,9 +638,14 @@ def main(argv=None):
     ap.add_argument("--keep", type=int, default=KEEP,
                     help=f"versions kept per destination after a publish, the new one included ({KEEP}); versions a "
                          "run holds are kept too")
+    argv = sys.argv[1:] if argv is None else list(argv)
     a = ap.parse_args(argv)
     if a.keep < 1:
         sys.exit("--keep is at least 1: the version in place")
+    if a.only and not a.console:
+        sys.exit("--only is for --console")
+    if a.console and console_main(a, argv):
+        return
     try:
         pack = packs.load(REPO / "recovered", dict(os.environ, T2D_PORT=str(locate.port())))
         game = Path(a.game).resolve() if a.game else pack.install()
@@ -447,11 +672,31 @@ def main(argv=None):
         if not s.is_file():
             sys.exit(f"no {s}; run Radical's tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
     root = build.install_root(game)
-    send(data_files(root, root / pack.data), data_remote, a.dry_run, a.force, keep=a.keep)
-    send([(s.resolve(), s.name) for s in schemas], SCHEMAS_DEST, a.dry_run, a.force, keep=a.keep)
-    if stage_pack:
-        files, want = texture_pack_files(a.texture_pack, pack_name, checked.build)
-        send(files, pack_remote, a.dry_run, a.force, expect=want, keep=a.keep)
+    parts = [a.only] if a.only else list(CONSOLE_PARTS)
+    if a.console:
+        device = console_device()
+        try:
+            c = device.Console(a.console)
+        except device.Failed as e:
+            sys.exit(str(e))
+        to = functools.partial(console_send, c)
+    else:
+        to = send
+    try:
+        if "data" in parts:
+            to(data_files(root, root / pack.data), data_remote, a.dry_run, a.force, keep=a.keep)
+        if "schemas" in parts:
+            to([(s.resolve(), s.name) for s in schemas], SCHEMAS_DEST, a.dry_run, a.force, keep=a.keep)
+        if stage_pack and "pack" in parts:
+            files, want = texture_pack_files(a.texture_pack, pack_name, checked.build)
+            to(files, pack_remote, a.dry_run, a.force, expect=want, keep=a.keep)
+    except Exception as e:
+        if a.console and isinstance(e, device.Failed):
+            sys.exit(f"{a.console}: {e}")
+        raise
+    finally:
+        if a.console:
+            c.close()
 
 
 if __name__ == "__main__":
