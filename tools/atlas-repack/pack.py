@@ -429,7 +429,11 @@ def read_manifest(data):
         name = data[pos + 2 : pos + 2 + n].decode('ascii')
         (count,) = struct.unpack_from('<I', data, pos + 2 + n)
         pos += 6 + n
-        groups.append((name, list(struct.unpack_from('<%dH' % count, data, pos))))
+        members = list(struct.unpack_from('<%dH' % count, data, pos))
+        # Radical's checks (texture_pack_manifest.cpp): a name it takes, 1 to the pack's pages, strictly increasing.
+        assert GROUP_NAME.fullmatch(name) and 0 < count <= npages, (name, count)
+        assert all(a < b for a, b in zip(members, members[1:])) and members[-1] < npages, (name, members[:5])
+        groups.append((name, members))
         pos += 2 * count
     assert pos == len(data), 'bytes after the last record'
     return pages, passes, sources, groups

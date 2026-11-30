@@ -14,6 +14,8 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
   manifest (under the name vita.texture_pack gives it) and exactly the pages it lists, each a regular file of the
   manifest's size, from a pack whose report.json names the checked build; a page whose SHA-256 isn't the manifest's
   stops send() before anything is sent.
+- Page groups (format 4) are read with the engine's checks: a group with a page twice or out of order, no pages, more
+  pages than the pack, or a bad name is refused before anything is sent (radical#30 review finding 6).
 - The manifest is read once: the pages sent are those its bytes list, report.json must record the SHA-256 of those
   bytes, and a manifest file changed after it was parsed stops send() (review finding 5).
 - Destinations apart: vita.data and vita.texture_pack (and the schemas) may not be one folder, one inside the other, or
@@ -185,15 +187,22 @@ class Publish(unittest.TestCase):
         self.assertNotIn("rm -rf " + f"{stage.PORT_DEST}/Data;", s)
 
 
-def write_pack(d, pages, build="Steam build 24040403"):
+def write_pack(d, pages, build="Steam build 24040403", groups=None):
     """A texture pack in Radical's manifest format 3 (its tools/texture-pack/manifest.py reads it): the pages as
-    (name, bytes), RGBA 4444 of 4x4 texels each, no passes and no sources; and report.json naming the build."""
-    data = b"RDTXPACK" + struct.pack("<IIIII", 3, 0, len(pages), 0, 0)
+    (name, bytes), RGBA 4444 of 4x4 texels each, no passes and no sources; and report.json naming the build. With
+    groups ((name bytes, page indices)), format 4 with those groups."""
+    version = 3 if groups is None else 4
+    data = b"RDTXPACK" + struct.pack("<IIIII", version, 0, len(pages), 0, 0)
+    if groups is not None:
+        data += struct.pack("<I", len(groups))
     for name, body in pages:
         n = name.encode("ascii")
         data += struct.pack("<H", len(n)) + n + struct.pack("<HHB3xI", 4, 4, 1, len(body))
         data += hashlib.sha256(body).digest()
         (d / name).write_bytes(body)
+    for name, members in groups or ():
+        data += struct.pack("<H", len(name)) + name + struct.pack("<I", len(members))
+        data += struct.pack(f"<{len(members)}H", *members)
     (d / "manifest.bin").write_bytes(data)
     (d / "report.json").write_text(json.dumps({"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest()}),
                                    encoding="utf-8")
@@ -249,6 +258,20 @@ class TexturePack(unittest.TestCase):
         self.assertIn("page name", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
         self.assertIn("no texture pack", self.exits(stage.texture_pack_files, d / "nothing.bin", "manifest.bin",
                                                     self.BUILD))
+
+    def test_groups(self):
+        two = [("p000.bin", b"a" * 32), ("p001.bin", b"b" * 32)]
+        d = fresh("tp-groups")
+        files, _ = stage.texture_pack_files(write_pack(d, two, groups=[(b"set-0", [0, 1]), (b"lang-JP", [1])]),
+                                            "manifest.bin", self.BUILD)
+        self.assertEqual([n for _, n in files], ["manifest.bin", "p000.bin", "p001.bin"])
+        for k, bad in enumerate(([(b"set-0", [0, 0])], [(b"set-0", [1, 0])], [(b"set-0", [])], [(b"set-0", [0, 1, 1])],
+                                 [(b"set 0", [0])], [(b"", [0])], [(b"x" * 65, [0])], [(b"set-0", [2])])):
+            with self.subTest(groups=bad):
+                d = fresh(f"tp-groups-bad-{k}")
+                self.assertIn("not a texture pack manifest Radical's tools read",
+                              self.exits(stage.texture_pack_files, write_pack(d, two, groups=bad), "manifest.bin",
+                                         self.BUILD))
 
     def test_changed_page_stops_send(self):
         d = fresh("tp-sha")
