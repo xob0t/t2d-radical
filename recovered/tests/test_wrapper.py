@@ -9,6 +9,8 @@ Radical's pipeline isn't run past its option parsing.
   become --pack or --work there.
 - locate refuses a Radical whose tools/api.json is missing or has other versions, and one whose build/radical.exe is
   older than its sources; it reports which checkout it took.
+- The pack's vita section names gc_time_slice_ms, which only Radical's pipeline 3 takes (its pack.py reads that section
+  for a PC build too), so the pipeline API this repo checks is 3, and a pipeline 2 Radical is refused by its version.
 
 Everything is written under work/tests/wrapper.
 """
@@ -111,6 +113,15 @@ class Locate(unittest.TestCase):
         self.assertEqual(self.locate_in(old, needs=("run_harness",), exe=False), old.resolve())
         good = self.fake_radical("good-api", dict(locate.API))
         self.assertEqual(self.locate_in(good, needs=("pipeline", "run_harness"), exe=False), good.resolve())
+
+    def test_pack_needs_pipeline_3(self):
+        pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
+        self.assertIn("gc_time_slice_ms", pack["vita"])
+        self.assertGreaterEqual(locate.API["pipeline"], 3, "the pack's vita.gc_time_slice_ms needs Radical pipeline 3")
+        old = self.fake_radical("pipeline-2", dict(locate.API, pipeline=2))
+        with self.assertRaises(SystemExit) as e:
+            self.locate_in(old, needs=("pipeline",), exe=False)
+        self.assertIn("pipeline API 2; this repo is written for 3", str(e.exception))
 
     def test_stale_exe(self):
         root = self.fake_radical("stale", dict(locate.API))
