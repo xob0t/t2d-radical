@@ -9,9 +9,10 @@ Checks: Terminator_SaveSettings.dat and Terminator_SaveStats.dat are in persiste
 (ux0:data/radical/Terminator 2D_ NO FATE) and, read back with Radical's nrbf.py, hold musicVolume < 1,
 storyDifficulty == 2 and keyboard bindings whose Melee action is K alone.
 
-Run B, the same instance's saves kept: the title, Options, and Back out at once, nothing changed. Closing the options
-saves the settings again from what the game holds, so they keep run A's values only if run B loaded run A's file.
-Checks: the settings B wrote still have run A's music volume and Melee on K; the stats file is run A's, byte for byte.
+Run B, the same instance's saves kept: the title and into Options, nothing changed (T2D rewrites its settings
+only when one changed, so run B writes nothing). Checks: run B opened Terminator_SaveSettings.dat (Vita3K's log has the
+guest's sceIoOpen of it: the load, at start-up), and after the run both files still hold run A's values: the music
+volume, Melee on K, and the stats byte for byte.
 
   python -I coverage/vita_save_test.py [--instance 44] [--seconds 420]
 
@@ -37,12 +38,10 @@ OUT = locate.WORK / "vita" / "saves"
 
 
 def script_b():
-    s = ["# Vita save test, run B: open the options and leave them, which saves the settings the game loaded"]
+    s = ["# Vita save test, run B: the title and the options, changing nothing"]
     s.append("frame 600 tap Return 3   # skip the intro")
     f = save_test.taps(s, 900, "DownArrow", note="Options")
-    f = save_test.taps(s, f + 20, "Return")
-    f = save_test.taps(s, f + 60, "DownArrow", 7, note="Options' Back (saves the settings)")
-    f = save_test.taps(s, f, "Return")
+    f = save_test.taps(s, f + 20, "Return", note="into the options, and stay there")
     return "\n".join(s) + "\n", f + 240
 
 
@@ -64,7 +63,8 @@ def run(radical, name, script, frames, shots, args, clear):
     m = re.findall(r"^results: (.+)$", r.stdout, re.M)
     verdict = [line for line in (r.stdout + r.stderr).splitlines() if line.startswith(("PASS:", "FAIL:"))]
     print(f"  vita_emu.sh exit {r.returncode}: {verdict[-1] if verdict else 'no verdict'}", flush=True)
-    return r.returncode, Path(m[-1].strip()) if m else None
+    # vita_emu.sh prints a bash path (/c/Users/...); the run folder is its last part, under out.
+    return r.returncode, out / m[-1].strip().replace("\\", "/").rsplit("/", 1)[-1] if m else None
 
 
 def main():
@@ -123,7 +123,10 @@ def main():
         opens = sum(1 for line in (dest_b / "vita3k.log").read_text(encoding="utf-8", errors="replace").splitlines()
                     if "export_sceIoOpen" in line and "Terminator_SaveSettings.dat" in line)
     print(f"run B: musicVolume {st_b.get('musicVolume')}; Melee keys {melee_keys(st_b)}; stats unchanged "
-          f"{stats_b.read_bytes() == stats_a}; the settings file was opened {opens} times (load, then save)")
+          f"{stats_b.read_bytes() == stats_a}; the guest opened the settings file {opens} time(s)")
+    if opens < 1:
+        print("  FAIL: run B never opened the settings file, so it didn't load run A's")
+        ok = False
     if st_b.get("musicVolume") != music:
         print("  FAIL: run B lost the music volume")
         ok = False
