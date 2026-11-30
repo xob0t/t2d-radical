@@ -30,7 +30,7 @@
     "title": "T2D: NO FATE (Radical)",
     "data": "ux0:radical-data/t2d/Data",
     "platform": "WindowsPlayer",
-    "texture_pack": "ux0:radical-data/t2d/texture-pack/manifest.bin"
+    "texture_pack": "ux0:radical-data/t2d/texture-pack-f5/manifest.bin"
   },
   "gate": "gate.txt",
   "assemblies": [

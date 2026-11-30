@@ -287,6 +287,136 @@ class TexturePack(unittest.TestCase):
                                                             dry_run=False, expect=want))
 
 
+def write_pack5(d, pages, build="Steam build 24040403"):
+    """A format 5 pack: pages as (name, width, height, texels, file bytes, codec), RGBA 4444, one group of them all."""
+    data = b"RDTXPACK" + struct.pack("<IIIIII", 5, 0, len(pages), 0, 0, 1)
+    for name, w, h, texels, body, codec in pages:
+        n = name.encode("ascii")
+        data += struct.pack("<H", len(n)) + n + struct.pack("<HHBBHII", w, h, 1, codec, 0, len(texels), len(body))
+        data += hashlib.sha256(body).digest()
+        (d / name).write_bytes(body)
+    data += struct.pack("<H", 3) + b"all" + struct.pack("<I", len(pages)) + struct.pack(f"<{len(pages)}H",
+                                                                                       *range(len(pages)))
+    (d / "manifest.bin").write_bytes(data)
+    (d / "report.json").write_text(json.dumps({"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest()}),
+                                   encoding="utf-8")
+    return d / "manifest.bin"
+
+
+class Formats(unittest.TestCase):
+    """Review of t2d-radical#9: a VPK always finds a pack it reads (finding 1), and the stager refuses every pack
+    Radical refuses (finding 2)."""
+    BUILD = "Steam build 24040403"
+
+    def exits(self, f, *args, **kw):
+        with self.assertRaises(SystemExit) as e:
+            f(*args, **kw)
+        return str(e.exception.code)
+
+    def test_endpoint_format(self):
+        p = stage.PORT_DEST
+        self.assertEqual(stage.endpoint_format(f"{p}/texture-pack-f5"), 5)
+        self.assertEqual(stage.endpoint_format(f"{p}/texture-pack-f12"), 12)
+        for none in (f"{p}/texture-pack", f"{p}/texture-pack.f5", f"{p}/texture-pack-f05", f"{p}/texture-pack-f",
+                     f"{p}/-f5", None):
+            with self.subTest(remote=none):
+                self.assertIsNone(stage.endpoint_format(none))
+
+    def test_format_must_be_the_destinations(self):
+        texels = bytes(32)
+        d = fresh("tp-f5")
+        m = write_pack5(d, [("p000.bin", 4, 4, texels, texels, 0)])
+        files, _ = stage.texture_pack_files(m, "manifest.bin", self.BUILD, 5)
+        self.assertEqual([n for _, n in files], ["manifest.bin", "p000.bin"])
+        self.assertIn("for format 4", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 4))
+        d = fresh("tp-f4")
+        m = write_pack(d, [("p000.bin", b"a" * 32)], groups=[(b"all", [0])])
+        self.assertIn("is manifest format 4, and its destination is for format 5",
+                      self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+
+    def test_main_refuses_a_folder_with_no_format(self):
+        pack = mock.Mock()
+        pack.vita.data = "ux0:radical-data/t2d/Data"
+        pack.vita.texture_pack = "ux0:radical-data/t2d/texture-pack/manifest.bin"
+
+        def check_game(*a, **k):
+            raise AssertionError("the game was read")
+
+        with mock.patch.object(stage.packs, "load", return_value=pack), \
+                mock.patch.object(stage.build, "check_game", check_game), \
+                mock.patch.object(stage, "send", side_effect=AssertionError("something was sent")):
+            self.assertIn("names no manifest format", self.exits(stage.main, []))
+            # --no-texture-pack leaves the pack alone, and needs no format: it goes on to the game's check.
+            with self.assertRaises(AssertionError) as e:
+                stage.main(["--no-texture-pack"])
+            self.assertIn("the game was read", str(e.exception))
+
+    def test_engine_checks(self):
+        # A 3x1 page (6 bytes of RGBA 4444: 3 x 1 x 2), whose byte count is right but whose side isn't a power of
+        # two: Radical refuses the manifest, and so does the stager.
+        d = fresh("tp-3x1")
+        m = write_pack5(d, [("p000.bin", 3, 1, bytes(6), bytes(6), 0)])
+        self.assertIn("power of two", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+
+    def test_lz4_pages_decode_to_their_size(self):
+        try:
+            import lz4.block
+        except ImportError:
+            self.skipTest("no lz4 package")
+        texels = bytes(range(256)) * 2  # 16x16 RGBA 4444
+        block = lz4.block.compress(texels, mode="high_compression", compression=12, store_size=False)
+        d = fresh("tp-lz4-good")
+        m = write_pack5(d, [("p000.bin", 16, 16, texels, block, 1)])
+        stage.texture_pack_files(m, "manifest.bin", self.BUILD, 5)
+        # A block whose digest the manifest declares, that decodes to fewer bytes than the page: the 16x16 page's
+        # 512 bytes declared, a block of 496 given. Radical refuses it at its first draw; the stager before sending.
+        short = lz4.block.compress(texels[:496], mode="high_compression", compression=12, store_size=False)
+        d = fresh("tp-lz4-short")
+        m = write_pack5(d, [("p000.bin", 16, 16, texels, short, 1)])
+        self.assertIn("decodes to 496 bytes, not 512", self.exits(stage.texture_pack_files, m, "manifest.bin",
+                                                                   self.BUILD, 5))
+        d = fresh("tp-lz4-cut")
+        m = write_pack5(d, [("p000.bin", 16, 16, texels, block[:-3], 1)])
+        self.assertIn("does not decode", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+        with mock.patch.object(stage.tp_manifest, "lz4_decoder", return_value=None):
+            d = fresh("tp-lz4-nodecoder")
+            m = write_pack5(d, [("p000.bin", 16, 16, texels, block, 1)])
+            self.assertIn("no lz4 package", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+
+    def test_size_on_the_open_file(self):
+        texels = bytes(32)
+        d = fresh("tp-size-open")
+        m = write_pack5(d, [("p000.bin", 4, 4, texels, texels, 0)])
+        (d / "p000.bin").write_bytes(texels + b"\0")
+        self.assertIn("33 bytes, not 32", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+
+    def test_hold_takes_the_vpks_folder(self):
+        pack = mock.Mock()
+        pack.vita.texture_pack = "ux0:radical-data/t2d/texture-pack-f5/manifest.bin"
+        commands = []
+
+        class Proc:
+            def __init__(self, cmd, **kw):
+                import io as _io
+                commands.append(cmd)
+                self.stdout = _io.BytesIO(f"HELD texture-pack.v-0123456789abcdef {'cd' * 32}\n".encode())
+                self.stdin = _io.BytesIO()
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        with mock.patch.object(stage.subprocess, "Popen", Proc):
+            with stage.hold_texture_pack(pack, vita_path="ux0:radical-data/t2d/texture-pack/manifest.bin") as held:
+                self.assertEqual(held.manifest, "ux0:radical-data/t2d/texture-pack.v-0123456789abcdef/manifest.bin")
+            with stage.hold_texture_pack(pack, vita_path="") as held:
+                self.assertIsNone(held)
+        self.assertEqual(len(commands), 1)
+        self.assertIn("locks/stage-t2d-texture-pack.lock", commands[0][-1])
+
+
 class ManifestDigest(unittest.TestCase):
     BUILD = "Steam build 24040403"
 

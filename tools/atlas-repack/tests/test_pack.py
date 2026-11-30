@@ -451,5 +451,27 @@ class RadicalVariable(unittest.TestCase):
             self.assertIn('two Radical checkouts', str(e.exception.code))
 
 
+
+class Lz4Pin(unittest.TestCase):
+    """The lz4 package that writes the pages is pinned, so a pack is reproducible (t2d-radical#9's review)."""
+
+    def test_requirements_pin_the_packers_version(self):
+        req = (Path(pack.__file__).parent / 'requirements.txt').read_text(encoding='utf-8')
+        self.assertIn(f'lz4=={pack.LZ4_PACKAGE}', req.splitlines())
+
+    def test_installed_is_the_pinned(self):
+        self.assertEqual(pack.lz4_versions(), (pack.LZ4_PACKAGE, pack.LZ4_LIBRARY))
+
+    def test_same_bytes_twice(self):
+        texels = bytes(range(256)) * 64
+        self.assertEqual(pack.encode_page(texels, 'lz4'), pack.encode_page(bytes(texels), 'lz4'))
+        self.assertEqual(hashlib.sha256(pack.encode_page(texels, 'lz4')).hexdigest()[:16], LZ4_GOLDEN)
+
+
+# The SHA-256 of encode_page(bytes(range(256)) * 64, 'lz4') with lz4 4.4.5 (LZ4 1.9.4) at level 12: another library
+# that writes other bytes for the same page fails here.
+LZ4_GOLDEN = '499f39464a3c3774'
+
+
 if __name__ == '__main__':
     unittest.main()

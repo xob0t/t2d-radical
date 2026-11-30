@@ -1,0 +1,5 @@
+# tools/atlas-repack/pack.py's Python packages. lz4 is pinned: it writes the pages with LZ4-HC, whose output can change
+# between versions, and pack.py refuses another (LZ4_PACKAGE, LZ4_LIBRARY). 4.4.5 bundles LZ4 1.9.4.
+lz4==4.4.5
+numpy
+Pillow

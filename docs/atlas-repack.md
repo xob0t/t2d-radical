@@ -25,7 +25,7 @@ python -I -B tools/atlas-repack/levels.py work/texture-pack/rgba4444/report.json
 python -I -B -m unittest discover -s tools/atlas-repack/tests
 ```
 
-`pack.py` needs the Python packages `numpy`, `Pillow` and `lz4` (`python -m pip install lz4`; it bundles the reference LZ4 library, whose block format Radical decodes).
+`pack.py` needs the Python packages `numpy`, `Pillow` and `lz4` (`python -m pip install -r tools/atlas-repack/requirements.txt`). `lz4` is pinned to 4.4.5, which bundles the reference LZ4 library 1.9.4, whose block format Radical decodes. LZ4-HC's output can change between library versions, so for `--codec lz4`, `pack.py` refuses any other version (`LZ4_PACKAGE`, `LZ4_LIBRARY`) and records them among the pack's inputs, and a test pins the bytes of one block. So every build from the same inputs writes the same pages.
 
 1. **Finding Radical.** `--radical`, then `RADICAL_ROOT`, the variable every tool of this repo reads (`scripts/locate.py`), then a checkout named `radical` next to this one or in a `projects` folder above it (`tools/port.py`). `RADICAL`, which this tool once read instead, is a deprecated alias: taken with a warning when `RADICAL_ROOT` isn't set, and an error when the two name different checkouts. `scripts/vita/build.py` passes `--radical` with the checkout it took. Its `build/radical.exe` must be built, and its `work/typetrees` must hold the schemas (or pass `--schemas`).
    - **Reuse.** `--reuse` keeps the pack already in `--out` only if its `report.json` records the very inputs of this run, under `inputs`:

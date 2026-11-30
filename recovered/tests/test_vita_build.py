@@ -94,6 +94,55 @@ class Pack(unittest.TestCase):
         self.assertRegex(v["title_id"], r"^[A-Z]{4}[0-9]{5}$")
         self.assertEqual(v["data"], "ux0:radical-data/t2d/Data")
 
+    def test_texture_pack_folder_names_the_packers_format(self):
+        """The VPK names a folder for the manifest format the packer writes, so a VPK built before a newer format
+        keeps its own folder (stage_data.endpoint_format)."""
+        v = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))["vita"]
+        folder = v["texture_pack"].rsplit("/", 1)[0]
+        self.assertTrue(folder.endswith("-f5"), folder)
+        packer = (REPO / "tools" / "atlas-repack" / "pack.py").read_text(encoding="utf-8")
+        self.assertIn("MAGIC, VERSION = b'RDTXPACK', 5", packer)
+
+
+class VpkPack(unittest.TestCase):
+    """build.py --run holds the texture pack the VPK names, not the one the game pack names now."""
+
+    def vpk(self, text):
+        import zipfile
+        d = REPO / "work" / "tests" / "vita-build"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / "test.vpk"
+        with zipfile.ZipFile(f, "w") as z:
+            if text is not None:
+                z.writestr("radical-game.txt", text)
+        return f
+
+    def test_reads_radical_game_txt(self):
+        f = self.vpk("# config\ntitle_id TNFR00001\ntexture_pack ux0:radical-data/t2d/texture-pack/manifest.bin\n")
+        self.assertEqual(vita_build.vpk_texture_pack(f), "ux0:radical-data/t2d/texture-pack/manifest.bin")
+        self.assertEqual(vita_build.vpk_texture_pack(self.vpk("title_id TNFR00001\n")), "")
+        with self.assertRaises(SystemExit):
+            vita_build.vpk_texture_pack(self.vpk(None))
+
+    def test_run_holds_the_vpks_pack(self):
+        f = self.vpk("texture_pack ux0:radical-data/t2d/texture-pack/manifest.bin\n")
+        held = []
+
+        class Stage:
+            @staticmethod
+            def hold_texture_pack(pack=None, vita_path=None):
+                import contextlib
+                held.append(vita_path)
+                return contextlib.nullcontext(None)
+
+        with mock.patch.object(vita_build, "VPK", f), mock.patch.object(vita_build, "stage_data", lambda: Stage), \
+                mock.patch.object(vita_build.locate, "radical", return_value=REPO), \
+                mock.patch.object(vita_build.shutil, "which", return_value="bash"), \
+                mock.patch.object(vita_build.subprocess, "run", return_value=mock.Mock(returncode=0)):
+            with self.assertRaises(SystemExit):
+                vita_build.main(["--run", "--frames", "1"])
+        self.assertEqual(held, ["ux0:radical-data/t2d/texture-pack/manifest.bin"])
+
 
 if __name__ == "__main__":
     unittest.main()

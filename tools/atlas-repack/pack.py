@@ -69,6 +69,7 @@ import sys
 import time
 from pathlib import Path
 
+import lz4
 import lz4.block
 import numpy as np
 from PIL import Image
@@ -91,6 +92,10 @@ MAGIC, VERSION = b'RDTXPACK', 5
 TEXEL_FORMATS = {'rgba4444': 1, 'rgba8': 2}
 CODECS = {'none': 0, 'lz4': 1}  # how a page file stores its texels (format 5)
 LZ4_LEVEL = 12  # LZ4-HC's highest: the decode is as fast at any level, and the pack is smallest
+# The lz4 package and the LZ4 library it bundles that write the pages (tools/atlas-repack/requirements.txt). LZ4-HC's
+# output can change between library versions, so a pack is only reproducible with these; any other refuses --codec
+# lz4, and the versions are among the inputs report.json records (--reuse).
+LZ4_PACKAGE, LZ4_LIBRARY = '4.4.5', '1.9.4'
 EDGE_REPEAT = 2  # the border past a pack's edge holds its other side, as Repeat reads it
 MANIFEST = 'manifest.bin'
 # Raised with every change to what this tool writes for the same inputs (layout, encoding, manifest, check): a pack
@@ -352,6 +357,11 @@ def lz4_bound(n):
     return n + n // 255 + 16
 
 
+def lz4_versions():
+    """(the lz4 package's version, the LZ4 library's) as installed."""
+    return lz4.__version__, lz4.library_version_string()
+
+
 def encode_page(texels, codec):
     """The bytes a page's file holds: the texels, or one LZ4 block of them (LZ4-HC, LZ4_LEVEL; no size prefix)."""
     if codec == 'none':
@@ -578,6 +588,9 @@ def main():
     a = ap.parse_args()
     if not 0 <= a.border <= 16 or a.page < 1 or a.page & (a.page - 1):
         sys.exit('--border is 0..16 and --page a power of two')
+    if a.codec == 'lz4' and lz4_versions() != (LZ4_PACKAGE, LZ4_LIBRARY):
+        sys.exit('the pages are written with the lz4 package %s (LZ4 %s), so a pack is reproducible; this is %s (LZ4 %s): '
+                 'python -m pip install -r tools/atlas-repack/requirements.txt' % ((LZ4_PACKAGE, LZ4_LIBRARY) + lz4_versions()))
 
     # A Radical that reads the manifest format this tool writes (its tools/api.json, texture_pack).
     port._locate().check_api(port.radical_root(a.radical), ('texture_pack',))
@@ -600,6 +613,8 @@ def main():
     pngs = packs_mod.load(a.game)
     options = {'format': a.format, 'codec': a.codec, 'page': a.page, 'border': a.border, 'open_pages': a.open_pages,
                'global_frac': a.global_frac}
+    if a.codec == 'lz4':
+        options['lz4'] = {'package': LZ4_PACKAGE, 'library': LZ4_LIBRARY, 'level': LZ4_LEVEL}
     inputs = inputs_record(build, pngs, asm_bytes, scenes_bytes, passes, options)
     if a.reuse:
         why = reusable(out, inputs)

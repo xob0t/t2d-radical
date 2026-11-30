@@ -12,8 +12,8 @@ Building, in order:
    armv7, and --game, given once, goes to both steps. Any spelling of them after -- (--arch x64, --arch=x64, a prefix
    such as --ar or --gam) is refused, as recovered/build.py refuses --pack and --work.
 The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk. Its radical-game.txt names the texture pack's
-   manifest on the Vita (the pack's vita.texture_pack, ux0:radical-data/t2d/texture-pack/manifest.bin), which the
-   game host opens before the first scene.
+   manifest on the Vita (the pack's vita.texture_pack, ux0:radical-data/t2d/texture-pack-f5/manifest.bin: a folder
+   for the manifest format the packer writes), which the game host opens before the first scene.
 2. The texture pack: tools/atlas-repack/pack.py --reuse (RGBA 4444, the Vita's format; it reads the recover stage's
    output, so it runs after step 1; docs/atlas-repack.md), with --radical set to the Radical checkout this wrapper took
    (scripts/locate.py), so both use one Radical. The pack in work/texture-pack/rgba4444 is kept only if its report
@@ -30,8 +30,9 @@ stops (the host refuses to run untextured: the atlases don't fit).
 
 --run runs that VPK headless on Vita3K on green under the shared instance lock (Radical's tools/recovered/vita_emu.sh;
 rubinite-vita's docs/console-queue.md), with --frames, --env and --input (an input script) passed to the game host's
-run.txt. Before it starts, it takes a hold on the texture pack's published version (stage_data.py hold_texture_pack:
-under the pack's staging lock, the version the link names, held with a shared flock on green until the run ends) and
+run.txt. Before it starts, it takes a hold on the texture pack's published version in the folder the VPK's own
+radical-game.txt names (stage_data.py hold_texture_pack: under the pack's staging lock, the version the link names,
+held with a shared flock on green until the run ends; an older VPK holds the folder of its own format) and
 passes that version's own folder and its manifest's SHA-256 to the host (RADICAL_TEXTURE_PACK and
 RADICAL_TEXTURE_PACK_SHA256). A pack published while the run goes doesn't reach it, and its version isn't deleted
 under it. An --env RADICAL_TEXTURE_PACK=... of its own (none, for example) takes no hold. The saves stay on the instance between runs; --clear-saves starts from none. The results go to
@@ -47,6 +48,7 @@ import importlib.util
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -121,7 +123,8 @@ def run(a):
     if a.clear_saves:
         cmd.append("--clear-saves")
     stage = stage_data()
-    hold = contextlib.nullcontext(None) if own_pack else stage.hold_texture_pack()
+    # The pack the VPK itself names: a VPK built before a newer manifest format still holds the folder of its own.
+    hold = contextlib.nullcontext(None) if own_pack else stage.hold_texture_pack(vita_path=vpk_texture_pack(VPK))
     with hold as held:
         if held:
             cmd += ["--env", f"RADICAL_TEXTURE_PACK={held.manifest}", "--env", f"RADICAL_TEXTURE_PACK_SHA256={held.sha256}"]
@@ -129,6 +132,20 @@ def run(a):
                   f"{held.sha256[:16]}...)", flush=True)
         rc = subprocess.run(cmd).returncode
     sys.exit(rc)
+
+
+def vpk_texture_pack(vpk):
+    """The texture_pack the VPK's radical-game.txt names (its manifest's path on the Vita), or "" if none."""
+    try:
+        with zipfile.ZipFile(vpk) as z:
+            text = z.read("radical-game.txt").decode("utf-8")
+    except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError) as e:
+        sys.exit(f"{vpk}: no readable radical-game.txt ({e}); build the VPK again")
+    for line in text.splitlines():
+        key, _, value = line.strip().partition(" ")
+        if key == "texture_pack":
+            return value.strip()
+    return ""
 
 
 def stage_data():

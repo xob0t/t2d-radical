@@ -20,8 +20,12 @@ of the pack's vita.texture_pack (ux0:radical-data/t2d/texture-pack), the manifes
 game host opens it from there (radical-game.txt's texture_pack). The manifest is read once: the pages to send are
 the ones those bytes list, the SHA-256 of those bytes is what the manifest file must still have when it is sent (and
 on green), and the pack's report.json must record that SHA-256 (manifest_sha256) and name the build the ownership check
-just passed. Each page must be a regular file in the manifest's folder with the size and SHA-256 the manifest gives
-it. Otherwise nothing of the pack is sent. --no-texture-pack leaves the staged pack as it is.
+just passed. The manifest must pass Radical's checks (its tools/texture-pack/manifest.py makes the engine's), and be the
+format its folder names: vita.texture_pack's folder is <name>-f<N> (texture-pack-f5), and only a format N manifest is
+published there, so a VPK always finds a pack its host reads (docs/vita.md, "One folder per manifest format"). Each page
+is checked as Radical checks it: a regular file in the manifest's folder, opened once, its size on that handle and its
+SHA-256 the manifest's, and an LZ4 block decoded to exactly the page's texels. Otherwise nothing is sent: the pack is
+checked before the data and the schemas go. --no-texture-pack leaves the staged pack as it is.
 
 Where it writes: only inside radical-data/t2d/ (this port's; vita.data must be there) and radical-data/typetrees (the
 schemas Radical's Vita host reads). Any other destination is refused, and so are two destinations of which one is the
@@ -195,6 +199,19 @@ def texture_pack_remote(vita_path):
     return remote, name
 
 
+ENDPOINT = re.compile(r"[A-Za-z0-9_.-]+-f([1-9][0-9]*)")
+
+
+def endpoint_format(remote):
+    """The manifest format a texture pack folder is for: N for a folder named <name>-f<N> (texture-pack-f5), else None.
+    A VPK names one folder (its radical-game.txt's texture_pack, from vita.texture_pack), and only a manifest of that
+    folder's format is ever published there, so a VPK finds a pack its host reads even after a newer format is staged
+    for a newer VPK, which names a folder of its own. A folder with no format in its name (texture-pack, which held
+    format 4 before formats were named) is never published to."""
+    m = ENDPOINT.fullmatch(posixpath.basename(remote or ""))
+    return int(m.group(1)) if m else None
+
+
 def checked_disjoint(dests):
     """Refuses destinations of which one would replace or hold another: the same folder, one inside the other, or one
     in the other's version namespace (a publish writes <dest>.v-..., <dest>.link-new and <dest>.v-old-... beside it).
@@ -209,13 +226,17 @@ def checked_disjoint(dests):
     return dests
 
 
-def texture_pack_files(manifest_path, name, build_name):
+def texture_pack_files(manifest_path, name, build_name, fmt=None):
     """The texture pack to send: [(file, name)], the manifest first (as `name`), then every page it lists; and
     {name: SHA-256} for the manifest and the pages, which send() checks against what it hashes. The manifest is read
     once: its pages are the ones those bytes list, and its own entry is the SHA-256 of those bytes, so the file sent
-    must be the one parsed. The manifest and each page must be a regular file right in the manifest's folder (no link
-    out of it), each page the size the manifest gives it, and the pack's report.json (tools/atlas-repack/pack.py) must
-    record that manifest SHA-256 and name build_name, the build the ownership check passed."""
+    must be the one parsed. It must pass Radical's manifest checks (its tools/texture-pack/manifest.py makes the
+    engine's), and be format `fmt` if given (the destination's, endpoint_format). The manifest and each page must be a
+    regular file right in the manifest's folder (no link out of it), and each page is checked as the engine checks it
+    before upload: opened once, its size on that handle the stored size the manifest gives, its SHA-256 the
+    manifest's, and an LZ4 page's block decoded to exactly the page's texels (the lz4 package is needed for that). The
+    pack's report.json (tools/atlas-repack/pack.py) must record that manifest SHA-256 and name build_name, the build
+    the ownership check passed."""
     manifest_path = Path(manifest_path)
     if not manifest_path.is_file():
         sys.exit(f"no texture pack at {manifest_path}: build it with python -I -B tools/atlas-repack/pack.py "
@@ -241,24 +262,35 @@ def texture_pack_files(manifest_path, name, build_name):
         sys.exit(f"texture pack {folder}: its report.json records manifest SHA-256 {report.get('manifest_sha256')!r}, "
                  f"the manifest is {digest}: the two aren't one build of the pack; rebuild it")
     try:
+        version = tp_manifest.version_of(data)
         pages, _, sources = tp_manifest.read(data)
     except (ValueError, struct.error, UnicodeDecodeError) as e:
         sys.exit(f"{m}: not a texture pack manifest Radical's tools read: {e}")
+    if fmt is not None and version != fmt:
+        sys.exit(f"{m} is manifest format {version}, and its destination is for format {fmt}: a VPK that names that "
+                 f"folder reads format {fmt}. Publish a format {version} pack to a folder of its own (vita.texture_pack "
+                 f"ux0:.../<name>-f{version}/manifest.bin), with a VPK built to name it")
+    lz4_pages = sum(1 for p in pages if p["codec"] == tp_manifest.CODEC_LZ4)
+    decompress = tp_manifest.lz4_decoder()
+    if lz4_pages and decompress is None:
+        sys.exit(f"{m}: {lz4_pages} LZ4 pages, and no lz4 package to check that they decode; install it "
+                 "(tools/atlas-repack/requirements.txt)")
     out, want = [(m, name)], {name: digest}
     for p in pages:
         if not PAGE_NAME.fullmatch(p["file"]) or p["file"] == name or p["file"] in want:
             sys.exit(f"{m}: page name {p['file']!r} is not a plain, distinct file name")
         f = regular(folder / p["file"])
-        # The file's size: an LZ4 page's stored bytes (manifest format 5), or its texels (stored == bytes).
-        stored = p.get("stored", p["bytes"])
-        if f.stat().st_size != stored:
-            sys.exit(f"{f}: {f.stat().st_size} bytes, the manifest says {stored}")
+        body, why = tp_manifest.read_page_file(folder, p["file"], p["stored"])
+        why = why or tp_manifest.check_page_bytes(p, body, decompress)
+        if why:
+            sys.exit(f"{f}: {why} (the manifest says {p['stored']} bytes{', LZ4' if p['codec'] else ''}); "
+                     "nothing was sent")
         out.append((f, p["file"]))
         want[p["file"]] = p["sha256"]
-    lz4 = sum(1 for p in pages if p.get("codec", 0) == 1)
-    print(f"texture pack {m}: {len(sources)} sources, {len(pages)} pages, "
+    print(f"texture pack {m}: format {version}, {len(sources)} sources, {len(pages)} pages, "
           f"{sum(p['bytes'] for p in pages) / 2**20:.1f} MiB of texels in "
-          f"{sum(p.get('stored', p['bytes']) for p in pages) / 2**20:.1f} MiB of files ({lz4} LZ4), built for {build_name}")
+          f"{sum(p['stored'] for p in pages) / 2**20:.1f} MiB of files ({lz4_pages} LZ4, each decoded to its size), "
+          f"built for {build_name}")
     return out, want
 
 
@@ -322,20 +354,24 @@ class Held:
 
 
 @contextlib.contextmanager
-def hold_texture_pack(pack=None):
-    """Holds the texture pack's published version while the block runs: yields a Held (None when the game pack names
-    no texture_pack). Under the destination's lock, the version the link names is held with a shared flock on
-    <version>.hold by a process on green that lives as long as this ssh session, then the lock goes; a publish then
-    neither touches nor deletes it. Exits if nothing verified is published."""
+def hold_texture_pack(pack=None, vita_path=None):
+    """Holds the texture pack's published version while the block runs: yields a Held (None when no texture_pack is
+    named). vita_path: the manifest's path on the Vita the VPK names (its radical-game.txt's texture_pack; "" for none),
+    which build.py --run passes so the run holds the folder of the format its VPK reads, not the one the game pack
+    names now; by default the game pack's vita.texture_pack. Under the destination's lock, the version the link names
+    is held with a shared flock on <version>.hold by a process on green that lives as long as this ssh session, then
+    the lock goes; a publish then neither touches nor deletes it. Exits if nothing verified is published."""
     if pack is None:
         try:
             pack = packs.load(REPO / "recovered", dict(os.environ, T2D_PORT=str(locate.port())))
         except packs.PackError as e:
             sys.exit(f"bad game pack: {e}")
-    if not pack.vita or not pack.vita.texture_pack:
+    if vita_path is None:
+        vita_path = pack.vita.texture_pack if pack.vita else None
+    if not vita_path:
         yield None
         return
-    remote, name = texture_pack_remote(pack.vita.texture_pack)
+    remote, name = texture_pack_remote(vita_path)
     lock = f"{vita.REMOTE}/locks/{lock_name(remote)}.lock"
     env = " ".join(f"{k}={shlex.quote(v)}" for k, v in (("LOCK", lock), ("DEST", remote), ("NAME", name)))
     proc = subprocess.Popen(["ssh", HOST, f"mkdir -p {shlex.quote(vita.REMOTE)}/locks && {env} bash -c {shlex.quote(HOLD)}"],
@@ -347,7 +383,7 @@ def hold_texture_pack(pack=None):
         sys.exit(f"no published texture pack to hold at {HOST}:{remote} ({' '.join(line) or 'no answer'}): stage it "
                  "(scripts/vita/stage_data.py)")
     version, digest = line[1], line[2]
-    folder = pack.vita.texture_pack.rsplit("/", 1)[0].rsplit("/", 1)[0]
+    folder = vita_path.rsplit("/", 1)[0].rsplit("/", 1)[0]
     try:
         yield Held(version, f"{folder}/{version}/{name}", digest)
     finally:
@@ -441,6 +477,11 @@ def main(argv=None):
     # when it isn't staged this time, since it is still published beside the data.
     other_pack = texture_pack_remote(pack.vita.texture_pack)[0] if pack.vita.texture_pack else None
     checked_disjoint([data_remote, SCHEMAS_DEST, other_pack])
+    pack_format = endpoint_format(pack_remote) if stage_pack else None
+    if stage_pack and pack_format is None:
+        sys.exit(f"the pack's vita.texture_pack {pack.vita.texture_pack} names no manifest format: its folder must be "
+                 "<name>-f<format> (texture-pack-f5), so a VPK built for it always finds a pack of the format its host "
+                 "reads (docs/vita.md, \"One folder per manifest format\"); nothing was read or sent")
     try:
         checked = build.check_game(game, pack)
     except build.Refused as e:
@@ -450,11 +491,13 @@ def main(argv=None):
     for s in schemas:
         if not s.is_file():
             sys.exit(f"no {s}; run Radical's tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
+    # The pack is checked whole (its format, every page as the engine reads it) before anything is sent.
+    if stage_pack:
+        files, want = texture_pack_files(a.texture_pack, pack_name, checked.build, pack_format)
     root = build.install_root(game)
     send(data_files(root, root / pack.data), data_remote, a.dry_run, a.force, keep=a.keep)
     send([(s.resolve(), s.name) for s in schemas], SCHEMAS_DEST, a.dry_run, a.force, keep=a.keep)
     if stage_pack:
-        files, want = texture_pack_files(a.texture_pack, pack_name, checked.build)
         send(files, pack_remote, a.dry_run, a.force, expect=want, keep=a.keep)
 
 
