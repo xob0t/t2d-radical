@@ -1,0 +1,39 @@
+Third-party code in t2d-radical
+
+This repo's own code is MIT (LICENSE). Parts are adapted from the T2D Vita port, t2d-no-fate-vita (MIT, below),
+and are credited in the files too. Nothing from the game, nor from Unity's or Sony's installers, is in this repo.
+
+==============================================================================
+The T2D Vita port, t2d-no-fate-vita (https://github.com/xob0t/t2d-no-fate-vita)
+  used for:
+  - recovered/incontrol (InControl.cs, Pad.cs, Keys.cs): the InControl that T2D's
+    recovered build links, adapted from the port's tools/downgrade/compat/InControl.cs,
+    Pad.cs and Keys.cs at 3615abb (docs/recovered.md, "InControl");
+  - recovered/passes/Platform.cs: the platform pass, adapted from the port's
+    tools/downgrade/compat/rewriter/PlatformRules.cs and PlatformPasses.cs;
+  - recovered/rules: written in the style of the port's repair rules, for its repair
+    engine (tools/downgrade/repairs), which the game pack compiles from the port's
+    checkout along with the port's own rules.
+==============================================================================
+
+MIT License
+
+Copyright (c) 2026 xob0t
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
