@@ -621,10 +621,30 @@ The fix needs no change to T2D's assets: no re-encode, no list of clips. Its sou
 - **Start-up**: nothing of the change runs before frame 392 (T2D's clips are all streaming, so none is read at its load), and the title runs' start-up is the same; the level runs' 0.5-1.3 s is the runs' spread.
 - **The delay to a sound's first sample** grew from one DSP block to at most three (64 ms), for first plays whose clip and stream open on the workers while the card is busy. Main had the data at the `Play`, because the frame waited for it.
 - **The heap**: about 1.3 MiB more (the read-ahead of the 45 clips played, and the streams' rings, now made on the streamer).
-- **Listening.** The WAVs the console wrote on the real-time path (`title.wav` in `-004420-` and `-004602-`, 40 s each) have no underruns and the same count of large sample steps (24 and 22, the clamped peaks of the mix). The game's timeline under `RADICAL_FIXED_DT` follows its frames, so the two don't line up sample for sample. They weren't listened to by ear.
+- **Listening.** The WAVs the console wrote on the real-time path (`title.wav` in `-004420-` and `-004602-`, 40 s each) had 0 underruns by the mixer's counter (the `mixer:` line of each run's `radical.log`), and 24 and 22 large sample steps (the clamped peaks of the mix). The game's timeline under `RADICAL_FIXED_DT` follows its frames, so the two don't line up sample for sample. They weren't listened to by ear.
 - **The rest of level 1's worst frames** are not audio: 393 (104-119 ms; pages 36-47 ms of it, the rest not diagnosed, the same on main), 1520, 2425 and 2670 (main-thread page reads, 56-94 ms), and the attract sequence's frames every 72 frames (about 75 ms, as before).
 - **On Vita3K** (instance 44, the level 1 run, the change): `RESULT exit 0` after 4,000 frames, 0 underruns, the longest delay 128 ms, playing 3000-3699 p50 16.37 / p99 16.58 / max 17.6 ms; textured (`work/vita/emu/20261130-223257-i44`).
 - **On PC** (hidden, the recovered build): the title (1,500 frames) and `t2d-level1-pause.txt` (3,100 frames) to a WAV are byte-identical to main's, and their 18 shots too: frame-driven runs read and open at the `Play` as before. On the real-time path (a WAV paced on the wall clock, 4,200 frames) the change has 0 underruns and the same first sound (43 ms after the engine's start) as main.
+
+**After radical#40's review fixes** (Radical `f6a7a25`: seeks wait for their stream, the voices that play are topped up before a new stream opens, partial read-ahead reads, one copy for clips in memory, no log on the mixer thread; Radical's `docs/vita-game.md`). A second session on .139, 01:33-01:55, interleaved, untraced, the same main VPK as above against this one, the format 7 pack in `texture-pack-f7`. Every run passed (`RESULT exit 0` after every frame), with 0 underruns by the mixer's counter. Runs: level main `20261201-013332-console` and `-014117-`, change `-013727-` and `-014543-`; title main `-015008-`, change `-015331-`.
+
+| | main | change |
+|---|---|---|
+| Level 1, frames 100-3999: work p50 / p99 / max | 16.50 / 19.75 / 197.5; 16.50 / 19.23 / 209.1 | 16.49 / 16.64 / 104.8; 16.48 / 16.64 / 105.4 |
+| Level 1, playing (3000-3699): p99 / max | 21.89 / 44.1; 23.31 / 46.8 | 16.82 / 31.8; 17.45 / 48.9 |
+| Title, frames 100-2399: p99 / max; menu (1800-2399) max | 20.01 / 195.8; 84.3 | 20.32 / 103.5; 43.9 |
+| Frame 392: work (audio on the main thread) | level 198 (170), 209 (175); title 196 (167) | level 67 (31), 85 (35); title 58 (30) |
+| Frame 2939 | 168 (82), 166 (83) | 105 (0), 105 (0) |
+| The main thread in audio calls, a level run | 1,198 and 1,210 ms | 292 and 314 ms |
+| Of it, after the first 32 plays (94 plays) | 500 and 535 ms (5.3 and 5.7 ms a play) | 23 and 22 ms (0.24 a play; 0.26 before the fixes) |
+| The longest delay to a first sample | 21.3 ms | level 85.3 and 106.7, title 64.0 ms |
+| Start-up, frame 0 / frame 100 | level 15.6 / 22.7, 16.5 / 23.6; title 15.3 / 22.5 | level 16.6 / 23.8, 16.2 / 23.4; title 16.0 / 23.2 |
+| C heap taken, peak (level) | 158.7, 157.3 MiB | 158.0, 158.6 MiB |
+
+- This session's log writes were slower on both sides. Over the first 32 plays (through frame 1690), which each write a line, main's audio time was 699 and 675 ms against 590 in the first session, and the change's 269 and 292 against 185 and 188. After them the change's cost per play is the same as before the fixes. The engine's start in frame 392 took 17.5-19.9 ms on both sides (12.4-15.6 in the first session).
+- The longest delay to a first sample grew from 64 to 107 ms: a new stream now opens only once the streams that play are at least half full, or after 8 passes of the streamer.
+- On Vita3K (instance 44, the level 1 run, `work/vita/emu/20261130-233246-i44`): `RESULT exit 0` after 4,000 frames, 0 underruns, playing p50 16.41 / p99 17.04 / max 18.2 ms, textured; the longest delay 149 ms.
+- On PC, both WAVs (the title, 1,500 frames, and `t2d-level1-pause.txt`, 3,100 frames) and their 28 shots are byte-identical to main's.
 
 **radical#38's start-up** (radical#38 added a lock per wrapper bind, about 155,000 at T2D's start). The same session, one title run each, T2D at `3ffb592` with the format 6 pack: Radical `1cadab0` (before #38) frame 0 at 15.4 s and frame 100 at 22.8 s (`-004751-`); `9bfa482` (#38) 15.3 and 22.7 s (`-004930-`). No cost shows, within one run each.
 
