@@ -1,20 +1,28 @@
 """Builds T2D for the PS Vita under Radical, and optionally runs it on Vita3K on green.
 
-    python -I scripts/vita/build.py [--game "<T2D folder>"] [--no-stage] [stage ...] [-- more options for build.py]
+    python -I scripts/vita/build.py [--game "<T2D folder>"] [--no-stage] [--no-texture-pack] [stage ...]
+                                    [-- more options for build.py]
     python -I scripts/vita/build.py --run [--frames N] [--seconds S] [--env RADICAL_NAME=value]... [--instance N]
 
 Building, in order:
-1. scripts/vita/stage_data.py: Radical's ownership check on the install (Valve's steam_api64.dll, Steam build 24040403),
-   then T2D's data folder and Radical's schemas to green's ux0:radical-data, where the pack's vita section says
-   (ux0:radical-data/t2d/Data). Nothing is sent if the check fails, and nothing that is already there unchanged.
-   --no-stage skips this step (the build itself makes the same ownership check before it reads the game).
-2. recovered/build.py --arch armv7: Radical's recovered-IL pipeline with this repo's game pack, for the Vita target
+1. recovered/build.py --arch armv7: Radical's recovered-IL pipeline with this repo's game pack, for the Vita target
    (Radical's docs/vita-game.md): repair, then UnityLinker and il2cpp.exe for 32-bit ARM, the package, and the VPK
    compiled with vitasdk on green. Stages and other options are passed on (for example `link il2cpp package vpk` after
    a PC build has made the repaired IL, or `--rewind-output <dir>`). --arch and --game are this wrapper's: the build is
    armv7, and --game, given once, goes to both steps. Any spelling of them after -- (--arch x64, --arch=x64, a prefix
    such as --ar or --gam) is refused, as recovered/build.py refuses --pack and --work.
-The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk.
+The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk. Its radical-game.txt names the texture pack's
+   manifest on the Vita (the pack's vita.texture_pack, ux0:radical-data/t2d/texture-pack/manifest.bin), which the
+   game host opens before the first scene.
+2. The texture pack, if work/texture-pack/rgba4444/manifest.bin isn't there: tools/atlas-repack/pack.py (RGBA 4444,
+   the Vita's format; it reads the recover stage's output, so it runs after step 1; docs/atlas-repack.md).
+3. scripts/vita/stage_data.py: Radical's ownership check on the install (Valve's steam_api64.dll, Steam build
+   24040403), then T2D's data folder, Radical's schemas and the texture pack to green's ux0:radical-data, where the
+   pack's vita section says (ux0:radical-data/t2d/Data, ux0:radical-data/t2d/texture-pack). Nothing is sent if the
+   check fails, and nothing that is already there unchanged.
+--no-stage skips steps 2 and 3 (the build itself makes the same ownership check before it reads the game).
+--no-texture-pack skips step 2 and leaves the staged pack as it is; the VPK still names it, and a run without it
+draws untextured (the atlases don't fit without it).
 
 --run runs that VPK headless on Vita3K on green under the shared instance lock (Radical's tools/recovered/vita_emu.sh;
 rubinite-vita's docs/console-queue.md), with --frames, --env and --input (an input script) passed to the game host's
@@ -37,6 +45,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 import locate  # noqa: E402
 
 VPK = locate.WORK / "recovered-build" / "armv7" / "vpk" / "radical_vita_game.vpk"
+TEXTURE_PACK = locate.WORK / "texture-pack" / "rgba4444" / "manifest.bin"  # tools/atlas-repack/pack.py's default
 OWNED = ("arch", "game")  # this wrapper's options: never forwarded
 
 
@@ -57,13 +66,22 @@ def owned(args):
 
 def build(a, rest):
     locate.radical(needs=("pipeline", "vita_target"))  # Radical's armv7 target (its docs/vita-game.md)
-    if not a.no_stage:
-        cmd = [sys.executable, "-I", str(HERE / "stage_data.py")] + (["--game", a.game] if a.game else [])
-        if subprocess.run(cmd).returncode != 0:
-            sys.exit("staging the data failed (see above); nothing was built")
-    cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"]
-    cmd += (["--game", a.game] if a.game else []) + list(a.stages) + rest
-    sys.exit(subprocess.run(cmd).returncode)
+    game = ["--game", a.game] if a.game else []
+    cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"] + game + list(a.stages) + rest
+    rc = subprocess.run(cmd).returncode
+    if rc != 0:
+        sys.exit(rc)
+    if a.no_stage:
+        return
+    if not a.no_texture_pack and not TEXTURE_PACK.is_file():
+        print(f"no {TEXTURE_PACK}: building the texture pack (tools/atlas-repack/pack.py)", flush=True)
+        if subprocess.run([sys.executable, "-I", "-B", str(REPO / "tools" / "atlas-repack" / "pack.py")] + game
+                          ).returncode != 0:
+            sys.exit("building the texture pack failed (see above); nothing was staged")
+    cmd = [sys.executable, "-I", str(HERE / "stage_data.py")] + game
+    cmd += ["--no-texture-pack"] if a.no_texture_pack else []
+    if subprocess.run(cmd).returncode != 0:
+        sys.exit("staging failed (see above)")
 
 
 def run(a):
@@ -97,7 +115,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     ap.add_argument("stages", nargs="*", help="recovered/build.py's stages (default: all, vpk included)")
     ap.add_argument("--game", help="the T2D install (default: the pack's game.install)")
-    ap.add_argument("--no-stage", action="store_true", help="don't stage the data on green first")
+    ap.add_argument("--no-stage", action="store_true", help="don't build the texture pack or stage anything on green")
+    ap.add_argument("--no-texture-pack", action="store_true",
+                    help="don't build or stage the texture pack (the staged one stays as it is)")
     ap.add_argument("--run", action="store_true", help="run the built VPK on Vita3K instead of building")
     ap.add_argument("--frames", type=int)
     ap.add_argument("--seconds", type=int, default=120)
@@ -111,7 +131,7 @@ def main(argv=None):
     if bad:
         sys.exit(f"{', '.join(bad)}: --arch and --game are this wrapper's (armv7; give --game before --)")
     if a.run:
-        if a.stages or rest or a.no_stage:
+        if a.stages or rest or a.no_stage or a.no_texture_pack:
             sys.exit("--run takes no stages and no build options")
         run(a)
     else:

@@ -10,13 +10,19 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
   missing, extra, changed or same-size-changed file.
 - send() unpacks into a version folder of its own, verifies it, and only then replaces the destination's link, all
   under the destination's lock; a copy that doesn't verify replaces nothing.
+- The texture pack: vita.texture_pack must be a file path inside ux0:radical-data/t2d/; the files sent are the
+  manifest (under the name vita.texture_pack gives it) and exactly the pages it lists, each a regular file of the
+  manifest's size, from a pack whose report.json names the checked build; a page whose SHA-256 isn't the manifest's
+  stops send() before anything is sent.
 
 Needs Radical (RADICAL_ROOT or ../radical), as the tool does. Everything is written under work/tests/stage-data.
 """
 
+import hashlib
 import importlib.util
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import unittest
@@ -168,6 +174,83 @@ class Publish(unittest.TestCase):
         self.assertIn("ln -sfn Data.v-0123456789abcdef", s)
         self.assertIn(f"mv -T {stage.PORT_DEST}/Data.link-new {stage.PORT_DEST}/Data", s)
         self.assertNotIn("rm -rf " + f"{stage.PORT_DEST}/Data;", s)
+
+
+def write_pack(d, pages, build="Steam build 24040403"):
+    """A texture pack in Radical's manifest format 3 (its tools/texture-pack/manifest.py reads it): the pages as
+    (name, bytes), RGBA 4444 of 4x4 texels each, no passes and no sources; and report.json naming the build."""
+    data = b"RDTXPACK" + struct.pack("<IIIII", 3, 0, len(pages), 0, 0)
+    for name, body in pages:
+        n = name.encode("ascii")
+        data += struct.pack("<H", len(n)) + n + struct.pack("<HHB3xI", 4, 4, 1, len(body))
+        data += hashlib.sha256(body).digest()
+        (d / name).write_bytes(body)
+    (d / "manifest.bin").write_bytes(data)
+    (d / "report.json").write_text(json.dumps({"build": build}), encoding="utf-8")
+    return d / "manifest.bin"
+
+
+class TexturePack(unittest.TestCase):
+    BUILD = "Steam build 24040403"
+
+    def exits(self, f, *args, **kw):
+        with self.assertRaises(SystemExit) as e:
+            f(*args, **kw)
+        return str(e.exception.code)
+
+    def test_remote(self):
+        self.assertEqual(stage.texture_pack_remote("ux0:radical-data/t2d/texture-pack/manifest.bin"),
+                         (f"{stage.PORT_DEST}/texture-pack", "manifest.bin"))
+        for bad in ("ux0:radical-data/other/texture-pack/manifest.bin", "ux0:radical-data/t2d/manifest.bin",
+                    "ux0:radical-data/t2d/../x/manifest.bin", "uma0:radical-data/t2d/tp/manifest.bin",
+                    "ux0:radical-data/t2d/tp/manifest.bin\n", "ux0:manifest", "", None):
+            with self.subTest(bad=bad):
+                self.exits(stage.texture_pack_remote, bad)
+
+    def test_files(self):
+        d = fresh("tp-good")
+        m = write_pack(d, [("p000.bin", b"a" * 32), ("p001.bin", b"b" * 32)])
+        (d / "memory.md").write_text("not a page", encoding="utf-8")
+        files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD)
+        self.assertEqual([n for _, n in files], ["manifest.bin", "p000.bin", "p001.bin"])
+        self.assertEqual(want, {"p000.bin": hashlib.sha256(b"a" * 32).hexdigest(),
+                                "p001.bin": hashlib.sha256(b"b" * 32).hexdigest()})
+
+    def test_files_refused(self):
+        d = fresh("tp-build")
+        m = write_pack(d, [("p000.bin", b"a" * 32)], build="Steam build 1")
+        self.assertIn("built for", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
+        d = fresh("tp-size")
+        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        (d / "p000.bin").write_bytes(b"a" * 31)
+        self.assertIn("the manifest says", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
+        d = fresh("tp-missing")
+        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        (d / "p000.bin").unlink()
+        with self.assertRaises((SystemExit, FileNotFoundError)):
+            stage.texture_pack_files(m, "manifest.bin", self.BUILD)
+        d = fresh("tp-report")
+        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        (d / "report.json").unlink()
+        self.assertIn("report.json", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
+        d = fresh("tp-name")
+        m = write_pack(d, [("manifest.bin", b"a" * 32)])
+        self.assertIn("page name", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
+        self.assertIn("no texture pack", self.exits(stage.texture_pack_files, d / "nothing.bin", "manifest.bin",
+                                                    self.BUILD))
+
+    def test_changed_page_stops_send(self):
+        d = fresh("tp-sha")
+        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD)
+        (d / "p000.bin").write_bytes(b"c" * 32)  # same size, other bytes
+
+        def ssh(*a, **k):
+            raise AssertionError("nothing may be sent")
+
+        with mock.patch.object(stage, "ssh", ssh):
+            self.assertIn("its manifest gives", self.exits(stage.send, files, f"{stage.PORT_DEST}/texture-pack",
+                                                            dry_run=False, expect=want))
 
 
 if __name__ == "__main__":

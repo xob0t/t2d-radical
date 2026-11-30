@@ -1,0 +1,44 @@
+# Level 1 on the PS Vita's own pad: t2d-level1-pause.txt's route, retimed for the Vita build. The Vita has no
+# keyboard, so the recovered InControl (recovered/incontrol/Keys.cs) reads no keys there. Joystick 1 is "PS Vita" in
+# Unity's PSP2 layout (recovered/incontrol/Pad.cs): Cross 0, Circle 1, Square 2, Triangle 3, L 4, R 5, Select 6,
+# Start 7; the d-pad on axes 5 (right +1) and 6 (up +1).
+# Title -> Story mode -> No Problemo -> opening cutscene (Start skips it; Cross doesn't) -> the level's opening
+# dialogue -> the Level 1 (Desert Town) card -> play: walk right, shoot, jump -> pause.
+# Frames are Time.frameCount with RADICAL_FIXED_DT=1 (one FixedUpdate per frame). Checked on Vita3K, 2026-11-30.
+frame -1 connect joystick1 "PS Vita"
+frame 600 button joystick1 0 down    # Cross: skip the intro to the title menu
+frame 603 button joystick1 0 up
+frame 900 button joystick1 0 down    # START -> Select Mode
+frame 903 button joystick1 0 up
+frame 1000 button joystick1 0 down   # Story Mode -> Difficulty
+frame 1003 button joystick1 0 up
+frame 1100 button joystick1 0 down   # No Problemo
+frame 1103 button joystick1 0 up
+frame 1500 button joystick1 7 down   # Start: skip the opening cutscene
+frame 1503 button joystick1 7 up
+frame 1700 button joystick1 0 down   # Cross: next line of the level's opening dialogue
+frame 1703 button joystick1 0 up
+frame 1900 button joystick1 0 down
+frame 1903 button joystick1 0 up
+frame 2650 button joystick1 0 down   # the Level 1 card: start
+frame 2653 button joystick1 0 up
+frame 2900 button joystick1 0 down   # the next screen, if any
+frame 2903 button joystick1 0 up
+frame 3100 axis joystick1 5 1.0      # d-pad right: walk right
+frame 3230 button joystick1 2 down   # Square: shoot while walking
+frame 3233 button joystick1 2 up
+frame 3250 button joystick1 0 down   # Cross: jump
+frame 3253 button joystick1 0 up
+frame 3300 button joystick1 2 down   # shoot
+frame 3303 button joystick1 2 up
+frame 3360 button joystick1 2 down
+frame 3363 button joystick1 2 up
+frame 3400 button joystick1 0 down   # jump
+frame 3403 button joystick1 0 up
+frame 3500 axis joystick1 5 0        # stop
+frame 3510 button joystick1 2 down   # shoot standing
+frame 3513 button joystick1 2 up
+frame 3700 button joystick1 7 down   # Start: pause
+frame 3703 button joystick1 7 up
+frame 3800 axis joystick1 6 -1.0     # d-pad down: move in the pause menu
+frame 3803 axis joystick1 6 0

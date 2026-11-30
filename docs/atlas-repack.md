@@ -75,7 +75,7 @@ RADICAL_WINDOW=hidden RADICAL_AUDIO=null <radical>/build/radical.exe --game "<T2
     --texture-pack <this repo>/work/texture-pack/rgba4444/manifest.bin [--texture-budget <MiB>]
 ```
 
-`RADICAL_TEXTURE_PACK` and `RADICAL_TEXTURE_BUDGET` do the same, for tools that pass the environment on. Radical's draw check runs the whole pack: `radical.exe --game "<T2D>" --probe texture-pack --texture-pack <manifest>`. For Vita3K, `bash <radical>/tools/texture-pack/stage.sh <manifest>` copies what the engine probe's `texture-pack` step needs, and asks the probe for it.
+`RADICAL_TEXTURE_PACK` and `RADICAL_TEXTURE_BUDGET` do the same, for tools that pass the environment on. Radical's draw check runs the whole pack: `radical.exe --game "<T2D>" --probe texture-pack --texture-pack <manifest>`. For Vita3K, `bash <radical>/tools/texture-pack/stage.sh <manifest>` copies what the engine probe's `texture-pack` step needs, and asks the probe for it. The game itself on the Vita gets the whole pack from `scripts/vita/stage_data.py`, which `scripts/vita/build.py` runs (docs/vita.md).
 
 ## Memory per level
 
@@ -134,6 +134,6 @@ These runs were made on 2026-11-30 with Radical's texture substitution (xob0t/ra
 ## What's left
 
 1. **Loading ahead of a scene.** The port's answer is scene keys (the App class, `Game.loadScriptByLevelID`, `GameMap.loadFile`), with a prefetch during the briefing. That needs scene keys in the manifest and a background loader in Radical.
-2. **A Vita budget** from free CDRAM, and a level run on the console.
+2. **A level run on the console.** On Vita3K, Radical's host opens the pack with a budget from free CDRAM, and level 1 runs textured within 31 MiB of pages (docs/vita.md).
 3. **Batching.** 256² pages split batches more often than the earlier 1024² pages. A batch-aware placement (rects drawn together on one page) is the next step if the console shows draw-call cost.
 4. **The other 18 levels'** measured working sets.
