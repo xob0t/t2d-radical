@@ -10,10 +10,20 @@ this repo's game pack): Valve's steam_api64.dll beside the metadata, and Steam b
 nothing is read or sent. Then Terminator 2D NO FATE_Data without il2cpp_data and Plugins (the engine-only probes run no
 managed code; the Vita build reads its own il2cpp_data from its VPK) goes where the game pack's vita.data says,
 ux0:radical-data/t2d/Data (/opt/vita3k/data/Vita3K/ux0/radical-data/t2d/Data on green), and the 6000.0.60f1 and
-6000.0.51f1 schemas (the game's, and its built-in resources') to radical-data/typetrees. A folder whose files match by
-name, size and SHA-256 what is already there (a .radical-stage record on green) is not sent again; --force sends it. Every file is resolved, and must be a
-regular file inside the data folder: a link or junction out of it stops the copy. --dry-run checks and lists, and sends
-nothing.
+6000.0.51f1 schemas (the game's, and its built-in resources') to radical-data/typetrees. Every file is resolved, and
+must be a regular file inside the data folder: a link or junction out of it stops the copy. --dry-run checks and
+lists, and sends nothing.
+
+Where it writes: only inside radical-data/t2d/ (this port's; vita.data must be there) and radical-data/typetrees (the
+schemas Radical's Vita host reads). Any other destination is refused.
+
+How it publishes: a staged folder is a link to a version folder, <dest>.v-<digest>, which is never changed once there.
+A new version is unpacked into a folder of its own, checked file by file against the manifest sent with it (every
+name, size and SHA-256, and no other file), and only then put in place by renaming a new link over the old one, so a
+run never sees half of it. The previous version is kept for a run that still reads it; older ones go. All of it runs
+under a lock on green per destination (flock, held by Radical's tools/recovered/vita.py remote_lock), so two stagings
+of one folder wait for each other. A destination whose version record (.radical-stage) matches is not sent again;
+--force sends it anyway.
 
 Nothing goes into a repository. The game folder is only read. green is shared: this only writes radical-data, which
 no instance's run deletes.
@@ -21,7 +31,13 @@ no instance's run deletes.
 
 import argparse
 import hashlib
+import io
+import json
 import os
+import posixpath
+import re
+import secrets
+import shlex
 import stat
 import subprocess
 import sys
@@ -34,14 +50,52 @@ sys.path.insert(0, str(REPO / "scripts"))
 import locate  # noqa: E402
 
 RADICAL = locate.radical_tools("recovered")
+locate.radical(needs=("pipeline", "vita_target"))  # Radical's tools/recovered/vita.py: remote_lock
 import build  # noqa: E402  (Radical's tools/recovered/build.py: the ownership check)
 import pack as packs  # noqa: E402
+import vita  # noqa: E402
 
+HOST = "green"
 UX0 = "/opt/vita3k/data/Vita3K/ux0"
 DEST = f"{UX0}/radical-data"
+PORT_DEST = f"{DEST}/t2d"  # this port's staging subtree
+SCHEMAS_DEST = f"{DEST}/typetrees"
 RECORD = ".radical-stage"
+MANIFEST = ".radical-stage.json"
 SCHEMAS = ("6000.0.60f1", "6000.0.51f1")
 LEFT_OUT = ("il2cpp_data", "Plugins")
+KEEP = 2  # versions kept per destination: the one in place and the one before it
+
+# Run on green: python3 -c VERIFY <folder>. The folder must hold exactly the files its manifest lists, each with the
+# listed size and SHA-256; then the version record is written. Exit 0 or 1.
+VERIFY = r"""
+import hashlib, json, os, sys
+d = sys.argv[1]
+m = json.load(open(os.path.join(d, ".radical-stage.json")))
+want = {f["name"]: f for f in m["files"]}
+have = set()
+for root, dirs, files in os.walk(d):
+    for n in files:
+        rel = os.path.relpath(os.path.join(root, n), d).replace(os.sep, "/")
+        if rel != ".radical-stage.json":
+            have.add(rel)
+bad = sorted(have ^ set(want))
+for name, f in want.items():
+    p = os.path.join(d, name)
+    if name in have and (os.path.islink(p) or os.path.getsize(p) != f["size"]):
+        bad.append(name)
+    elif name in have:
+        h = hashlib.sha256()
+        with open(p, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        if h.hexdigest() != f["sha256"]:
+            bad.append(name)
+if bad:
+    print("staged copy differs from its manifest: " + ", ".join(bad[:10]))
+    sys.exit(1)
+open(os.path.join(d, ".radical-stage"), "w").write(m["digest"] + "\n")
+"""
 
 
 def data_files(root, data):
@@ -67,43 +121,101 @@ def data_files(root, data):
     return out
 
 
-def digest(files):
-    """SHA-256 over each file's name, size and content, in order."""
+def file_sha256(f):
     h = hashlib.sha256()
-    for f, name in files:
-        h.update(f"{name}\0{f.stat().st_size}\0".encode("utf-8"))
-        with open(f, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
+    with open(f, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
     return h.hexdigest()
 
 
+def manifest(files):
+    """{"digest", "files": [{"name", "size", "sha256"}]}: each file in order, and a digest of the whole list."""
+    entries = [{"name": name, "size": f.stat().st_size, "sha256": file_sha256(f)} for f, name in files]
+    h = hashlib.sha256()
+    for e in entries:
+        h.update(f"{e['name']}\0{e['size']}\0{e['sha256']}\n".encode("utf-8"))
+    return {"digest": h.hexdigest(), "files": entries}
+
+
 def remote_dir(vita_path):
-    """The folder on green for a ux0: path of the pack (vita.data)."""
-    if not vita_path.startswith("ux0:"):
-        sys.exit(f"the pack's vita.data {vita_path} is not on ux0:")
-    return f"{UX0}/{vita_path[len('ux0:'):]}"
+    """The folder on green for the pack's vita.data: a plain ux0: path (Radical's pack check, matched whole) inside
+    this port's staging subtree."""
+    if not packs.VITA_DIR.fullmatch(vita_path or "") or not vita_path.startswith("ux0:"):
+        sys.exit(f"the pack's vita.data {vita_path!r} is not a plain folder on ux0:")
+    remote = checked_dest(f"{UX0}/{vita_path[len('ux0:'):]}")
+    if not remote.startswith(PORT_DEST + "/"):
+        sys.exit(f"the pack's vita.data {vita_path} is outside this port's staging folder (ux0:radical-data/t2d/)")
+    return remote
+
+
+def checked_dest(remote):
+    """A destination on green: normalized, made of plain names, and one of this tool's (PORT_DEST/..., SCHEMAS_DEST)."""
+    norm = posixpath.normpath(remote)
+    if norm != remote or not re.fullmatch(r"/[A-Za-z0-9_./-]+", remote) or ".." in remote.split("/"):
+        sys.exit(f"refusing to stage to {remote!r}: not a plain path")
+    if not (remote == SCHEMAS_DEST or remote.startswith(PORT_DEST + "/")):
+        sys.exit(f"refusing to stage to {remote}: only {PORT_DEST}/... and {SCHEMAS_DEST} are this tool's")
+    return remote
+
+
+def ssh(command, stdin=None, check=True):
+    r = subprocess.run(["ssh", HOST, command], input=stdin, capture_output=True)
+    if check and r.returncode != 0:
+        sys.exit(f"ssh {HOST}: exit {r.returncode}: {(r.stdout + r.stderr).decode('utf-8', 'replace').strip()}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def publish_script(remote, version, tmp):
+    """Run under the lock, after the version folder is verified: the link goes over the destination in one rename."""
+    q, v, t = shlex.quote(remote), shlex.quote(version), shlex.quote(tmp)
+    name = shlex.quote(posixpath.basename(version))
+    return (f"set -e; if [ -e {v} ]; then rm -rf {t}; else mv -T {t} {v}; fi; "
+            f"ln -sfn {name} {q}.link-new && "
+            # A real folder from before versions (or a first staging) is moved aside first; a link is replaced whole.
+            f"if [ -d {q} ] && [ ! -L {q} ]; then mv -T {q} {q}.v-old-$$; fi; mv -T {q}.link-new {q}; "
+            # Old versions go, but the newest KEEP; a real folder moved aside goes too.
+            f"cd {shlex.quote(posixpath.dirname(remote))}; "
+            f"ls -1dt {shlex.quote(posixpath.basename(remote))}.v-* 2>/dev/null | grep -vx {name} | tail -n +{KEEP} | "
+            f"xargs -r rm -rf; du -shL {q}")
 
 
 def send(files, remote, dry_run, force=False):
+    remote = checked_dest(remote)
     total = sum(f.stat().st_size for f, _ in files)
-    want = digest(files)
-    have = subprocess.run(["ssh", "green", f"cat '{remote}/{RECORD}' 2>/dev/null || true"], capture_output=True,
-                          text=True).stdout.strip()
+    m = manifest(files)
+    want = m["digest"]
+    have = ssh(f"cat {shlex.quote(remote)}/{RECORD} 2>/dev/null || true").strip()
     if have == want and not force:
-        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on green:{remote} (sha256 {want[:16]})")
+        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {HOST}:{remote} (sha256 {want[:16]})")
         return
-    print(f"{len(files)} files, {total / 2**20:.1f} MiB -> green:{remote}")
+    print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {HOST}:{remote}")
     if dry_run:
         return
-    proc = subprocess.Popen(["ssh", "green", f"mkdir -p '{remote}' && cd '{remote}' && rm -f {RECORD} && tar xf - && "
-                                             f"echo {want} > {RECORD} && du -sh ."], stdin=subprocess.PIPE)
-    with tarfile.open(fileobj=proc.stdin, mode="w|") as tar:
-        for f, name in files:
-            tar.add(str(f), arcname=name, recursive=False)
-    proc.stdin.close()
-    if proc.wait() != 0:
-        sys.exit(f"ssh green: exit {proc.returncode}")
+    version = f"{remote}.v-{want[:16]}"
+    tmp = f"{version}.tmp-{secrets.token_hex(6)}"
+    try:
+        with vita.remote_lock(HOST, "stage-" + remote[len(DEST) + 1:].replace("/", "-")):
+            proc = subprocess.Popen(["ssh", HOST, f"mkdir -p {shlex.quote(tmp)} && tar xf - -C {shlex.quote(tmp)}"],
+                                    stdin=subprocess.PIPE)
+            with tarfile.open(fileobj=proc.stdin, mode="w|") as tar:
+                for f, name in files:
+                    tar.add(str(f), arcname=name, recursive=False)
+                data = json.dumps(m).encode("utf-8")
+                info = tarfile.TarInfo(MANIFEST)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            proc.stdin.close()
+            if proc.wait() != 0:
+                ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
+                sys.exit(f"ssh {HOST}: the copy failed (exit {proc.returncode})")
+            r = subprocess.run(["ssh", HOST, f"python3 -c {shlex.quote(VERIFY)} {shlex.quote(tmp)}"])
+            if r.returncode != 0:
+                ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
+                sys.exit(f"the copy on {HOST} didn't verify; nothing was replaced")
+            print(ssh(publish_script(remote, version, tmp)).strip())
+    except vita.Failed as e:
+        sys.exit(str(e))
 
 
 def main(argv=None):
@@ -118,6 +230,9 @@ def main(argv=None):
         game = Path(a.game).resolve() if a.game else pack.install()
     except packs.PackError as e:
         sys.exit(f"bad game pack: {e}")
+    if not pack.vita:
+        sys.exit("the game pack has no vita section (recovered/game-pack.json): nowhere to stage the data")
+    data_remote = remote_dir(pack.vita.data)  # checked before the game is read
     try:
         checked = build.check_game(game, pack)
     except build.Refused as e:
@@ -128,10 +243,8 @@ def main(argv=None):
         if not s.is_file():
             sys.exit(f"no {s}; run Radical's tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
     root = build.install_root(game)
-    if not pack.vita:
-        sys.exit("the game pack has no vita section (recovered/game-pack.json): nowhere to stage the data")
-    send(data_files(root, root / pack.data), remote_dir(pack.vita.data), a.dry_run, a.force)
-    send([(s.resolve(), s.name) for s in schemas], f"{DEST}/typetrees", a.dry_run, a.force)
+    send(data_files(root, root / pack.data), data_remote, a.dry_run, a.force)
+    send([(s.resolve(), s.name) for s in schemas], SCHEMAS_DEST, a.dry_run, a.force)
 
 
 if __name__ == "__main__":

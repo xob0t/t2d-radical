@@ -11,12 +11,16 @@ Building, in order:
 2. recovered/build.py --arch armv7: Radical's recovered-IL pipeline with this repo's game pack, for the Vita target
    (Radical's docs/vita-game.md): repair, then UnityLinker and il2cpp.exe for 32-bit ARM, the package, and the VPK
    compiled with vitasdk on green. Stages and other options are passed on (for example `link il2cpp package vpk` after
-   a PC build has made the repaired IL, or `--rewind-output <dir>`).
+   a PC build has made the repaired IL, or `--rewind-output <dir>`). --arch and --game are this wrapper's: the build is
+   armv7, and --game, given once, goes to both steps. Any spelling of them after -- (--arch x64, --arch=x64, a prefix
+   such as --ar or --gam) is refused, as recovered/build.py refuses --pack and --work.
 The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk.
 
 --run runs that VPK headless on Vita3K on green under the shared instance lock (Radical's tools/recovered/vita_emu.sh;
-rubinite-vita's docs/console-queue.md), with --frames and --env passed to the game host's run.txt. The results go to
-work/vita/emu/<run>/: radical.log, icall-report.txt, screenshots and Vita3K's own log and screenshots.
+rubinite-vita's docs/console-queue.md), with --frames, --env and --input (an input script) passed to the game host's
+run.txt. The saves stay on the instance between runs; --clear-saves starts from none. The results go to
+work/vita/emu/<run>/: radical.log, icall-report.txt, screenshots, the saves and Vita3K's own log and screenshots. The
+run fails unless the game ended this run with exit 0 (and, with --frames, ran that many frames).
 
 Every run is hidden and silent by construction: Vita3K runs headless on green, and its audio goes nowhere.
 """
@@ -33,6 +37,22 @@ sys.path.insert(0, str(REPO / "scripts"))
 import locate  # noqa: E402
 
 VPK = locate.WORK / "recovered-build" / "armv7" / "vpk" / "radical_vita_game.vpk"
+OWNED = ("arch", "game")  # this wrapper's options: never forwarded
+
+
+def owned(args):
+    """The arguments that would set --arch or --game: the option, its = form, or any prefix of it (--ar, --gam). Only
+    arguments before a bare -- are options."""
+    out = []
+    for a in args:
+        if a == "--":
+            break
+        if not a.startswith("--") or len(a) < 3:
+            continue
+        name = a[2:].split("=", 1)[0]
+        if any(o.startswith(name) for o in OWNED):
+            out.append(a)
+    return out
 
 
 def build(a, rest):
@@ -59,8 +79,12 @@ def run(a):
         cmd += ["--frames", str(a.frames)]
     for e in a.env:
         cmd += ["--env", e]
+    if a.input:
+        cmd += ["--input", str(Path(a.input).resolve())]
     if a.keep_cache:
         cmd.append("--keep-cache")
+    if a.clear_saves:
+        cmd.append("--clear-saves")
     sys.exit(subprocess.run(cmd).returncode)
 
 
@@ -80,14 +104,19 @@ def main(argv=None):
     ap.add_argument("--instance", type=int, default=44)
     ap.add_argument("--env", action="append", default=[], metavar="RADICAL_NAME=value")
     ap.add_argument("--keep-cache", action="store_true", help="keep the previous run's GXP shader cache")
+    ap.add_argument("--input", help="an input script (Radical's runtime/input/script.cpp) for the run")
+    ap.add_argument("--clear-saves", action="store_true", help="start the run with no saves on the instance")
     a = ap.parse_args(args)
+    bad = owned(rest)
+    if bad:
+        sys.exit(f"{', '.join(bad)}: --arch and --game are this wrapper's (armv7; give --game before --)")
     if a.run:
         if a.stages or rest or a.no_stage:
             sys.exit("--run takes no stages and no build options")
         run(a)
     else:
-        if a.frames is not None or a.env or a.keep_cache:
-            sys.exit("--frames, --env and --keep-cache are for --run")
+        if a.frames is not None or a.env or a.keep_cache or a.input or a.clear_saves:
+            sys.exit("--frames, --env, --input, --clear-saves and --keep-cache are for --run")
         build(a, rest)
 
 

@@ -28,7 +28,8 @@
   "vita": {
     "title_id": "TNFR00001",
     "title": "T2D: NO FATE (Radical)",
-    "data": "ux0:radical-data/t2d/Data"
+    "data": "ux0:radical-data/t2d/Data",
+    "platform": "WindowsPlayer"
   },
   "gate": "gate.txt",
   "assemblies": [
