@@ -650,42 +650,45 @@ The fix needs no change to T2D's assets: no re-encode, no list of clips. Its sou
 
 ### Frame hitches (2026-12-01)
 
-After the format 7 pack and the first-play work (radical#40, still in review), the console's worst frames were log writes, frame 393, the attract sequence's frames every 72 frames, frame 2939 and the page reads at scene cuts. Radical's `vita/hitches` timed them (its `docs/vita-game.md`, "Frame hitches on a console") and fixed the engine's part:
-- **Log lines** were flushed writes to `ux0:` on the game's thread, 5-10 ms each and sometimes 650-800 ms. A writer thread now takes them.
-- **Frame 393** is the first draw batch: it made the batcher's 4 MiB vertex ring, a kernel memory block of its own (`sceKernelAllocMemBlock` 51-55 ms; mapping it under 1 ms) and cleared 5 MiB (7 ms), beside 24-49 ms of page reads. The rings are now made at the first frame.
-- **The attract sequence's frames every 72 frames** (74-76 ms) were the vertex ring going round: about 57 KiB of batches a frame fill 4 MiB in 72 frames, and at offset 0 the ring got a new block while the old one was released. It is now written in place, fenced per frame.
-- **Frame 2939** is the game's own level start: with `RADICAL_PROFILE=1` (run `20261201-011513-console`), 86 ms of `FixedUpdate`'s own code, about 2 ms in icalls, 287 KiB allocated and no collection; on PC the same frame's `FixedUpdate` is 3.1 ms. Nothing of the engine's is left to cut there. With main's audio it also opens three streams (radical#40 takes those off).
+After the format 7 pack and the first-play work (radical#40), the console's worst frames were log writes, frame 393, the attract sequence's frames every 72 frames, frame 2939 and the page reads at scene cuts. Radical's `vita/hitches` (radical#41) timed them (its `docs/vita-game.md`, "Frame hitches on a console") and fixed the engine's part:
+- **Log lines** were flushed writes to `ux0:` on the game's thread, 5-10 ms each and sometimes 650-820 ms. After radical#40 they were most of what frame 392 still cost: the first 32 logged plays and the icalls' first calls. A writer thread now takes them.
+- **Frame 393** is the first draw batch: it made the batcher's 4 MiB vertex ring, a kernel memory block of its own (`sceKernelAllocMemBlock` 51-55 ms; mapping it under 1 ms), and cleared 5 MiB (7 ms), beside 24-49 ms of page reads. The rings are now made at the first frame.
+- **The attract sequence's frames every 72 frames** (73-76 ms) were the vertex ring going round: about 57 KiB of batches a frame fill 4 MiB in 72 frames, and at offset 0 the ring got a new block while the old one was released. It is now written in place, fenced per frame.
+- **Frame 2939** is the game's own level start: with `RADICAL_PROFILE=1` (run `20261201-011513-console`), 86 ms of `FixedUpdate`'s own code, about 2 ms in icalls, 287 KiB allocated and no collection; on PC the same frame's `FixedUpdate` is 3.1 ms. Nothing of the engine's is left to cut there.
 
-**Diagnosis** (session 1, 01:15-01:26): a VPK of `vita/hitches` with radical#40 merged, `RADICAL_PROFILE=1` level `20261201-011513-console` and title `-011724-`; level `-011906-` and title `-012319-`, and the same with `RADICAL_LOG_SYNC=1` (the old synchronous log) level `-012112-` and title `-012456-`. The writer alone: level frames over 25 ms 18 → 9, title menu max 52.8 → 17.0 ms, frame 0 at 15.9 → 14.4 s (level) and 15.8 → 14.2 s (title).
+**Diagnosis** (session 1, 01:15-01:26): a VPK of `vita/hitches` with radical#40 merged; `RADICAL_PROFILE=1` level `20261201-011513-console` and title `-011724-`; level `-011906-` and title `-012319-`, and the same with `RADICAL_LOG_SYNC=1` (the old synchronous log) level `-012112-` and title `-012456-`. The writer alone: level frames over 25 ms 18 → 9, title menu max 52.8 → 17.0 ms, frame 0 at 15.9 → 14.4 s (level) and 15.8 → 14.2 s (title).
 
-**The A/B** (session 2, 01:29-01:56, .139, interleaved, each run in the console's lock alone; 444 MHz, `RADICAL_FIXED_DT=1`, the shader cache kept, the format 7 pack in `texture-pack-f7`, no trace). Both VPKs are this repo's main package built against Radical main `76ff3c6` ("main") and `vita/hitches` `e15f8a9` ("branch"); radical#40 is in neither. Every run passed (`RESULT exit 0` after every frame). Runs: level main `20261201-012908-console` and `-014328-`, branch `-013121-` and `-014756-`; title main `-013543-` and `-015148-`, branch `-013939-` and `-015523-`.
+**The A/B** (session 3, 02:09-02:25, .139, interleaved, each run in the console's lock alone; 444 MHz, `RADICAL_FIXED_DT=1`, the shader cache kept, the format 7 pack in `texture-pack-f7`, no trace). Both VPKs are this repo's main package, built against Radical main `3aa8c46` (with radical#40) and against `vita/hitches` rebased on it (`6519f02` plus docs). Every run passed (`RESULT exit 0` after every frame). Runs: level main `20261201-020947-console` and `-021719-`, branch `-021155-` and `-021932-`; title main `-021405-` and `-022144-`, branch `-021542-` and `-022324-`.
 
 | | main | branch |
 |---|---|---|
-| Level, frames 100-3999: p50 / p99 / max | 16.51 / 20.96 / 197.8; 16.51 / 22.02 / 235.3 | 16.50 / 16.73 / 180.1; 16.50 / 16.72 / 167.7 |
-| Level, frames over 25 / 50 / 100 ms | 25 / 13 / 3; 27 / 12 / 3 | 17 / 9 / 3; 17 / 7 / 2 |
-| Playing (3000-3699): p99 / max | 22.00 / 79.1; 23.37 / 46.0 | 17.32 / 42.8; 18.47 / 42.7 |
-| Paused (3700-3999): p99 | 36.91; 50.37 | 16.58; 16.61 |
-| Title, frames 100-2399: p99 / max; over 25 / 50 ms | 20.06 / 206.0, 17 / 10; 19.92 / 196.1, 16 / 10 | 19.79 / 159.4, 8 / 3; 19.75 / 183.1, 8 / 4 |
-| Attract (900-1499): p50 / p99; over 50 ms | 18.94 / 52.78, 6; 19.09 / 51.40, 6 | 19.03 / 20.67, 1; 18.91 / 20.62, 1 |
-| Attract frames 1158, 1230, ... 1517 | 74-76 ms each | 17-19 ms |
-| Frame 393 (level; title) | 96, 96; 98, 96 | 52, 44; 44, 53 (page reads alone) |
-| Frame 888 (level, the title music's first play) | 98, 101 | 67, 66 |
-| Frame 1804 (title, the title music's first play) | 117, 94 | 67, 70 |
-| Frame 392 (the first audio plays; radical#40's) | level 198, 235; title 206, 196 | level 165, 160; title 159, 183 |
-| Frame 2939 | 169, 173 | 180, 168 |
-| Frames 1520 / 2425 / 2670 (page reads at cuts) | 102, 93 / 64, 72 / 71, 74 | 105, 99 / 70, 69 / 82, 76 |
-| Start-up, frame 0 / frame 100 (level; title) | 15.9 / 23.1, 15.7 / 22.9; 15.5 / 22.5, 15.8 / 22.8 s | 15.0 / 22.2, 14.9 / 21.9; 14.5 / 21.6, 14.7 / 21.8 s |
-| C heap peak used / taken (level) | 147.9 / 158.9, 147.8 / 158.5 MiB | 148.4 / 159.4, 148.4 / 158.2 MiB |
-| GC heap, CDRAM, LPDDR peaks (level); kernel user free, lowest | 28.7, 34.8-35.0, 10.0 MiB; 77 MiB | the same |
-| The log's thread: longest write | | 798, 656 ms (level); 651, 679 ms (title) |
+| Level, frames 100-3999: p50 / p99 / max | 16.49 / 16.70 / 114.2; 16.48 / 16.62 / 110.0 | 16.47 / 16.57 / 115.9; 16.47 / 16.56 / 115.3 |
+| Level, frames over 25 / 50 / 100 ms | 18 / 8 / 2; 15 / 9 / 3 | 10 / 5 / 2; 9 / 6 / 2 |
+| Playing (3000-3699): p99 / max | 16.88 / 36.0; 16.70 / 32.6 | 16.72 / 31.9; 16.62 / 31.6 |
+| Paused (3700-3999): p99 / max | 20.39 / 65.2; 19.68 / 65.2 | 16.54 / 44.2; 16.53 / 44.4 |
+| Title, frames 100-2399: p99 / max; over 25 / 50 ms | 20.15 / 101.1, 16 / 9; 20.13 / 104.5, 15 / 9 | 20.45 / 65.9, 3 / 1; 20.23 / 62.8, 3 / 1 |
+| Attract (900-1499): p50 / p99; over 50 ms | 19.14 / 45.49, 5; 19.13 / 46.71, 5 | 19.78 / 21.32, 0; 19.51 / 20.71, 0 |
+| Attract frames 1158, 1230, ... 1517 | 73-75 ms each | 16-20 ms |
+| Title menu (1800-2399): max | 54.1; 62.0 | 16.6; 16.6 |
+| Frame 392, the first plays (of it audio calls) | level 70 (34), 62 (30); title 59 (30), 66 (34) | level 21 (14), 17 (6); title 17 (6), 19 (12) |
+| Frame 888 (level) / 1804 (title), the title music's first play | 53, 40 / 54, 62 | 17, 16 / 17, 17 |
+| Frame 393 (of it page reads) | level 110 (34), 103 (31); title 101 (31), 105 (33) | level 70 (67), 62 (58); title 66 (62), 63 (60) |
+| Frame 2939 | 114, 110 | 116, 115 |
+| Frames 1520 / 2425 / 2670 (page reads at cuts) | 99, 103 / 69, 67 / 74, 73 | 100, 101 / 69, 65 / 75, 73 |
+| Start-up, frame 0 / frame 100 (level) | 17.0 / 24.0, 16.3 / 23.5 s | 15.2 / 22.3, 15.3 / 22.8 s |
+| Start-up, frame 0 / frame 100 (title) | 15.7 / 22.9, 15.5 / 22.8 s | 14.7 / 21.5, 14.9 / 21.7 s |
+| C heap peak used / taken (level) | 149.1 / 158.7, 149.1 / 159.1 MiB | 149.6 / 158.7, 149.6 / 158.4 MiB |
+| GC heap, CDRAM, LPDDR peaks (level); kernel user free, lowest | 28.7, 34.8, 10.0 MiB; 77 MiB | 28.7, 35.0, 10.0 MiB; 77 MiB |
+| The log's thread: lines, longest write | | level 422-423 lines, 759 and 821 ms; title 326, 675 and 753 ms; no caller waited for room |
 
-- **Where the branch's worst frames go**: 392 and 2939 are first audio plays (radical#40) and, at 2939, the game's level start; 1520, 2425, 2670 and 1663 are page reads at scene cuts (main-thread loads 27-94 ms); 1245 and 3236/3267 (level) and 1582 (title) make a 16 MiB CDRAM heap block as pages fill the heap, 27 ms each.
-- **Start-up** is 0.7-1.0 s sooner at frame 0 and frame 100: the start-up's log lines no longer wait for the card.
-- **Memory**: the C heap is 0.5 MiB higher (the log's queue and the writer's buffer, 256 KiB each); nothing else changed.
-- **On Vita3K** (green, instance 44, the branch VPK, level 1): `RESULT exit 0` after 4,000 frames, textured (Desert Town at 3350), playing p50 / p99 16.41 / 16.58 ms (`work/vita/emu/20261130-234137-i44`).
-- **On PC** (hidden, silent, `RADICAL_FIXED_DT=1`, the recovered x64 build with the format 7 pack): the title (shots at 300, 800, 1200, 2399), `t2d-level1-pause.txt` (1050 to 3050 every 200) and the title to a WAV (1,500 frames) give the same 32 PNGs and WAV, byte for byte, on Radical main and the branch.
-- **Not done here**: the pages of a scene cut read ahead before it (a hook that the game's code reaches before the cut, and this port's list of groups per scene). After this branch, those page reads are the largest engine-side cost left in a frame.
+- **Frame 393's page reads got slower** (31-34 ms on main, 58-67 on the branch): the writer now writes frame 392's log lines (the icalls' first calls and the first plays) during 393, on the same card as its page reads. Frames 392 and 393 together went from 160-180 ms to 79-91 ms.
+- **Where the branch's worst frames go**: 2939 the game's level start; 1520, 2425, 2670, 393 and 1663 page reads (main-thread loads 36-92 ms); 3700 (44 ms) the pause menu's start, the game's own; 1245 and 3267 (level) and 1582 (title) make a 16 MiB CDRAM heap block as pages fill the heap, 27 ms each.
+- **Start-up** is 0.8-1.7 s sooner at frame 0: the start-up's log lines no longer wait for the card.
+- **Memory**: the C heap's used peak is 0.5 MiB higher (the log's queue and the writer's buffer, 256 KiB each).
+- **Before radical#40 merged** (session 2, 01:29-01:56, Radical main `76ff3c6` against the branch then, `e15f8a9`; level `20261201-012908-console`, `-013121-`, `-014328-`, `-014756-`, title `-013543-`, `-013939-`, `-015148-`, `-015523-`): level p99 20.96 and 22.02 → 16.73 and 16.72 ms, frames over 25 ms 25 and 27 → 17 and 17, attract p99 52.8 and 51.4 → 20.7 and 20.6 ms, frame 393 96-98 → 44-53 ms.
+- **On Vita3K** (green, instance 44, the branch VPK before the rebase, level 1): `RESULT exit 0` after 4,000 frames, textured (Desert Town at 3350), playing p50 / p99 16.41 / 16.58 ms (`work/vita/emu/20261130-234137-i44`).
+- **On PC** (hidden, silent, `RADICAL_FIXED_DT=1`, the recovered x64 build with the format 7 pack): the title (shots at 300, 800, 1200, 2399), `t2d-level1-pause.txt` (1050 to 3050 every 200) and the title to a WAV (1,500 frames) give the same 32 PNGs and WAV, byte for byte, on Radical main (`3aa8c46`) and the branch.
+- **Not done here**: the pages of a scene cut read ahead before it. After this branch those page reads are the largest engine-side cost left in a frame. The Vita port's way is scene keys: `level:<id>` at the start of `Game.loadScriptByLevelID` and `map:<id>` at `GameMap.loadFile` (its `tools/downgrade/atlas/scene_sets.py`, `docs/textures.md`), with the briefing prefetching its level. Here that would be a Radical hook that reads a named page group ahead, this repo's packer writing a group per scene key, and its repair pass calling the hook at those two methods. Whether level 1's story path reaches them early enough before the cut at 1520 isn't checked.
 
 ### Hardware-only failures
 
