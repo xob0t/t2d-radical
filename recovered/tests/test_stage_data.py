@@ -26,6 +26,10 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
 - --console: a copy is published only after the console agent's hashes match the manifest (a damaged file is sent
   again once, then the copy is removed), a version that is already there isn't sent, ux0: without room gets nothing,
   and publishing renames the folder in place aside and keeps the newest --keep versions (a fake console).
+- --console, the console review (xob0t/t2d-radical#10): a host other than 192.168.1.139 takes no lock, and the wrapper
+  gets the host's lock file and absolute paths (findings 1, 7); a dry run makes no connection (8); a lost rename
+  reply, or a staging cut off between the renames, is settled from what is on the console (2); a running app or a run
+  marker that can't be settled blocks publishing, and --keep prunes only this stager's verified versions (4).
 
 Needs Radical (RADICAL_ROOT or ../radical), as the tool does. Everything is written under work/tests/stage-data.
 """
@@ -431,13 +435,15 @@ class Holds(unittest.TestCase):
 
 
 class FakeConsole:
-    """A console's ux0: in memory, with the parts of Radical's tools/vita-console/device.Console that console_send
-    uses. hash() is the agent's: every file under a folder, its size and SHA-256. corrupt names files whose first
-    upload lands damaged."""
+    """A console's ux0: in memory, with the parts of Radical's tools/vita-console/device.Console that console_send and
+    device.publish use. hash() is the agent's: every file under a folder, its size and SHA-256. corrupt names files
+    whose first upload lands damaged. app is what perf names ("none": no app); a quit clears it unless stuck.
+    fail_rename: {(a, b): "before" | "after"}: the connection is lost before or after that rename lands, once."""
 
     def __init__(self, free=4 << 30, corrupt=()):
-        self.host, self.files, self.dirs, self.free = "fake", {}, set(), free
+        self.host, self.files, self.dirs, self.free = "192.168.1.139", {}, set(), free
         self.corrupt, self.puts, self.hashed = set(corrupt), [], 0
+        self.app, self.stuck, self.fail_rename, self.commands = "none", False, {}, []
 
     def get_or_none(self, p):
         return self.files.get(p)
@@ -458,7 +464,10 @@ class FakeConsole:
         self.files[p] = data
 
     def mkdirs(self, p):
-        self.dirs.add(p)
+        dev, _, rest = p.partition(":")
+        parts = rest.split("/")
+        for i in range(1, len(parts) + 1):
+            self.dirs.add(dev + ":" + "/".join(parts[:i]))
 
     def under(self, folder):
         return {k: v for k, v in self.files.items() if k.startswith(folder + "/")}
@@ -469,23 +478,34 @@ class FakeConsole:
                 [], 0.1)
 
     def remove(self, p):
+        if p not in self.files:
+            raise stage.ftplib.error_perm("550 no such file")
         del self.files[p]
 
+    def rmdir(self, p):
+        assert not self.under(p), p
+        self.dirs.discard(p)
+
     def remove_tree(self, folder):
-        for k in list(self.under(folder)):
-            del self.files[k]
-        self.dirs = {d for d in self.dirs if d != folder and not d.startswith(folder + "/")}
+        stage.console_device().remove_tree(self, folder)
 
     def exists(self, p):
-        return bool(self.under(p)) or p in self.dirs
+        return p in self.dirs or p in self.files or bool(self.under(p))
 
     def rename(self, a, b):
-        assert not self.exists(b), f"rename onto {b}"
+        how = self.fail_rename.pop((a, b), None)
+        if how == "before":
+            raise EOFError("connection lost before the rename")
+        assert self.exists(a) and not self.exists(b), f"rename {a} onto {b}"
         for k in list(self.under(a)):
             self.files[b + k[len(a):]] = self.files.pop(k)
         self.dirs = {b + d[len(a):] if d == a or d.startswith(a + "/") else d for d in self.dirs}
+        if how == "after":
+            raise EOFError("the reply was lost after the rename")
 
     def listing(self, folder):
+        if not self.exists(folder) or folder in self.files:
+            return None
         names = {}
         for k in list(self.files) + list(self.dirs):
             if k.startswith(folder + "/"):
@@ -493,25 +513,45 @@ class FakeConsole:
                 first = rest.split("/", 1)[0]
                 is_dir = "/" in rest or k in self.dirs
                 size = len(self.files[k]) if k in self.files and "/" not in rest else 0
-                names[first] = (names.get(first, (False, 0))[0] or is_dir, size)
-        return [(n, d, s) for n, (d, s) in names.items()] if names or folder in self.dirs else None
+                old = names.get(first, (False, 0))
+                names[first] = (old[0] or is_dir, size or old[1])
+        return [(n, d, s) for n, (d, s) in names.items()]
+
+    def cmd(self, chain, timeout=10):
+        self.commands.append(chain)
+        if chain.startswith("quit") and not self.stuck:
+            self.app = "none"
+        return f"app: {self.app}\n" if chain == "perf" else ""
+
+    def awake(self):
+        pass
 
     def close(self):
         pass
 
 
-class Console(unittest.TestCase):
-    """--console: the same manifest, checked by the agent's hashes on the console; published by renaming."""
+class ConsoleCase(unittest.TestCase):
     REMOTE = f"{stage.PORT_DEST}/Data"
     DEST = "ux0:radical-data/t2d/Data"
 
     def setUp(self):
+        p = mock.patch.object(stage.time, "sleep", lambda s: None)  # device.quit_all waits for perf
+        p.start()
+        self.addCleanup(p.stop)
         self.src = fresh("console-src")
         (self.src / "sub").mkdir()
         (self.src / "a.bin").write_bytes(b"alpha" * 100)
         (self.src / "sub" / "b.bin").write_bytes(b"beta" * 100)
         self.files = [(self.src / "a.bin", "a.bin"), (self.src / "sub" / "b.bin", "sub/b.bin")]
         self.digest = stage.manifest(self.files)["digest"]
+
+    def versions(self, c):
+        return {k.split("/")[2] for k in c.files if k.split("/")[2].startswith("Data.v-")}
+
+
+class Console(ConsoleCase):
+    """--console: the same manifest, checked by the agent's hashes on the console; published by Radical's
+    device.publish (journalled renames)."""
 
     def test_console_path(self):
         self.assertEqual(stage.console_path(self.REMOTE), self.DEST)
@@ -522,7 +562,10 @@ class Console(unittest.TestCase):
         stage.console_send(c, self.files, self.REMOTE, False)
         self.assertEqual(c.files[f"{self.DEST}/a.bin"], b"alpha" * 100)
         self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (self.digest + "\n").encode())
+        owner = json.loads(c.files[f"{self.DEST}/{stage.console_device().OWNER_FILE}"])
+        self.assertEqual(owner, {"owner": stage.CONSOLE_OWNER, "digest": self.digest})
         self.assertFalse([k for k in c.files if ".tmp-console" in k])
+        self.assertFalse([k for k in c.files if k.startswith(stage.console_device().JOURNAL + "/")])
         self.assertEqual(c.hashed, 1)
         # Already there: nothing sent, nothing hashed.
         c.puts.clear()
@@ -565,13 +608,159 @@ class Console(unittest.TestCase):
         self.assertEqual(c.files[f"{self.DEST}/a.bin"], b"ALPHA" * 100)
         aside = f"{self.DEST}.v-{self.digest[:16]}"
         self.assertEqual(c.files[f"{aside}/a.bin"], b"alpha" * 100)
-        self.assertIn(f"{aside}/{stage.CONSOLE_RECORD_RETIRED}", c.files)
+        self.assertIn(f"{aside}/{stage.console_device().RETIRED_FILE}", c.files)
+        c.files[f"{aside}/{stage.console_device().RETIRED_FILE}"] = b"1.000\n"  # the oldest, whatever the clock says
         (self.src / "a.bin").write_bytes(b"third" * 100)
         stage.console_send(c, self.files, self.REMOTE, False, keep=2)
         self.assertFalse(c.exists(aside))  # the oldest went; the one before the new one stays
-        self.assertEqual(len({k.split("/")[2] for k in c.files if k.split("/")[2].startswith("Data.v-")}), 1)
+        self.assertEqual(len(self.versions(c)), 1)
         stage.console_send(c, [(self.src / "a.bin", "a.bin")], self.REMOTE, False, keep=1)
-        self.assertEqual({k.split("/")[2] for k in c.files}, {"Data"})
+        self.assertEqual({k.split("/")[2] for k in c.files if k.startswith("ux0:radical-data/")}, {"Data"})
+
+
+class ConsolePublishing(ConsoleCase):
+    """Review findings 2 and 4: an interrupted publish is settled from what is on the console; nothing is published
+    while an app runs or a run's marker is left; --keep prunes only this stager's verified versions."""
+
+    def staged_twice(self, c):
+        stage.console_send(c, self.files, self.REMOTE, False)
+        (self.src / "a.bin").write_bytes(b"ALPHA" * 100)
+        new = stage.manifest(self.files)["digest"]
+        return new, f"{self.DEST}.v-{new[:16]}.tmp-console", f"{self.DEST}.v-{self.digest[:16]}"
+
+    def test_lost_rename_replies(self):
+        for which in ("aside", "in place"):
+            for how in ("before", "after"):
+                with self.subTest(rename=which, lost=how):
+                    self.setUp()
+                    c = FakeConsole()
+                    new, tmp, aside = self.staged_twice(c)
+                    c.fail_rename = {(self.DEST, aside) if which == "aside" else (tmp, self.DEST): how}
+                    stage.console_send(c, self.files, self.REMOTE, False)
+                    self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (new + "\n").encode())
+                    self.assertEqual(c.files[f"{aside}/a.bin"], b"alpha" * 100)
+                    self.assertFalse(c.exists(tmp))
+
+    def test_cut_between_renames_is_settled_by_the_next_staging(self):
+        c = FakeConsole()
+        new, tmp, aside = self.staged_twice(c)
+        device = stage.console_device()
+        real = device.settle_intent
+        with mock.patch.object(device, "settle_intent", side_effect=KeyboardInterrupt):
+            c.fail_rename = {(tmp, self.DEST): "before"}
+            with self.assertRaises(KeyboardInterrupt):  # killed after the first rename
+                stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertFalse(c.exists(self.DEST))  # nothing at the configured path ...
+        self.assertTrue([k for k in c.files if k.startswith(device.JOURNAL + "/")])  # ... but the intent says why
+        self.assertIs(device.settle_intent, real)
+        device.reconcile(c)  # what main() and every console run do first
+        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (new + "\n").encode())
+        self.assertFalse([k for k in c.files if k.startswith(device.JOURNAL + "/")])
+
+    def test_running_app_blocks_publishing(self):
+        c = FakeConsole()
+        new, tmp, aside = self.staged_twice(c)
+        c.app = "TNFR00001 T2D: NO FATE (Radical)"
+        with self.assertRaises(SystemExit) as e:
+            stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertIn("TNFR00001", str(e.exception))
+        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (self.digest + "\n").encode())
+        self.assertTrue(c.exists(tmp))  # verified and kept: the next staging publishes it
+        c.app = "none"
+        c.puts.clear()
+        stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (new + "\n").encode())
+        self.assertEqual(c.puts, [])  # resumed: nothing sent again
+
+    def test_run_marker_must_settle(self):
+        c = FakeConsole()
+        new, tmp, aside = self.staged_twice(c)
+        device = stage.console_device()
+        device.mark_run(c, "TNFR00001", "run-1")  # a run cut short by an FTP reset
+        c.app, c.stuck = "none", True  # perf shows nothing (paused?), and a quit can't be confirmed...
+        real = c.cmd
+        c.cmd = lambda chain, timeout=10: "app: TNFR00001 T2D\n" if chain == "perf" else real(chain, timeout)
+        with self.assertRaises(SystemExit):
+            stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (self.digest + "\n").encode())
+        c.cmd, c.stuck = real, False
+        stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertNotIn(f"{device.RUNS}/TNFR00001", c.files)
+        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (new + "\n").encode())
+
+    def test_keep_prunes_only_this_stagers(self):
+        c = FakeConsole()
+        device = stage.console_device()
+        foreign = f"{self.DEST}.v-{'f' * 16}"
+        c.files[f"{foreign}/x.bin"] = b"someone else's"
+        unmarked = f"{self.DEST}.v-{'e' * 16}"  # staged before stager markers: its record, no marker
+        c.files[f"{unmarked}/{stage.RECORD}"] = ("e" * 64 + "\n").encode()
+        stage.console_send(c, self.files, self.REMOTE, False, keep=1)
+        (self.src / "a.bin").write_bytes(b"ALPHA" * 100)
+        stage.console_send(c, self.files, self.REMOTE, False, keep=1)
+        self.assertTrue(c.exists(foreign) and c.exists(unmarked))
+        self.assertFalse(c.exists(f"{self.DEST}.v-{self.digest[:16]}"))  # ours, verified, beyond --keep
+        self.assertEqual(json.loads(c.files[f"{self.DEST}/{device.OWNER_FILE}"])["owner"], stage.CONSOLE_OWNER)
+
+
+class ConsoleCommandLine(unittest.TestCase):
+    """Review findings 1, 7 and 8: the host is checked and bound to its lock before the wrapper; paths go to it
+    resolved; a dry run stays local."""
+
+    def args(self, *extra):
+        return ["--console", "192.168.1.139", *extra]
+
+    def test_refused_hosts_take_no_lock(self):
+        with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran")), \
+                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
+            for host in ("192.168.1.151", "192.168.1.13", "green"):
+                with self.subTest(host=host), self.assertRaises(SystemExit) as e:
+                    stage.main(["--console", host, "--dry-run"])
+                self.assertIn("refusing console", str(e.exception.code))
+
+    def test_wrapper_gets_the_hosts_lock_and_absolute_paths(self):
+        calls = []
+        rel = Path("rel-schemas")
+
+        def fake_run(cmd, cwd=None, env=None):
+            calls.append((cmd, env))
+            return subprocess.CompletedProcess(cmd, 0)
+        with mock.patch.object(stage.subprocess, "run", fake_run), \
+                mock.patch.object(stage, "rubinite", lambda: Path("C:/rubinite")), \
+                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "VITA_DEVICE_LOCK": "C:/elsewhere/vita-device-151.lock"}):
+            stage.main(self.args("--schemas", str(rel), "--game", "rel-game", "--texture-pack", "tp/manifest.bin",
+                                 "--no-texture-pack"))
+        self.assertEqual(len(calls), 2)  # data, schemas
+        for cmd, env in calls:
+            self.assertEqual(Path(env["VITA_DEVICE_LOCK"]), Path.home() / ".t3" / "vita-device.lock")
+            inner = cmd[cmd.index("--") + 1:]
+            for opt, want in (("--schemas", rel), ("--game", Path("rel-game")), ("--texture-pack", Path("tp/manifest.bin"))):
+                got = Path(inner[inner.index(opt) + 1])
+                self.assertTrue(got.is_absolute(), (opt, got))
+                self.assertEqual(got, want.resolve())
+            self.assertIn("--no-texture-pack", inner)
+
+    def test_dry_run_stays_local(self):
+        device = stage.console_device()
+        schemas = fresh("console-schemas")
+        for v in stage.SCHEMAS:
+            (schemas / f"{v}.bin").write_bytes(b"schema")
+        with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran")), \
+                mock.patch.object(device, "Console", side_effect=AssertionError("connected")), \
+                mock.patch.object(stage, "console_dry_run") as dry, \
+                mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
+                mock.patch.object(stage, "data_files", return_value=[]), \
+\
+                mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
+                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
+            stage.main(self.args("--dry-run", "--no-texture-pack", "--game", "C:/game/x", "--schemas", str(schemas)))
+        self.assertEqual(dry.call_count, 2)  # data and schemas, listed locally
+        self.assertTrue(all(call.args[2] for call in dry.call_args_list))  # dry_run
+
+    def test_probe_only_with_a_console_dry_run(self):
+        for argv in (["--probe"], self.args("--probe")):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                stage.main(argv)
 
 
 if __name__ == "__main__":

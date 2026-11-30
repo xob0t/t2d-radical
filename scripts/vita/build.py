@@ -118,9 +118,10 @@ def run_console(a, radical):
     cmd += ["--keep-cache"] if a.keep_cache else []
     cmd += ["--clear-saves"] if a.clear_saves else []
     stage = stage_data()
+    env = stage.console_lock_env(a.console)  # Radical's binding of the host to its lock file; .151 or a typo exits
     lock = ["uv", "run", "tools/downgrade/lock.py", "run", "vita-device", f"t2d-radical: game run on {a.console}",
             "--wait", "3600", "--"]
-    sys.exit(subprocess.run(lock + cmd, cwd=stage.rubinite()).returncode)
+    sys.exit(subprocess.run(lock + cmd, cwd=stage.rubinite(), env=env).returncode)
 
 
 def run(a):

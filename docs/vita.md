@@ -16,11 +16,13 @@ python -I scripts/vita/build.py --run --frames 2400 --seconds 360 --env RADICAL_
 python -I scripts/vita/build.py --run --frames 4000 --seconds 480 --clear-saves --input scripts/input/t2d-vita-level1.txt \
     --env RADICAL_FIXED_DT=1 --env RADICAL_RENDER_SHOT=1050,2600,2800,3350,3850
 python -I coverage/vita_save_test.py                # the save round trip, two runs (~7 min)
+python -I scripts/vita/stage_data.py --console 192.168.1.139 --dry-run           # local: checks, and what would go where
+python -I scripts/vita/stage_data.py --console 192.168.1.139 --dry-run --probe   # also asks the console (in its lock)
 python -I scripts/vita/stage_data.py --console 192.168.1.139       # stage to the console, each part inside its lock
 python -I scripts/vita/build.py --run --console 192.168.1.139 --frames 2400 --seconds 1200 --env RADICAL_FIXED_DT=1 \n    --env RADICAL_RENDER_SHOT=1200,2399                             # the same run on the console, inside its lock
 ```
 
-The console's two need Radical's `tools/vita-console` (xob0t/radical, branch `vita/console-tools`) and rubinite-vita's `lock.py` (`RUBINITE_VITA`, else `<home>/.t3/projects/rubinite-vita`). The console's address is always given: there is no default. Results go to `work/vita/console/<run>/`, with `perf.txt` (vitacompanion's clocks, load and frame rate every 10 s).
+The console's two need Radical's `tools/vita-console` (xob0t/radical, branch `vita/console-tools`) and rubinite-vita's `lock.py` (`RUBINITE_VITA`, else `<home>/.t3/projects/rubinite-vita`). The console's address is always given: there is no default. Radical's `device.py` drives only 192.168.1.139 and binds it to its own lock file, `~/.t3/vita-device.lock`. Both scripts start `lock.py` with that file (`device.wrapper_env`) and refuse 192.168.1.151, or a typo, before any lock is taken. Results go to `work/vita/console/<run>/`, with `perf.txt` (vitacompanion's clocks, load and frame rate every 10 s).
 
 - **Order.** `scripts/vita/build.py` builds (below), then the texture pack, then stages. `--no-stage` skips the last two, `--no-texture-pack` the pack (the staged one stays as it is).
   - The pack comes from `tools/atlas-repack/pack.py --reuse --radical <the Radical the wrapper took>` (RGBA 4444). It reads the recover stage's output, so it comes after the build. Both use one Radical checkout: `RADICAL_ROOT` (`scripts/locate.py`), passed to the packer explicitly. `RADICAL`, which the packer once read, is a deprecated alias: a warning alone, an error if it names another checkout.
@@ -251,10 +253,12 @@ The console at 192.168.1.139, under its lock (`~/.t3/vita-device.lock`, rubinite
 
 ### Staging on the console
 
-`scripts/vita/stage_data.py --console <host>` makes the same checks as for green (Radical's ownership check, the destinations, the texture pack's manifest, report and pages), then stages each part (the data, the schemas, the pack) inside the console's lock, one at a time. A console has no links, so publishing renames folders.
+`scripts/vita/stage_data.py --console <host>` makes the same checks as for green (Radical's ownership check, the destinations, the texture pack's manifest, report and pages), then stages each part (the data, the schemas, the pack) inside the console's own lock, one at a time. The run inside the lock gets every path option resolved, since the wrapper runs in rubinite-vita's checkout. A console has no links, so publishing renames folders.
+- **Dry runs.** `--dry-run` is local: the checks and what would go where, with no lock and no connection. `--dry-run --probe` also reads, inside the lock, what is staged and how much of `ux0:` is free. The console agent answers the free space, and is installed and launched for it if needed. Nothing is written.
 - **Free space.** vitacompanion's FTP server can't report it (`AVBL` and `SITE` aren't implemented), and a safe app can't call `sceIoDevctl(0x3001)` on `ux0:`. The console agent (a small safe app of Radical's) asks `sceAppMgrGetDevInfo` instead. Before each part is uploaded, its bytes, a 128 KiB cluster per file and 256 MiB spare must fit, or nothing is sent. .139 had 2,898 MiB free of 59.6 GiB before the first staging.
 - **Verified on the console, every file whole.** The copy goes to `<dest>.v-<digest>.tmp-console`. The agent then hashes every file in it with SHA-256 on the console, and each name, size and digest must be the manifest's, with no other file there. Files that differ are sent again once, and the folder is hashed again. It hashes at 4.8 MiB/s, about half the time the upload takes, so no sampling was needed.
-- **Publish.** The folder in place is renamed to `<dest>.v-<its digest>`, and the verified copy takes the destination's name. Then all but the newest `--keep` versions go, with other versions' `.tmp-console` folders. Console runs take the same lock, so none can read during the renames. An interrupted upload resumes in its `.tmp-console` folder.
+- **Publish** (Radical's `device.publish`). No app may run. Run markers that console runs left are settled first: every app is quit and that confirmed, or nothing is published. Then `perf` must show no app, and every app is quit anyway: a paused or starting app shows as none. The intent is journalled on the console. Then the folder in place is renamed to `<dest>.v-<its digest>`, and the verified copy takes the destination's name. A rename whose FTP reply is lost is checked over a new connection, and the publish finished or the old folder put back. A staging cut off between the renames leaves its intent, and the next staging or console run settles it before anything else (`device.reconcile`). Console runs take the same lock, so none can read during the renames.
+- **Versions kept.** After a publish, all but the newest `--keep` versions go, but only versions this stager wrote and verified (its `.radical-stager` marker, and a version record of that digest), and its own interrupted uploads. Anything else is kept and named, such as the versions staged on 2026-11-30 before the marker existed: remove those by hand if the room is needed. An interrupted upload resumes in its `.tmp-console` folder.
 - **The data is 551 MiB, not 2.3 GB**: 12 files once `il2cpp_data` and `Plugins` are left out (green's folder held several versions). With the schemas and the pack it is about 1.2 GiB.
 
 | Part | Files | Size | Upload | Hashed on the console | Result |
@@ -286,7 +290,7 @@ Screenshots: the title `fixes/20261130-165353-console/shot-2399-backbuffer.png`,
 
 The console is slower than Vita3K on green at nearly everything but GPU work. With `RADICAL_FIXED_DT=1` nothing sleeps, so a frame's work includes the wait for vsync: 16.6 ms is 60 fps.
 
-**Clocks.** An app starts at the system's defaults. vitacompanion's `perf` showed CPU 333 MHz and GPU 111 MHz through the #31 and main runs. Radical's `vita/console-run-fixes` sets CPU 444, bus 222, GPU 222 and crossbar 166 MHz, and `perf` read them back during those runs.
+**Clocks.** An app starts at the system's defaults. vitacompanion's `perf` showed CPU 333 MHz and GPU 111 MHz through the #31 and main runs. Radical's `vita/console-run-fixes` sets CPU 444, GPU 222 and crossbar 166 MHz (the bus reads 222 MHz and is left alone), and `perf` read them back during those runs. Since the review, the host logs each setter's result and readback and applies them again on a resume.
 
 | | Vita3K (after the review fixes) | console #31 (333 MHz) | console main (333 MHz) | console clocks (444 MHz) |
 |---|---|---|---|---|
