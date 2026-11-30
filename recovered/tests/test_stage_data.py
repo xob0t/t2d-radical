@@ -23,6 +23,9 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
 - Versions a run holds: the publish deletes old versions only when an exclusive flock on their .hold can be had at
   once; hold_texture_pack holds the version the link names and gives the run its own folder and manifest SHA-256
   (finding 1).
+- --console: a copy is published only after the console agent's hashes match the manifest (a damaged file is sent
+  again once, then the copy is removed), a version that is already there isn't sent, ux0: without room gets nothing,
+  and publishing renames the folder in place aside and keeps the newest --keep versions (a fake console).
 
 Needs Radical (RADICAL_ROOT or ../radical), as the tool does. Everything is written under work/tests/stage-data.
 """
@@ -425,6 +428,150 @@ class Holds(unittest.TestCase):
         pack.vita.texture_pack = None
         with stage.hold_texture_pack(pack) as held:
             self.assertIsNone(held)
+
+
+class FakeConsole:
+    """A console's ux0: in memory, with the parts of Radical's tools/vita-console/device.Console that console_send
+    uses. hash() is the agent's: every file under a folder, its size and SHA-256. corrupt names files whose first
+    upload lands damaged."""
+
+    def __init__(self, free=4 << 30, corrupt=()):
+        self.host, self.files, self.dirs, self.free = "fake", {}, set(), free
+        self.corrupt, self.puts, self.hashed = set(corrupt), [], 0
+
+    def get_or_none(self, p):
+        return self.files.get(p)
+
+    def df(self, device):
+        return 64 << 30, self.free, "fake"
+
+    def put_bytes(self, data, p):
+        self.files[p] = bytes(data)
+
+    def put(self, src, p, blocksize=0):
+        data = Path(src).read_bytes()
+        name = p.rsplit("/", 1)[1]
+        if name in self.corrupt:
+            self.corrupt.discard(name)
+            data = bytes(len(data))
+        self.puts.append(p)
+        self.files[p] = data
+
+    def mkdirs(self, p):
+        self.dirs.add(p)
+
+    def under(self, folder):
+        return {k: v for k, v in self.files.items() if k.startswith(folder + "/")}
+
+    def hash(self, folder, seconds=None, progress=None):
+        self.hashed += 1
+        return ({k[len(folder) + 1:]: (len(v), hashlib.sha256(v).hexdigest()) for k, v in self.under(folder).items()},
+                [], 0.1)
+
+    def remove(self, p):
+        del self.files[p]
+
+    def remove_tree(self, folder):
+        for k in list(self.under(folder)):
+            del self.files[k]
+        self.dirs = {d for d in self.dirs if d != folder and not d.startswith(folder + "/")}
+
+    def exists(self, p):
+        return bool(self.under(p)) or p in self.dirs
+
+    def rename(self, a, b):
+        assert not self.exists(b), f"rename onto {b}"
+        for k in list(self.under(a)):
+            self.files[b + k[len(a):]] = self.files.pop(k)
+        self.dirs = {b + d[len(a):] if d == a or d.startswith(a + "/") else d for d in self.dirs}
+
+    def listing(self, folder):
+        names = {}
+        for k in list(self.files) + list(self.dirs):
+            if k.startswith(folder + "/"):
+                rest = k[len(folder) + 1:]
+                first = rest.split("/", 1)[0]
+                is_dir = "/" in rest or k in self.dirs
+                size = len(self.files[k]) if k in self.files and "/" not in rest else 0
+                names[first] = (names.get(first, (False, 0))[0] or is_dir, size)
+        return [(n, d, s) for n, (d, s) in names.items()] if names or folder in self.dirs else None
+
+    def close(self):
+        pass
+
+
+class Console(unittest.TestCase):
+    """--console: the same manifest, checked by the agent's hashes on the console; published by renaming."""
+    REMOTE = f"{stage.PORT_DEST}/Data"
+    DEST = "ux0:radical-data/t2d/Data"
+
+    def setUp(self):
+        self.src = fresh("console-src")
+        (self.src / "sub").mkdir()
+        (self.src / "a.bin").write_bytes(b"alpha" * 100)
+        (self.src / "sub" / "b.bin").write_bytes(b"beta" * 100)
+        self.files = [(self.src / "a.bin", "a.bin"), (self.src / "sub" / "b.bin", "sub/b.bin")]
+        self.digest = stage.manifest(self.files)["digest"]
+
+    def test_console_path(self):
+        self.assertEqual(stage.console_path(self.REMOTE), self.DEST)
+        self.assertEqual(stage.console_path(stage.SCHEMAS_DEST), "ux0:radical-data/typetrees")
+
+    def test_send_verifies_then_publishes(self):
+        c = FakeConsole()
+        stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertEqual(c.files[f"{self.DEST}/a.bin"], b"alpha" * 100)
+        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (self.digest + "\n").encode())
+        self.assertFalse([k for k in c.files if ".tmp-console" in k])
+        self.assertEqual(c.hashed, 1)
+        # Already there: nothing sent, nothing hashed.
+        c.puts.clear()
+        stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertEqual((c.puts, c.hashed), ([], 1))
+
+    def test_damaged_upload_sent_again(self):
+        c = FakeConsole(corrupt={"b.bin"})
+        stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertEqual(c.files[f"{self.DEST}/sub/b.bin"], b"beta" * 100)
+        self.assertEqual(c.hashed, 2)
+
+    def test_extra_file_removed_and_refused_twice(self):
+        c = FakeConsole()
+        tmp = f"{self.DEST}.v-{self.digest[:16]}.tmp-console"
+        c.files[f"{tmp}/stray.bin"] = b"x"  # left by an earlier, interrupted staging
+        stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertNotIn(f"{self.DEST}/stray.bin", c.files)
+        # A copy that stays wrong replaces nothing and is removed.
+        c2 = FakeConsole(corrupt={"a.bin"})
+        c2.put_orig = c2.put
+        c2.put = lambda src, p, blocksize=0: (c2.corrupt.add("a.bin"), c2.put_orig(src, p))
+        with self.assertRaises(SystemExit):
+            stage.console_send(c2, self.files, self.REMOTE, False)
+        self.assertFalse(c2.exists(self.DEST))
+        self.assertFalse([k for k in c2.files if ".tmp-console" in k])
+
+    def test_no_room_sends_nothing(self):
+        c = FakeConsole(free=100 << 20)
+        with self.assertRaises(SystemExit) as e:
+            stage.console_send(c, self.files, self.REMOTE, False)
+        self.assertIn("not enough room", str(e.exception))
+        self.assertEqual(c.files, {})
+
+    def test_new_version_keeps_the_newest(self):
+        c = FakeConsole()
+        stage.console_send(c, self.files, self.REMOTE, False)
+        (self.src / "a.bin").write_bytes(b"ALPHA" * 100)
+        stage.console_send(c, self.files, self.REMOTE, False, keep=2)
+        self.assertEqual(c.files[f"{self.DEST}/a.bin"], b"ALPHA" * 100)
+        aside = f"{self.DEST}.v-{self.digest[:16]}"
+        self.assertEqual(c.files[f"{aside}/a.bin"], b"alpha" * 100)
+        self.assertIn(f"{aside}/{stage.CONSOLE_RECORD_RETIRED}", c.files)
+        (self.src / "a.bin").write_bytes(b"third" * 100)
+        stage.console_send(c, self.files, self.REMOTE, False, keep=2)
+        self.assertFalse(c.exists(aside))  # the oldest went; the one before the new one stays
+        self.assertEqual(len({k.split("/")[2] for k in c.files if k.split("/")[2].startswith("Data.v-")}), 1)
+        stage.console_send(c, [(self.src / "a.bin", "a.bin")], self.REMOTE, False, keep=1)
+        self.assertEqual({k.split("/")[2] for k in c.files}, {"Data"})
 
 
 if __name__ == "__main__":

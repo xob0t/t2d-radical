@@ -5,7 +5,7 @@ T2D's recovered code, built by Radical's Vita target (Radical's `docs/vita-game.
 - the attract sequence and its sound effects;
 - the title music.
 
-Since 2026-11-30 it draws textured, from the texture pack (docs/atlas-repack.md) staged next to its data: the title screen, the menus, the opening and level 1 (Desert Town), which an input script on the Vita's pad plays (below, "Textured, with the texture pack"). Before, the twelve 4096² atlases didn't fit and everything drew untextured. Nothing has run on a console.
+Since 2026-11-30 it draws textured, from the texture pack (docs/atlas-repack.md) staged next to its data: the title screen, the menus, the opening and level 1 (Desert Town), which an input script on the Vita's pad plays (below, "Textured, with the texture pack"). Before, the twelve 4096² atlases didn't fit and everything drew untextured. On 2026-11-30 it also ran on a PS Vita, the console at 192.168.1.139, textured, to the title and through level 1 ("On a PS Vita console", below).
 
 ## Build and run
 
@@ -16,7 +16,11 @@ python -I scripts/vita/build.py --run --frames 2400 --seconds 360 --env RADICAL_
 python -I scripts/vita/build.py --run --frames 4000 --seconds 480 --clear-saves --input scripts/input/t2d-vita-level1.txt \
     --env RADICAL_FIXED_DT=1 --env RADICAL_RENDER_SHOT=1050,2600,2800,3350,3850
 python -I coverage/vita_save_test.py                # the save round trip, two runs (~7 min)
+python -I scripts/vita/stage_data.py --console 192.168.1.139       # stage to the console, each part inside its lock
+python -I scripts/vita/build.py --run --console 192.168.1.139 --frames 2400 --seconds 1200 --env RADICAL_FIXED_DT=1 \n    --env RADICAL_RENDER_SHOT=1200,2399                             # the same run on the console, inside its lock
 ```
+
+The console's two need Radical's `tools/vita-console` (xob0t/radical, branch `vita/console-tools`) and rubinite-vita's `lock.py` (`RUBINITE_VITA`, else `<home>/.t3/projects/rubinite-vita`). The console's address is always given: there is no default. Results go to `work/vita/console/<run>/`, with `perf.txt` (vitacompanion's clocks, load and frame rate every 10 s).
 
 - **Order.** `scripts/vita/build.py` builds (below), then the texture pack, then stages. `--no-stage` skips the last two, `--no-texture-pack` the pack (the staged one stays as it is).
   - The pack comes from `tools/atlas-repack/pack.py --reuse --radical <the Radical the wrapper took>` (RGBA 4444). It reads the recover stage's output, so it comes after the build. Both use one Radical checkout: `RADICAL_ROOT` (`scripts/locate.py`), passed to the packer explicitly. `RADICAL`, which the packer once read, is a deprecated alias: a warning alone, an error if it names another checkout.
@@ -239,4 +243,114 @@ The pack's manifest now names its page groups (docs/atlas-repack.md, "Page group
 
 On PC (hidden, silent, `RADICAL_FIXED_DT=1`), with loading ahead on and RGBA8 pages, the 14 title and Options shots and the 12 Desert Town shots are byte-identical to substitution off.
 
-**Still open:** loading pages ahead of a scene's first draw (above); a run on a console, where the read and the hash are slower than on Vita3K and the loader thread competes with the game's for three cores; the other 18 levels' working sets on the Vita. By `docs/atlas-repack.md`'s static figures they need 41 to 112 MiB of pages as RGBA 4444; those over the 80 MiB budget would evict. A run draws less than the static figure: level 1 took 31 MiB here, against 47 MiB static.
+**Still open:** loading pages ahead of a scene's first draw (above); the console's figures are below ("On a PS Vita console"); the other 18 levels' working sets on the Vita. By `docs/atlas-repack.md`'s static figures they need 41 to 112 MiB of pages as RGBA 4444; those over the 80 MiB budget would evict. A run draws less than the static figure: level 1 took 31 MiB here, against 47 MiB static.
+
+## On a PS Vita console (2026-11-30)
+
+The console at 192.168.1.139, under its lock (`~/.t3/vita-device.lock`, rubinite-vita's `lock.py run vita-device`, taken per step). Every game run passed: `RESULT exit 0` after every frame, the run's own log, 0 managed exceptions, 0 sources decoded, 0 unusable pages, 0 loads over budget, 0 evictions. The tools are Radical's `tools/vita-console` (xob0t/radical, branch `vita/console-tools`): `run.py` runs a VPK and fetches what it wrote, and `device.py` and its console agent check free space and hash files on the console.
+
+### Staging on the console
+
+`scripts/vita/stage_data.py --console <host>` makes the same checks as for green (Radical's ownership check, the destinations, the texture pack's manifest, report and pages), then stages each part (the data, the schemas, the pack) inside the console's lock, one at a time. A console has no links, so publishing renames folders.
+- **Free space.** vitacompanion's FTP server can't report it (`AVBL` and `SITE` aren't implemented), and a safe app can't call `sceIoDevctl(0x3001)` on `ux0:`. The console agent (a small safe app of Radical's) asks `sceAppMgrGetDevInfo` instead. Before each part is uploaded, its bytes, a 128 KiB cluster per file and 256 MiB spare must fit, or nothing is sent. .139 had 2,898 MiB free of 59.6 GiB before the first staging.
+- **Verified on the console, every file whole.** The copy goes to `<dest>.v-<digest>.tmp-console`. The agent then hashes every file in it with SHA-256 on the console, and each name, size and digest must be the manifest's, with no other file there. Files that differ are sent again once, and the folder is hashed again. It hashes at 4.8 MiB/s, about half the time the upload takes, so no sampling was needed.
+- **Publish.** The folder in place is renamed to `<dest>.v-<its digest>`, and the verified copy takes the destination's name. Then all but the newest `--keep` versions go, with other versions' `.tmp-console` folders. Console runs take the same lock, so none can read during the renames. An interrupted upload resumes in its `.tmp-console` folder.
+- **The data is 551 MiB, not 2.3 GB**: 12 files once `il2cpp_data` and `Plugins` are left out (green's folder held several versions). With the schemas and the pack it is about 1.2 GiB.
+
+| Part | Files | Size | Upload | Hashed on the console | Result |
+|---|---|---|---|---|---|
+| `t2d/Data` (version `8fa4960fc1783969`) | 12 | 550.9 MiB | 2.1 MiB/s | 115.8 s | 0 differ, published |
+| `typetrees` | 2 | 1.1 MiB | | 0.3 s | 0 differ, published |
+| `t2d/texture-pack`, format 3 (`a75a57ed53ad8970`) | 1,759 | 624.8 MiB | 0.65-0.85 MiB/s (small files) | 257.4 s | 0 differ, published |
+| `t2d/texture-pack`, format 4 (`0e9807d93fac24b5`, 209 groups) | 1,759 | 624.8 MiB | 0.8 MiB/s | 261.9 s | 0 differ, published over format 3, which was then removed (`--keep 1`); the data and schemas were already there and not sent |
+
+### What ran
+
+- **Builds.**
+  - "#31": T2D's VPK and the format 3 pack from main at Radical #31 / this repo's #8.
+  - "main": from main after Radical #30 / this repo's #7 (loading ahead, format 4 pack).
+  - "clocks": main plus Radical `vita/console-run-fixes`, where the host sets the clocks and times GC (below).
+- **Runs** (`work/vita/console/{b31,main,fixes}/<run>/`): the title run (2,400 frames, `RADICAL_FIXED_DT=1`, shots at 1200 and 2399) and the level 1 run (4,000 frames, `scripts/input/t2d-vita-level1.txt`, the same route as on Vita3K: the menus, No Problemo, the opening skipped, Desert Town played, paused).
+- **The engine probes** (`radical_vita.vpk` from `vita/console-tools`): every check passed but the texture pack's draw check (below).
+
+| Step | #31 | main | clocks |
+|---|---|---|---|
+| Engine probes, first launch, with T2D's data and pack | 145 passed, 17 failed: the pack check only | | |
+| Engine probes, cached shaders, no pack check | PASS | | |
+| T2D title, 2,400 frames | PASS `b31/20261130-161215-console` | PASS `main/20261130-164517-console`; read-ahead off `-164933-` | PASS `fixes/20261130-165353-console` |
+| T2D level 1, 4,000 frames, pad script | PASS `b31/20261130-161454-console` | PASS `main/20261130-164715-console`; read-ahead off `-165118-` | PASS `fixes/20261130-165544-console`; read-ahead off `-165750-` |
+
+Screenshots: the title `fixes/20261130-165353-console/shot-2399-backbuffer.png`, the attract sequence `shot-1200`, Desert Town `fixes/20261130-165544-console/shot-3350-backbuffer.png`, paused `shot-3850`. Textured, and they look like Vita3K's.
+
+### Figures, against Vita3K
+
+The console is slower than Vita3K on green at nearly everything but GPU work. With `RADICAL_FIXED_DT=1` nothing sleeps, so a frame's work includes the wait for vsync: 16.6 ms is 60 fps.
+
+**Clocks.** An app starts at the system's defaults. vitacompanion's `perf` showed CPU 333 MHz and GPU 111 MHz through the #31 and main runs. Radical's `vita/console-run-fixes` sets CPU 444, bus 222, GPU 222 and crossbar 166 MHz, and `perf` read them back during those runs.
+
+| | Vita3K (after the review fixes) | console #31 (333 MHz) | console main (333 MHz) | console clocks (444 MHz) |
+|---|---|---|---|---|
+| Start-up: frame 0 ends | 6.4 s | 26.4 s (title), 24.0 s (level) | 25.8 / 23.0 s | 21.6 / 19.2 s |
+| `il2cpp_init` / asset database | 131 / 114 ms | 1,179 / 289 ms | 1,185 / 317 ms | 1,077 / 255 ms |
+| Frames 49-58 (one atlas `LoadImage` a frame) | slow frames put down to GC | 1.1-2.7 s each, 10.9 s in all | the same | 0.3-2.4 s each, 9.7 s in all |
+| Title menu, frames 1800-2399: work p50 / p99 / max | 16.50 / 16.64 / 17.1 | 16.54 / 16.67 / 115.1 | 16.52 / 16.75 / 104.8 | 16.54 / 16.81 / 92.3 |
+| Attract, 900-1499 (350 DrawMesh): p50 / p99 | 16.59 / 17.31 | 26.00 / 96.5 | 25.51 / 63.8 | 18.57 / 52.1 |
+| Level 1, playing, 3000-3699: p50 / p99 / max | 16.48 / 16.64 / 16.9 | 16.52 / 140.2 / 169.7 | 16.50 / 63.0 / 440.3 | 16.53 / 41.6 / 479.4 |
+| Level 1, playing, read-ahead off | | | 16.50 / 159.8 / 194.8 | 16.54 / 36.4 / 62.5 |
+| Level 1, paused, 3700-3999: p99 | | 25.3 | 32.3 | 23.2 |
+| Worst frames (title) | | 50: 2,725 ms, 51: 2,290, 52: 2,011, 49: 1,402, 53: 1,106, 1091: 879 | 50: 2,984, 51: 2,425, 52: 2,135 | 50: 2,368, 51: 1,937, 52: 1,698, 49: 1,094 |
+| Worst frames (level, past start-up) | | 1520: 1,333 ms, 2670: 664 | 1520: 776, 2670: 704, 3355: 440 | 1520: 958, 2670: 528, 3355: 479 |
+
+- **Start-up is 3-4x Vita3K's.** About 18 s pass between the engine's init and frame 0, in `UnityMain.Start` (`Main.main`: the game's own set-up, 930 sound clips and some 154,000 meshes). Then frames 49-58 each make one atlas a stand-in, and each frame's time follows its PNG's size: source 10's 10.8 MB took 2.36 s, source 0's 1.5 MB 0.32 s. That is about 0.2 s/MB, and the C heap grows 55 MB over those ten frames. Radical identifies a source by the SHA-256 of the bytes the game passes to `LoadImage` (47 MB over the twelve), at about 5 MB/s on this CPU, so roughly half of those 9.7 s is hashing and the rest is the game's set-up. Diagnosis only. Matching by size and checking the hash off the main thread, or a faster check, is a Radical design question.
+- **Higher clocks help the CPU-bound parts.** At 444 MHz the attract sequence's p50 went from 25.5 to 18.6 ms. It still misses vsync in most of those frames: 409 of 600 over 17 ms against none on Vita3K. Start-up went down by 4-5 s.
+- **The title menu and playing frames make 60 fps** at both clocks (p50 16.5 ms), except for frames that read pages (below).
+
+**Memory** (peaks, `frames.tsv` and the log):
+
+| | Vita3K | console, read-ahead off (#31; main off) | console, read-ahead on (main; clocks) |
+|---|---|---|---|
+| C heap (newlib, 192 MiB) | 114.9 / 116.2 MiB taken | title 114.1, level 115.7 MiB taken (113.0 / 115.0 used) | title 141.6 / 141.2, level 154.3 / 155.9 MiB taken (147.3 used) |
+| GC heap | 28.7 MiB | 28.7 MiB | 28.7 MiB |
+| GXM CDRAM | 20.3 / 35.0 MiB | 20.3 / 35.0 MiB | 20.3 / 34.8 MiB |
+| GXM LPDDR | 14.0 MiB | 14.0 MiB | 14.0 MiB |
+| Kernel free, lowest | user 120.3, CDRAM 58 MiB | user 78-79 MiB, CDRAM 58 (title) / 42 MiB (level) | the same |
+| The pack's auto budget | 80 MiB | **64 MiB** | 64 MiB |
+
+The console gives the app 16 MiB less CDRAM than Vita3K: 74 MiB free from the kernel plus a 16 MiB heap block once GXM is up, against 90 plus 16. So the auto budget is 64 MiB, and level 1's 31 MiB of pages fit with room to spare.
+
+**GC pauses** (the clocks build times every collection from Boehm's events; non-incremental, so the world is stopped for all of it): 11 collections in the title run and 12 in level 1, each p50 82.7 ms, max 92.3 ms. Six to eight fall in frames 0 and 49-57, during start-up, and one in level 1 at frame 2681. That fits gate 1's figure of 12.9 ms per MB live at about 6-7 MB live. The GC isn't what makes frames 49-58 slow: at most 120 ms of each is collecting. In the #31 and main runs the slow-frame lines show 4-5 collections in the same frames. Their time isn't recorded there.
+
+**Shader compile, first launch against cached** (the game's 3 shaders plus BlitCopy, 8 programs):
+
+| | compiled (first launch) | from the cache |
+|---|---|---|
+| Engine probes (333 MHz) | 7 programs in 1,862 ms (the probe's own cache check had cached one); 2,057 ms with materials | 2-4 ms a program; 282 ms with materials |
+| T2D (#31 / main, 333 MHz) | 7 programs in 1,898 / 1,837 ms | 8 in 23-25 ms |
+| T2D (clocks, 444 MHz) | 7 programs in 1,363 ms | 8 in 18-19 ms |
+
+On Vita3K the first launch's compiles took about 1 s. CRTShader's fragment program is most of the cost: 832-941 ms at 333 MHz.
+
+**Page loads** (the texture pack; all pages from `ux0:`). On the console a page's read and SHA-256 take 25 to 60 times as long as on Vita3K:
+
+| Run | Loads | Main-thread load time (of it SHA-256) | Worst load frame | Vita3K |
+|---|---|---|---|---|
+| title #31 (off) | 93 | 4,160 ms (2,213) | 1091: 26 pages, 833 ms | 93 loads, 237 ms |
+| title main, read-ahead on | 7 main / 86 ahead | 864 ms (265) | 393: 320 ms | 7 / 86, 44 ms |
+| title main, off | 93 | 4,221 ms (2,201) | 1091: 869 ms | |
+| title clocks, on | 7 / 86 | 686 ms (197) | 248 ms | |
+| level #31 (off) | 183 | 11,471 ms (4,195) | 1520: 1,328 ms | 183 loads, 463 ms |
+| level main, on | 36 main / 146 ahead | 4,309 ms (1,381) | 1520: 766 ms | 36 / 146, 197 ms |
+| level main, off | 184 | 10,600 ms (4,156) | 1520: 925 ms | 484 ms |
+| level clocks, on | 34 / 148 | 3,613 ms (1,029) | 1520: 950 ms | |
+| level clocks, off | 183 | 6,353 ms (3,116) | 1520: 677 ms | |
+
+- **Read-ahead works on the console.** The loader thread ran with no failure: the audio output, the streamer and the loader are native threads since radical#30. It cut main-thread load time 3-5x and took the loading in the attract sequence's frame 1091 from 869 ms to under 20 ms (title: 40 of 40 loads in 900-1499 prepared ahead; that window's worst frame went from 916 to 97 ms). While playing at 333 MHz it took p99 from 160 to 63 ms.
+- **It also made two frames worse.** At 1520, the cut into Desert Town, the worker read the group's other pages while the main thread read the ones it needed. On the console both read the same card, and the frame took 950 ms against 677 with read-ahead off (clocks build). On Vita3K the reads don't compete. At 3355, just after the playing section's start, one page was read on the main thread in 475 ms (440 at 333 MHz). With read-ahead off no playing frame loaded for more than 55 ms, so with it on a page of a group the worker had started went to the main thread. Not diagnosed further.
+- **Its cost** is the C heap: up to 32 MiB of prepared pages, peak 155.9 of the 192 MiB taken.
+- **With read-ahead off at 444 MHz**, playing frames that load a page take about 25 ms (p99 36 ms, worst 62 ms).
+
+### Hardware-only failures
+
+1. **The engine probe's texture-pack draw check fails on the console** (Radical `work/vita-console/probes/20261130-155908-console/log.txt`). In each of the 16 variants, 1 of 211-276 draws didn't go to a page, so 349 to 184,666 pixels differ. Every other probe check passed: SceShaccCg, the GXM device, the asset database on the staged data, the game's shaders, the synthetic texture-pack cases, the atlas decode, the frame, BlitCopy, CRT, RGBA4444, BC1, audio, and 600 frames at 59.9 fps (CPU work p50 6.48 ms). Diagnosis: the check opens T2D's pack with no budget and draws source 0. Its first frame needs page 834, 4096x4096, 32 MiB as RGBA 4444 and so a CDRAM block of its own. GXM couldn't get one (`out of CDRAM memory for 32768 KiB`) while the check's own targets held CDRAM: the console has 90 MiB for this against Vita3K's 106. The page's draws fall back to the source, whose 64 MiB decode doesn't fit either, so they get the default texture. This is the check harness, not the game: the game never decodes a source, its auto budget stays inside CDRAM, and its runs had 0 failed allocations. A fix belongs in Radical's check (a reference in LPDDR, or the check under a budget). Not done here.
+2. **Clocks** (above): an app runs at 333/111 MHz unless it asks. Fixed in Radical `vita/console-run-fixes`.
+3. **Page reads on the card** are slow, and read-ahead's reads compete with the main thread's (above).
