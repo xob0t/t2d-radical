@@ -13,7 +13,8 @@ Radical is the engine: a Unity-compatible runtime that loads a game's shipped Un
 - `scripts/input/`: input scripts for T2D's menus and levels; `scripts/vita/build.py`, which builds T2D's Vita VPK with Radical's armv7 target and runs it on Vita3K; `scripts/vita/stage_data.py`, which stages T2D's data on green after the ownership check; `scripts/locate.py`, which finds Radical and the Vita port;
 - `coverage/`: the level coverage runs, the save round trip and the test-harness checks;
 - `docs/`: what the recovered build, the level runs, the performance work, the Vita probes and the Vita build found ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md));
-- the atlas repack and packaging for the Vita (in progress).
+- `tools/atlas-repack`: the atlas repack, the page layout and the manifest Radical's texture substitution reads ([atlas-repack.md](docs/atlas-repack.md));
+- packaging for the Vita (in progress).
 
 You need the game from Steam (build 24040403, Unity 6000.0.60f1). Nothing from the game is in this repo. Every tool here reads your own install, and only after checking that it is a genuine Steam install.
 

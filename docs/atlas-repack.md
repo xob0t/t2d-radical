@@ -1,0 +1,139 @@
+# T2D's atlases, repacked for Radical's texture substitution
+
+T2D decodes twelve 4096×4096 PNG atlases ("packs", the TextAssets `texturepack/TexturePack0..11`) into RGBA32 textures at start and keeps all twelve: 768 MiB. The Vita has about 240 MB for the whole game, roughly 160 MB of main memory and 80 MB of CDRAM. Every scene draws from all twelve packs, so loading packs per scene saves nothing.
+
+The T2D Vita port (`t2d-no-fate-vita`, MIT) solved this by repacking every frame at build time into small pages grouped by the scenes that use them (its `docs/textures.md`). `tools/atlas-repack` uses the port's grouping, scene data and check, and writes a **texture pack**: the input to Radical's texture substitution. Radical's side is generic and is described in Radical's `docs/texture-pack.md`. The game's code is not changed.
+
+## What is where
+
+| Path | What |
+|---|---|
+| `tools/atlas-repack/pack.py` | The build step: frame table, packs, torus pages, pass declarations, manifest, read-back check. Adapted from the port's `tools/downgrade/atlas/repack.py`. |
+| `tools/atlas-repack/programs.py` | The shader passes T2D declares to Radical, and the check that the install's programs are the ones the declarations were written for. |
+| `tools/atlas-repack/provenance.py` | The frame table's input: the Rewind output Radical's recover stage wrote for the checked build, by its provenance record. |
+| `tools/atlas-repack/frametable.py`, `il.py`, `packs.py` | The port's frame-table reader (the IL of Rewind's `Assembly-CSharp.dll`) and its pack reader (`resources.assets`), copied with credit. |
+| `tools/atlas-repack/levels.py` | Texture memory per level, from a run's `report.json`. |
+| `tools/atlas-repack/tests/test_pack.py` | Encodings, torus placement and borders, the manifest round trip, the check, the provenance binding and the guards, on synthetic packs. |
+| `tools/port.py` | Where the tools find Radical and the Vita port, and the ownership check. |
+
+## Building the pack
+
+```
+python -I recovered/build.py recover          # once: Rewind's output and its provenance record, in work/recovered/rewind
+python -I -B tools/atlas-repack/pack.py [--format rgba4444|rgba8] [--radical <Radical checkout>] [--vita-port <t2d-no-fate-vita>]
+python -I -B tools/atlas-repack/levels.py work/texture-pack/rgba4444/report.json
+python -I -B -m unittest discover -s tools/atlas-repack/tests
+```
+
+1. **Finding Radical.** `--radical`, then the `RADICAL` environment variable, then a checkout named `radical` next to this one or in a `projects` folder above it (`tools/port.py`). Its `build/radical.exe` must be built, and its `work/typetrees` must hold the schemas (or pass `--schemas`).
+2. **The ownership check**, before anything reads the game. `steam_api64.dll` must pass `radical.exe --check-steam-api`, and `GameAssembly.dll` and `global-metadata.dat` must be Steam build 24040403's, by SHA-256.
+3. **The frame table.** It reads `AssetsPack`'s static initialisers in Rewind's `Assembly-CSharp.dll`: 1,211 image rows and 60,324 frames. It reads them only from the recover stage's output whose provenance record (`work/recovered/rewind/provenance.json`) has stage `recover`, pack `t2d`, and the build the check just passed: its name and both SHA-256s. The record must also list the assembly's SHA-256. The assembly is read once, as a regular file, checked, and parsed from those bytes. A folder with no record, such as the Vita port's `work/recover/assemblies`, is refused, because nothing says which build it came from. `--asm` may name another recover stage's `assemblies/Assembly-CSharp.dll`, under the same rule. The standalone `frametable.py` goes through the same checks and writes only under `work/`.
+4. **The packs**: the twelve `TexturePackN` TextAssets, read from the game's `resources.assets`.
+5. **The pass declarations** (`programs.py`). `radical.exe --probe programs`, run hidden and silent for one frame, lists the install's programs: the DXBC's SHA-256, and the Cg digests of the programs Radical runs for them on GXM (Radical's `docs/texture-pack.md`, "Why the Cg digests"). Both must be the ones pinned:
+   - `Unlit/NormalShader`: samples `_MainTex` at uv0, and uses uv0 for nothing else.
+   - `Unlit/ColorTransformShader`: the same, and is independent of `_MainTex` while `_Color` is 0 in all four components. That is `BitmapData.fillRect`: `o0 = tex2D(_MainTex, uv) * _Color + _Coloff`.
+   - `Hidden/BlitCopy`: the same through `_MainTex_ST`, for Radical's draw check.
+
+   Format 3's `kSamplesUV0` covers every use of uv0: no other output, interpolant or texture reads it. That was checked on 2026-11-30 for all three passes against the DXBC's disassembly (d3dcompiler_47, through t2d-no-fate-vita's `tools/downgrade/shaders/extract.py`, kept in `work/`) and against Radical's Cg ports. In each vertex program the position comes from POSITION and the constants alone, and TEXCOORD0 is read once: `mov o1.xy, v1.xyxx` (NormalShader and ColorTransformShader, which share it), or `mad o1.xy, v1.xyxx, cb0[2].xyxx, cb0[2].zwzz` (BlitCopy's `_MainTex_ST`). In each fragment program that interpolant is read once, by `sample ..., v1.xyxx, t0, s0` (`_MainTex` and its sampler, the only texture), whose result goes to the output alone or through `* _Color` (BlitCopy) or `* _Color + _Coloff` (ColorTransformShader). `programs.py` quotes these lines. A change to one of Radical's Cg ports changes its digest, and the build stops until the new program is checked and pinned. `Unlit/CRTShader` samples at coordinates it computes and isn't declared.
+6. **The scene data**: the Vita port's `tools/downgrade/atlas/scenes.json`, read in place. It lists which images each scene draws, from the port's static analysis.
+7. **Placement: pages are tori.**
+   - Every rect goes into its page at its place in the pack modulo the page's size, and every page side is a power of two that divides 4096. Radical samples the page with Repeat and scales the UVs by a power of two, which is exact. Every sample therefore reads the very texels, with the very weights, it would in the pack, at any scale or rotation, point or bilinear.
+   - Each rect gets a 1-texel border (`--border`) of its pack's own neighbours. Past the pack's edge the border holds the pack's other side, as Repeat reads it (the packs wrap with Repeat).
+   - Two rects may share a page cell only if it holds the same texel for both. Rects of one pack that touch share their cells freely.
+   - Rects are grouped by the set of scenes that use them, as in the port. A rect tries its group's pages, then the last 8 pages other groups opened that are under nine tenths full (`--open-pages`), and then gets a new page. Language fonts and frames no scene reaches get pages of their own.
+   - Pages are 256×256 (`--page`). A rect too big for that gets the smallest power-of-two page it fits, up to 4096.
+   - The port's skyline packer and transparent padding are gone: frames can't move.
+8. **Output**, in `work/texture-pack/<format>/` (`--out` must be under `work/`):
+   - `manifest.bin`: Radical's manifest, format 3. Each pack is named by the SHA-256 and size of its PNG bytes, with edge Repeat. It lists every frame rect with its page and border, every page's file and SHA-256, and the three pass declarations with their Cg digests.
+   - `pNNN.bin`: the pages, raw texels. RGBA 4444 is GXM's `U4U4U4U4_ABGR` layout; RGBA8 is exact. Rows run bottom first. Every `p<digits>.bin` an earlier run left that the new manifest doesn't name is removed. Before, the cleanup read three characters of the name, so it kept stale pages from p1000 on, and names like p0001.bin.
+   - `report.json` and `memory.md`.
+9. **Read-back check.** Every rect of every pack, with its border, is read back through the manifest and the written pages as tori. It is compared byte for byte with its pack read with Repeat, rounded for RGBA 4444. Any difference stops the run.
+
+Result on 2026-11-30, for both formats: 25,952 distinct rects in 1,758 pages (317 oversize; 67 shared, 1,591 per scene set, 64 language, 36 unreached). That is 624 MiB as RGBA 4444 and 1,249 MiB as RGBA8. Rects fill 56% of the page area and 57% of the cells are used. The check compared 25,952 rects with their borders, and 0 differ. A run takes 65 s (RGBA8) to 72 s (RGBA 4444), with the programs probe.
+
+### Why tori, and what they cost
+
+The earlier layout (PR #2 before 2026-11-30) packed rects anywhere in 1024² pages and moved the UVs by an offset. On it, 47 of Radical's 48 scaled or rotated draw checks differed from the pack, by up to 255 in a channel. In pack 0's ×1.37 run, 193 of the 200 differing pixels read a neighbouring texel and 7 read the padding. The page and the pack were rounding the same sample position to different texels next to texel edges. No bound on a frame's UVs can prevent that; identical coordinates can. On tori, Radical's full check is identical at every scale, rotation and filter.
+
+Frames that can't move pack less tightly. As RGBA 4444, against the earlier layout:
+
+| Page side | Pages | All pages | Desert Town | Cyberdyne Factory | Worst level |
+|---|---|---|---|---|---|
+| earlier layout, 1024² | 107 | 514 MiB | 36 MiB | 110 MiB | 110 MiB |
+| torus, 1024² | 265 | 898 MiB | 124 MiB | 194 MiB | 292 MiB |
+| torus, 512² | 679 | 724 MiB | 68 MiB | 132 MiB | 132 MiB |
+| torus, 256² (the default) | 1,758 | 624 MiB | 47 MiB | 112 MiB | 112 MiB |
+
+Smaller pages fold more of a 4096 pack onto each torus, so frames of one scene set fit together better. The price is more pages per scene, so fewer consecutive sprites share a page and batch. The levels a run actually draws need less than the static figure: Desert Town's run loaded 160 pages, 28 MiB as RGBA 4444 (below).
+
+**RGBA 4444 is lossy for this art.** The port's console test judged it visually lossless. But the art isn't 4-bit: rounding changes 24% to 99.5% of the visible pixels in a pack.
+
+## Pointing Radical at it
+
+```
+RADICAL_WINDOW=hidden RADICAL_AUDIO=null <radical>/build/radical.exe --game "<T2D folder>" --frames N \
+    --texture-pack <this repo>/work/texture-pack/rgba4444/manifest.bin [--texture-budget <MiB>]
+```
+
+`RADICAL_TEXTURE_PACK` and `RADICAL_TEXTURE_BUDGET` do the same, for tools that pass the environment on. Radical's draw check runs the whole pack: `radical.exe --game "<T2D>" --probe texture-pack --texture-pack <manifest>`. For Vita3K, `bash <radical>/tools/texture-pack/stage.sh <manifest>` copies what the engine probe's `texture-pack` step needs, and asks the probe for it.
+
+## Memory per level
+
+These are the pages each level draws from according to the scene data: the static figure, made by `levels.py`. Levels are in the order of this repo's `coverage/` runs (`docs/coverage.md`).
+
+| # | Level (id) | Scene | Pages | Oversize | MiB as RGBA 4444 | MiB as RGBA8 |
+|---|---|---|---|---|---|---|
+| 0 | Desert Town (11) | L11 Desert Town | 282 | 39 | 47 | 94 |
+| 1 | Cyberdyne Research (13) | L13 Cyberdyne Research | 315 | 38 | 83 | 166 |
+| 2 | Cyberdyne Factory (12) | L12 Cyberdyne Factory | 286 | 40 | 112 | 224 |
+| 3 | Future War 1 (0) | L00/16 Future War 1 | 490 | 56 | 108 | 216 |
+| 4 | Future War 2 (4) | L04/17 Future War 2 | 514 | 41 | 102 | 204 |
+| 5 | Biker Bar (1) | L01 Biker Bar | 265 | 36 | 41 | 82 |
+| 6 | Truck Chase (2) | L02 Truck Chase | 274 | 50 | 49 | 98 |
+| 7 | Hospital (3) | L03 Hospital | 482 | 38 | 80 | 161 |
+| 8 | Cyberdyne HQ (level 5) (5) | L05-07 Cyberdyne HQ | 448 | 74 | 97 | 194 |
+| 9 | Cyberdyne HQ (level 6) (6) | L05-07 Cyberdyne HQ | 448 | 74 | 97 | 194 |
+| 10 | Cyberdyne HQ (level 7) (7) | L05-07 Cyberdyne HQ | 448 | 74 | 97 | 194 |
+| 11 | Freeway Chase (8) | L08 Freeway Chase, Tanker Chase | 325 | 86 | 71 | 142 |
+| 12 | Steel Mill (9) | L09 Steel Mill | 399 | 55 | 101 | 202 |
+| 13 | Police Station (14) | L14 Police Station | 423 | 37 | 65 | 130 |
+| 14 | Future War 4 (15) | L15 Future War 4 | 431 | 54 | 100 | 201 |
+| 15 | Future War 3 (10) | L10/18 Future War 3 | 447 | 54 | 100 | 200 |
+| 16 | Future War 1 (story) (16) | L00/16 Future War 1 | 490 | 56 | 108 | 216 |
+| 17 | Future War 2 (story) (17) | L04/17 Future War 2 | 514 | 41 | 102 | 204 |
+| 18 | Future War 3 (story) (18) | L10/18 Future War 3 | 447 | 54 | 100 | 200 |
+
+Every level fits in 41 to 112 MiB as RGBA 4444, against the 768 MiB of RGBA32 packs today. As RGBA8 the worst would be 224 MiB, which doesn't fit. RGBA 4444 is the Vita's format.
+
+## Measured with Radical
+
+These runs were made on 2026-11-30 with Radical's texture substitution (xob0t/radical PR #22) and T2D Steam build 24040403, with Valve's `steam_api64.dll` checked. All runs were hidden and silent, with no `--plugins` and no `--ignore-quit`. The recovered build is this repo's `recovered/build.py` (all stages) on Radical's pipeline.
+
+**The draw check** (`--probe texture-pack`, no budget) covers all 12 packs and all 25,952 frames, in 16 variants each. Frames too big for the 4096² target are drawn in tiles. The variants are the eight flips and −1 shifts at 1:1, then ×1.37, ×1.37 flipped and shifted, ×0.61 at 30° and ×1.5 at −17° flipped and shifted, each with point and with bilinear filtering:
+
+| Pages | Shader | Result | Time |
+|---|---|---|---|
+| RGBA8 | Hidden/BlitCopy | 12 of 12 packs identical in all 16 variants; 1.91 billion pixels, 0 differ; every draw went to a page; 193 passed, 0 failed | about 40 s |
+| RGBA 4444 | Hidden/BlitCopy | the same, against the pack rounded to 4 bits | about 40 s |
+| RGBA8 | Unlit/NormalShader | the same | 46 s |
+
+**On Vita3K** (green, instance 42, under its lock; Radical's `tools/vita-engine/emu.sh --data t2d`, run `20261130-064533-i42`, 2026-11-30, after the third review's fixes): the data was staged with `scripts/vita/stage_data.py`, and the RGBA 4444 pack with Radical's `tools/texture-pack/stage.sh`. The engine probe's `texture-pack` step drew all 197 frames of pack 0 in all 16 variants from RGBA 4444 pages through GXM, into a 1024² target in tiles: identical to the pack uploaded as RGBA 4444 in every variant, with every draw sent to a page. The step's synthetic cases pass too, among them A, B, A, B in one scene under a one-page budget (each page loaded once, no eviction), and a declaration whose Cg digests aren't the programs GXM runs, whose draws decode. The pack's BlitCopy declaration carries the Cg digests the build computed on PC, and GXM's programs matched them: every draw of the check went to a page. 152 probe checks passed, 0 failed.
+
+**In the game** (`RADICAL_FIXED_DT=1`, this repo's input scripts):
+
+- **Title and Options** (`t2d-escape-rebind.txt`, 1,200 frames). Shots at frames 60, 300 and 599 show the intro, 800 the title menu, 950 the Options menu, and 1050 and 1120 Controls. With substitution off and with RGBA8 pages, all 14 back-buffer and `cam_rt` shots are byte-identical. RGBA 4444 differs by its rounding. Pages took 32,672 draws, and 942 fills drew without the texture (ColorTransformShader at `_Color` 0, as declared). 0 packs were decoded.
+- **Desert Town** (`t2d-level1-pause.txt`, 3,100 frames: menus, the opening, the level, the pause menu), shots at 300, 950, 1950, 2600, 2880 and 3050:
+  - off and RGBA8: all 12 shots are byte-identical.
+  - 141,014 draws went to pages and 4,293 fills drew without the texture. 0 packs were decoded.
+  - Memory at the end: off, 769.4 MiB of Texture2D on the device and 1,204 MiB private. With pages, 1.4 MiB of Texture2D plus 160 pages, 56.8 MiB on PC (RGBA 4444 is expanded to RGBA8 there, so 28 MiB on a Vita), and 362 MiB private. Frame work p50 0.23 ms.
+- **Desert Town under an 8 MiB budget** (`--texture-budget 8`):
+  - The peak was 8.0 MiB, resident and in flight, as the device allocates it, with 0 loads over budget, for both RGBA8 and RGBA 4444.
+  - The level draws from about 18 to 25 MiB a window, so pages thrash. After the third review's eviction fix (a load waits for frees already in flight instead of evicting more), 39,514 loads and 39,489 evictions, with 21,618 waits for the GPU, for both formats. Before it, 50,937 loads and 50,920 evictions. The 3,100 frames took 260 s (RGBA8) and 100 s (RGBA 4444), mostly reloading and hashing pages.
+  - The shots are unchanged: RGBA8 under the budget is identical to off, and RGBA 4444 under the budget is identical to RGBA 4444 without one.
+
+## What's left
+
+1. **Loading ahead of a scene.** The port's answer is scene keys (the App class, `Game.loadScriptByLevelID`, `GameMap.loadFile`), with a prefetch during the briefing. That needs scene keys in the manifest and a background loader in Radical.
+2. **A Vita budget** from free CDRAM, and a level run on the console.
+3. **Batching.** 256² pages split batches more often than the earlier 1024² pages. A batch-aware placement (rects drawn together on one page) is the next step if the console shows draw-call cost.
+4. **The other 18 levels'** measured working sets.
