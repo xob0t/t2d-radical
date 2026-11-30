@@ -75,7 +75,8 @@ def owned(args):
 
 
 def build(a, rest):
-    radical = locate.radical(needs=("pipeline", "vita_target"))  # Radical's armv7 target (its docs/vita-game.md)
+    # Radical's armv7 target (its docs/vita-game.md), and a host that reads the pack's manifest format.
+    radical = locate.radical(needs=("pipeline", "vita_target", "texture_pack"))
     game = ["--game", a.game] if a.game else []
     cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"] + game + list(a.stages) + rest
     rc = subprocess.run(cmd).returncode

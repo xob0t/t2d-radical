@@ -158,7 +158,7 @@ class Manifest(unittest.TestCase):
         decoded, rects = synthetic(seed=3, packs=1, rects=20)
         out = fresh('manifest')
         pages = write(out, decoded, rects, 'rgba4444', border=1)
-        got_pages, got_passes, got_packs = pack.read_manifest((out / pack.MANIFEST).read_bytes())
+        got_pages, got_passes, got_packs, got_groups = pack.read_manifest((out / pack.MANIFEST).read_bytes())
         self.assertEqual([(w, h) for _name, w, h, *_ in got_pages], [(pg.w, pg.h) for pg in pages])
         self.assertEqual([name for name, *_ in got_pages], [pack.page_name(p) for p in range(len(pages))])
         self.assertEqual(got_passes, PASSES)
@@ -167,6 +167,26 @@ class Manifest(unittest.TestCase):
         self.assertEqual((size, digest, w, h, edge), (100, pack.sha256(bytes([0]) * 100), S, S, pack.EDGE_REPEAT))
         self.assertEqual(sorted(f[:4] for f in frames), sorted((r['x'], r['y'], r['w'], r['h']) for r in rects))
         self.assertTrue(all(f[5] == 1 for f in frames))
+        # Groups: one per scene set, each listing the pages that hold its rects.
+        want = {}
+        for r in rects:
+            want.setdefault(r['key'], set()).add(r['page'])
+        self.assertEqual(sorted(tuple(ps) for _name, ps in got_groups), sorted(tuple(sorted(ps)) for ps in want.values()))
+        self.assertTrue(all(name.startswith('set-') for name, _ in got_groups))
+
+    def test_groups_by_kind(self):
+        decoded, _ = synthetic(seed=4, packs=1, rects=0)
+        keys = [(0, ()), (1, (2, 5)), (1, (3,)), (2, ('lang:JP',)), (3, ('unreached',))]
+        rects = [{'k': 0, 'x': 10 + 40 * i, 'y': 10, 'w': 8, 'h': 8, 'key': key} for i, key in enumerate(keys)]
+        out = fresh('groups')
+        write(out, decoded, rects, 'rgba8')
+        groups = pack.read_manifest((out / pack.MANIFEST).read_bytes())[3]
+        self.assertEqual([name for name, _ in groups], ['shared', 'set-0', 'set-1', 'lang-JP'])
+        for (name, ps), r in zip(groups, rects):
+            self.assertIn(r['page'], ps, name)
+        # The unreached frame's page is in a group only if it shares it with a reached frame.
+        unreached = rects[4]['page']
+        self.assertEqual(any(unreached in ps for _, ps in groups), any(r['page'] == unreached for r in rects[:4]))
 
     def test_check_catches_a_changed_texel_in_a_rect_and_in_a_border(self):
         decoded, _ = synthetic(seed=5, packs=1, rects=0)

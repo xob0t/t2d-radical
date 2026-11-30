@@ -1,6 +1,6 @@
 # ruff: noqa: N806, UP031
 """Repacks Terminator 2D: NO FATE's twelve 4096x4096 texture packs into small pages, and writes the texture pack
-Radical's texture substitution reads (Radical's runtime/render/texture_pack.h and docs/texture-pack.md, format 3).
+Radical's texture substitution reads (Radical's runtime/render/texture_pack.h and docs/texture-pack.md, format 4).
 
 The scheme (frames grouped by the scenes that draw them, so a scene draws from few pages) and the read-back check
 are the T2D Vita port's (t2d-no-fate-vita, tools/downgrade/atlas/repack.py at 5a6af17, MIT, (c) 2026 xob0t;
@@ -19,6 +19,10 @@ docs/textures.md there). What changed for Radical:
     what it would in the pack. That replaces the port's transparent padding.
   - Pages are RGBA 4444 in GXM's U4U4U4U4_ABGR layout (R in bits 0-3, A in 12-15), or RGBA8 (--format rgba8,
     exact, for render checks). Rows run bottom first, as Radical keeps Texture2D rows.
+  - The manifest names the pages' groups (format 4): the pages of each scene set, of the frames most scenes draw
+    ("shared"), and of each language's fonts. The first draw from a page of a group has Radical read and check the
+    group's other pages ahead, on a background thread (Radical's docs/texture-pack.md, "Loading ahead"). Frames no
+    scene reaches are in no group.
   - The game's files are read only after the ownership check (tools/port.py: Radical's radical.exe
     --check-steam-api on steam_api64.dll, and the known build's hashes). The frame table is read only from the
     Rewind output Radical's recover stage wrote for that build, by its provenance record (provenance.py).
@@ -27,7 +31,7 @@ After writing, every rect and its border is read back through the manifest and t
 compared with its pack (rounded to 4 bits per channel for RGBA 4444) byte for byte; a difference stops the run.
 
 Outputs, in --out (under this repo's work/; default work/texture-pack/<format>):
-  manifest.bin   the texture pack's manifest (Radical's format 3, runtime/render/texture_pack_manifest.h)
+  manifest.bin   the texture pack's manifest (Radical's format 4, runtime/render/texture_pack_manifest.h)
   pNNN.bin       pages, raw texels
   report.json, memory.md   pages and bytes per scene; report.json also records what the pack was built from
                  ("inputs") and the SHA-256 of the manifest written ("manifest_sha256"), which the stager checks
@@ -76,13 +80,13 @@ WORK = port.WORK
 
 MB = 1024 * 1024
 LANGS = ('CNS', 'CNT', 'JP', 'KR')
-MAGIC, VERSION = b'RDTXPACK', 3
+MAGIC, VERSION = b'RDTXPACK', 4
 TEXEL_FORMATS = {'rgba4444': 1, 'rgba8': 2}
 EDGE_REPEAT = 2  # the border past a pack's edge holds its other side, as Repeat reads it
 MANIFEST = 'manifest.bin'
 # Raised with every change to what this tool writes for the same inputs (layout, encoding, manifest, check): a pack
 # built by another version is never reused (--reuse).
-PACKER_VERSION = 1
+PACKER_VERSION = 2  # 2: manifest format 4, with page groups
 
 
 def sha256_hex(data):
@@ -334,11 +338,12 @@ def write_if_changed(path, data):
     os.replace(part, path)
 
 
-def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes):
-    """Radical's texture pack manifest, format 3 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
+def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes, groups=()):
+    """Radical's texture pack manifest, format 4 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
     pack_rects: per pack, its rects (dicts with x, y, w, h, page); sizes: per pack, (w, h); passes: (vs, ps, cg_vs,
-    cg_ps, kind, mask, property): the DXBC's SHA-256 and the Cg digests of the programs Radical runs on GXM."""
-    out = bytearray(MAGIC + struct.pack('<IIIII', VERSION, len(pngs), len(pages), len(passes), 0))
+    cg_ps, kind, mask, property): the DXBC's SHA-256 and the Cg digests of the programs Radical runs on GXM; groups:
+    (name, pages), the pages strictly increasing."""
+    out = bytearray(MAGIC + struct.pack('<IIIIII', VERSION, len(pngs), len(pages), len(passes), 0, len(groups)))
     for p, (w, h) in enumerate(pages):
         data = page_bytes[p]
         name = page_name(p).encode()
@@ -353,17 +358,51 @@ def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes):
         out += struct.pack('<Q', len(pngs[k])) + sha256(pngs[k]) + struct.pack('<HHB3xI', w, h, EDGE_REPEAT, len(rects))
         for r in rects:
             out += struct.pack('<HHHHHBx', r['x'], r['y'], r['w'], r['h'], r['page'], border)
+    for name, members in groups:
+        members = list(members)
+        assert GROUP_NAME.fullmatch(name) and members and members == sorted(set(members)), (name, members[:5])
+        out += struct.pack('<H', len(name)) + name.encode('ascii') + struct.pack('<I', len(members))
+        out += struct.pack('<%dH' % len(members), *members)
     return bytes(out)
 
 
+GROUP_NAME = re.compile(r'[A-Za-z0-9_.:,+-]{1,64}')
+
+
+def page_groups(pages):
+    """The manifest's page groups, from the keys of the rects each page holds: one group per scene set ("set-N", in
+    the order of the sets' keys), one of the frames at least --global-frac of the scenes draw ("shared"), and one per
+    language's fonts ("lang-XX"). Frames no scene reaches are in no group. A page is in the group of every key it
+    holds a rect of. Returns [(name, pages)] and, per scene-set name, its scene indices."""
+    by_key = collections.defaultdict(set)
+    for p, pg in enumerate(pages):
+        for key in pg.keys:
+            if key[0] != 3:
+                by_key[key].add(p)
+    groups, scenes_of = [], {}
+    n = 0
+    for key in sorted(by_key):
+        if key[0] == 0:
+            name = 'shared'
+        elif key[0] == 1:
+            name = 'set-%d' % n
+            scenes_of[name] = list(key[1])
+            n += 1
+        else:
+            name = 'lang-' + key[1][0].split(':', 1)[1]
+        groups.append((name, sorted(by_key[key])))
+    return groups, scenes_of
+
+
 def read_manifest(data):
-    """manifest() back: (pages, passes, sources). pages: (name, w, h, format, bytes, sha256); passes: (vs, ps, cg_vs,
-    cg_ps, kind, mask, property); sources: (size, sha256, w, h, edge, rects) with rects (x, y, w, h, page, border)."""
+    """manifest() back: (pages, passes, sources, groups). pages: (name, w, h, format, bytes, sha256); passes: (vs, ps,
+    cg_vs, cg_ps, kind, mask, property); sources: (size, sha256, w, h, edge, rects) with rects (x, y, w, h, page,
+    border); groups: (name, pages)."""
     assert data[:8] == MAGIC, 'not a texture pack manifest'
-    version, nsources, npages, npasses, flags = struct.unpack_from('<IIIII', data, 8)
+    version, nsources, npages, npasses, flags, ngroups = struct.unpack_from('<IIIIII', data, 8)
     assert version == VERSION and flags == 0
-    pos = 28
-    pages, passes, sources = [], [], []
+    pos = 32
+    pages, passes, sources, groups = [], [], [], []
     for _ in range(npages):
         (n,) = struct.unpack_from('<H', data, pos)
         name = data[pos + 2 : pos + 2 + n].decode()
@@ -385,14 +424,21 @@ def read_manifest(data):
         rects = [struct.unpack_from('<HHHHHBx', data, pos + 12 * i) for i in range(n)]
         pos += 12 * n
         sources.append((size, digest, w, h, edge, rects))
+    for _ in range(ngroups):
+        (n,) = struct.unpack_from('<H', data, pos)
+        name = data[pos + 2 : pos + 2 + n].decode('ascii')
+        (count,) = struct.unpack_from('<I', data, pos + 2 + n)
+        pos += 6 + n
+        groups.append((name, list(struct.unpack_from('<%dH' % count, data, pos))))
+        pos += 2 * count
     assert pos == len(data), 'bytes after the last record'
-    return pages, passes, sources
+    return pages, passes, sources, groups
 
 
 def check(out, decoded, fmt):
     """Every rect of every pack, with its border, through the manifest and the written pages read as tori, against
     its pack read with Repeat: the same texels (rounded for RGBA 4444)."""
-    pages, _passes, packs = read_manifest((out / MANIFEST).read_bytes())
+    pages, _passes, packs, _groups = read_manifest((out / MANIFEST).read_bytes())
     arrs = []
     for name, w, h, _tf, size, hsh in pages:
         data = (out / name).read_bytes()
@@ -449,7 +495,8 @@ def write_pack(out, rects, decoded, pngs, fmt, page, border, passes, open_pages=
     for r in rects:
         pack_rects[r['k']].append(r)
     sizes = {k: (arr.shape[1], arr.shape[0]) for k, arr in decoded.items()}
-    data = manifest([(pg.w, pg.h) for pg in pages], page_bytes, pack_rects, pngs, sizes, fmt, border, passes)
+    groups, _ = page_groups(pages)
+    data = manifest([(pg.w, pg.h) for pg in pages], page_bytes, pack_rects, pngs, sizes, fmt, border, passes, groups)
     write_if_changed(out / MANIFEST, data)
     return pages
 
@@ -481,6 +528,8 @@ def main():
     if not 0 <= a.border <= 16 or a.page < 1 or a.page & (a.page - 1):
         sys.exit('--border is 0..16 and --page a power of two')
 
+    # A Radical that reads the manifest format this tool writes (its tools/api.json, texture_pack).
+    port._locate().check_api(port.radical_root(a.radical), ('texture_pack',))
     # Before anything reads the game: Valve's steam_api64.dll and the build the frame table was read for.
     try:
         build = port.check_game(a.game, a.radical)
@@ -566,6 +615,8 @@ def main():
             'mb_4444': sum(size(p, 2) for p in ps) / MB,
         })
     groups = collections.Counter(min(pg.keys)[0] for pg in pages)
+    page_group_list, scenes_of = page_groups(pages)
+    scene_names = [sc['name'] for sc in scenes_json['scenes']]
     claimed = sum(int(pg.claimed.sum()) for pg in pages)
     report = {
         'build': build,
@@ -588,6 +639,8 @@ def main():
         'distinct_rects': len(rects),
         'declared_passes': len(passes),
         'per_scene': per_scene,
+        'page_groups': [{'name': g, 'pages': ps, 'mb': sum(size(p) for p in ps) / MB,
+                         'scenes': [scene_names[k] for k in scenes_of.get(g, [])]} for g, ps in page_group_list],
         'unknown_scene_images': unknown,
     }
     if not a.no_check:
