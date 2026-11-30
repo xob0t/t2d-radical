@@ -577,6 +577,57 @@ The review fixes change two things the console sees. The worker's gate now marks
 - **On Vita3K** (green, instance 44, the same VPK): level 1 passed, textured, 183 loads, 0 unusable, work p50 / p99 16.44 / 16.64 ms; one main read waited 0.5 ms for a worker call (`work/vita/emu/20261130-215648-i44`).
 - **On PC** (Radical 93488cf): the full draw check on the format 7 pack, 193 passed; the 20 title and level shots with format 7 and with format 6 byte-identical to radical#37's format 6 runs.
 
+### First plays (2026-12-01)
+
+After the format 7 pack, level 1's worst frames on .139 were the ones where a sound played for the first time: 392 (the attract sequence's first sounds, and the audio engine's start) and 2939 (the level's music, `PlayScheduled` of `Desert_Town_Level_Intro` and `Desert_Town_Level_Loop` with `ambience_5`). Radical's `audio/first-play` (xob0t/radical#40) timed them, then took the work off the main thread. Radical's `docs/vita-game.md` ("First plays on a console") has the design.
+
+**What T2D's clips are.** All 930 are streaming. The music and ambiences are Vorbis (2 ch, 44.1 kHz, one setup header, CRC `6d39bf3e`, libvorbis quality 1.0). The sound effects are PCM16 (2 ch, 44.1 kHz; 12-700 KB banks). A level 1 run plays 125 voices of 45 clips; the title, 16 voices of 15 clips.
+
+**Where a first play went** (main plus only the timing, `RADICAL_AUDIO_TRACE=1`; runs `work/vita/console/20261201-001043-console` and `-001221-`; with the trace, each log line also costs the frame 5-10 ms):
+- The Vorbis setup's rebuild at the first Vorbis clip: 92-96 ms (frame 392).
+- Each clip's bank header, a 4 KiB read: 3-7 ms.
+- A Vorbis stream's decoder: about 10 ms. Its first 4,096 frames: 13-16 ms, 6-8 ms of it the card's 64 KiB read; in frame 392 that read took 122 ms once.
+- Every `Play` of a streaming PCM16 effect read the card for its first 4,096 frames: 3-11 ms each on the main thread, at every play (`text_prompt_sarah`, played a dozen times in a row, cost 5-11 ms each time).
+- The engine's start: 10-15 ms.
+- Frame 2939: three clips' headers (11 ms), three Vorbis decoders (30 ms) and their first parts (41 ms).
+
+The fix needs no change to T2D's assets: no re-encode, no list of clips. Its sound effects stay streaming PCM16, and the read-ahead keeps each played clip's first 32 KiB (1.3 MiB for level 1's 45 clips).
+
+**The A/B** (same session, 00:32-00:51, interleaved, each run in the console's lock alone; 444 MHz, `RADICAL_FIXED_DT=1`, the shader cache kept, the format 7 pack in `texture-pack-f7` as the VPKs name it, no trace). Both VPKs are this repo's main package (with #13) built against Radical main `76ff3c6`: "main" adds only the timing (`880c956`), "change" is `1401bd7`. Every run passed (`RESULT exit 0` after every frame). Runs: level main `20261201-003226-console` and `-003644-`, change `-003433-` and `-003852-`; title main `-004104-`, change `-004240-`; title with the mix to a WAV on the real-time path (`RADICAL_AUDIO=wav:...`, `RADICAL_AUDIO_CLOCK=realtime`) main `-004420-`, change `-004602-`.
+
+| | main | change |
+|---|---|---|
+| Level 1, frames 100-3999: work p50 / p99 / max | 16.50 / 18.01 / 188.7; 16.50 / 17.72 / 185.4 | 16.49 / 16.58 / 106.1; 16.49 / 16.73 / 104.5 |
+| Level 1, playing (3000-3699): p50 / p99 / max | 16.49 / 20.15 / 47.0; 16.49 / 18.36 / 57.3 | 16.47 / 16.58 / 31.6; 16.48 / 17.22 / 41.9 |
+| Level 1, paused (3700-3999): p99 | 20.11; 22.45 | 16.61; 17.66 |
+| Title, frames 100-2399: p50 / p99 / max | 16.52 / 19.87 / 176.2; 16.52 / 20.32 / 195.0 | 16.51 / 20.28 / 111.0; 16.51 / 20.63 / 118.7 |
+| Title menu (1800-2399): p99 / max | 16.57 / 90.5; 16.87 / 108.7 | 16.56 / 32.2; 16.58 / 35.5 |
+| Frame 392: work (of it audio on the main thread) | level 189 (167), 185 (164); title 176 (157), 195 (171) | level 39 (20), 47 (20); title 48 (25), 44 (24) |
+| Frame 888, the title music (level run) | 79 (66), 95 (74) | 34 (13), 47 (19) |
+| Frame 1804, the title music (title run) | 91 (72), 109 (81) | 32 (14), 36 (15) |
+| Frame 2939, the level's music | 174 (87), 154 (80) | 100 (0.3), 96 (0.4) |
+| The main thread in audio calls, a level run | 1,144 and 1,126 ms: clip reads 254 and 241, opens 692 and 702 | 212 and 210 ms: no reads, no opens |
+| The loader and the streamer, opening (a level run) | | 614 and 644 ms |
+| Frames with a first play (41-43): audio on the main thread p50 / max | 9.8 / 167; 8.2 / 164 ms | 0.14 / 15; 0.14 / 19 ms |
+| The Vorbis setup's rebuild | 92-96 ms (traced runs) | 1.4 ms |
+| The longest delay from a `Play` (or its scheduled time) to its first sample | 21.3 ms | 64.0 ms (title 42.7 and 64.0) |
+| Underruns | 0 in every run | 0 in every run |
+| Start-up, frame 0 / frame 100 | level 15.2 / 22.3 s, 15.2 / 22.3; title 15.6 / 23.0, 15.3 / 22.3 | level 15.7 / 22.8, 16.2 / 23.6; title 15.4 / 22.7, 15.4 / 22.9 |
+| C heap peak, used / taken (level) | 147.9 / 157.9, 147.9 / 156.9 MiB | 149.1 / 160.5, 149.1 / 158.9 MiB |
+| GC heap, CDRAM, LPDDR peaks (level); kernel user free, lowest | 28.7, 35.0-35.1, 10.0 MiB; 77 MiB | the same |
+
+- **First plays no longer cost the frame.** What audio still costs the main thread in those frames is the log: the first 32 play events each write a line (`RADICAL_AUDIO_LOG`), as do the icalls' first calls, and on the console a line is a flushed write to `ux0:` of 5-10 ms. Frame 392 keeps the engine's start (12-13 ms) too.
+- **Frame 2939 is no longer about audio.** Its 96-100 ms are the game's own work as the level starts (287 KiB allocated in it) and two icall first-call lines.
+- **Start-up**: nothing of the change runs before frame 392 (T2D's clips are all streaming, so none is read at its load), and the title runs' start-up is the same; the level runs' 0.5-1.3 s is the runs' spread.
+- **The delay to a sound's first sample** grew from one DSP block to at most three (64 ms), for first plays whose clip and stream open on the workers while the card is busy. Main had the data at the `Play`, because the frame waited for it.
+- **The heap**: about 1.3 MiB more (the read-ahead of the 45 clips played, and the streams' rings, now made on the streamer).
+- **Listening.** The WAVs the console wrote on the real-time path (`title.wav` in `-004420-` and `-004602-`, 40 s each) have no underruns and the same count of large sample steps (24 and 22, the clamped peaks of the mix). The game's timeline under `RADICAL_FIXED_DT` follows its frames, so the two don't line up sample for sample. They weren't listened to by ear.
+- **The rest of level 1's worst frames** are not audio: 393 (104-119 ms; pages 36-47 ms of it, the rest not diagnosed, the same on main), 1520, 2425 and 2670 (main-thread page reads, 56-94 ms), and the attract sequence's frames every 72 frames (about 75 ms, as before).
+- **On Vita3K** (instance 44, the level 1 run, the change): `RESULT exit 0` after 4,000 frames, 0 underruns, the longest delay 128 ms, playing 3000-3699 p50 16.37 / p99 16.58 / max 17.6 ms; textured (`work/vita/emu/20261130-223257-i44`).
+- **On PC** (hidden, the recovered build): the title (1,500 frames) and `t2d-level1-pause.txt` (3,100 frames) to a WAV are byte-identical to main's, and their 18 shots too: frame-driven runs read and open at the `Play` as before. On the real-time path (a WAV paced on the wall clock, 4,200 frames) the change has 0 underruns and the same first sound (43 ms after the engine's start) as main.
+
+**radical#38's start-up** (radical#38 added a lock per wrapper bind, about 155,000 at T2D's start). The same session, one title run each, T2D at `3ffb592` with the format 6 pack: Radical `1cadab0` (before #38) frame 0 at 15.4 s and frame 100 at 22.8 s (`-004751-`); `9bfa482` (#38) 15.3 and 22.7 s (`-004930-`). No cost shows, within one run each.
+
 ### Hardware-only failures
 
 1. **The engine probe's texture-pack draw check fails on the console** (Radical `work/vita-console/probes/20261130-155908-console/log.txt`). In each of the 16 variants, 1 of 211-276 draws didn't go to a page, so 349 to 184,666 pixels differ. Every other probe check passed: SceShaccCg, the GXM device, the asset database on the staged data, the game's shaders, the synthetic texture-pack cases, the atlas decode, the frame, BlitCopy, CRT, RGBA4444, BC1, audio, and 600 frames at 59.9 fps (CPU work p50 6.48 ms). Diagnosis: the check opens T2D's pack with no budget and draws source 0. Its first frame needs page 834, 4096x4096, 32 MiB as RGBA 4444 and so a CDRAM block of its own. GXM couldn't get one (`out of CDRAM memory for 32768 KiB`) while the check's own targets held CDRAM: the console has 90 MiB for this against Vita3K's 106. The page's draws fall back to the source, whose 64 MiB decode doesn't fit either, so they get the default texture. This is the check harness, not the game: the game never decodes a source, its auto budget stays inside CDRAM, and its runs had 0 failed allocations. A fix belongs in Radical's check (a reference in LPDDR, or the check under a budget). Not done here.
