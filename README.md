@@ -7,7 +7,7 @@ Radical is the engine: a Unity-compatible runtime that loads a game's shipped Un
 - the repair rules and the compile gate for T2D's Rewind-recovered IL;
 - the platform pass that takes Steamworks out of T2D's code;
 - the InControl replacement T2D links against;
-- the atlas repack: the page layout and the manifest Radical's texture substitution reads;
+- the atlas repack: the page layout and the manifest Radical's texture substitution reads ([docs/atlas-repack.md](docs/atlas-repack.md), `tools/atlas-repack`);
 - the input scripts and level coverage runs;
 - packaging for the Vita.
 

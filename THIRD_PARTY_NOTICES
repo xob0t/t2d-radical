@@ -1,0 +1,35 @@
+Third-party code in this repository
+====================================
+
+t2d-no-fate-vita (the T2D PS Vita port)
+---------------------------------------
+Parts of tools/atlas-repack come from t2d-no-fate-vita at 5a6af17:
+  - tools/atlas-repack/il.py and packs.py are copied from its tools/downgrade/atlas/il.py and packs.py;
+  - tools/atlas-repack/frametable.py is adapted from its tools/downgrade/atlas/frametable.py;
+  - tools/atlas-repack/pack.py is adapted from its tools/downgrade/atlas/repack.py (the scheme, the skyline packer
+    from its tools/assess/atlas-usage/memory_model.py, and the read-back check);
+  - the scene data, tools/downgrade/atlas/scenes.json, is read in place from a t2d-no-fate-vita checkout and is
+    not copied here.
+Each file says what it took and what changed.
+
+MIT License
+
+Copyright (c) 2026 xob0t
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
