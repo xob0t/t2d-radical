@@ -8,7 +8,7 @@ The T2D Vita port (`t2d-no-fate-vita`, MIT) solved this by repacking every frame
 
 | Path | What |
 |---|---|
-| `tools/atlas-repack/pack.py` | The build step: frame table, packs, torus pages, pass declarations, manifest, read-back check. Adapted from the port's `tools/downgrade/atlas/repack.py`. |
+| `tools/atlas-repack/pack.py` | The build step: frame table, packs, torus pages, pass declarations, page groups, manifest, read-back check. Adapted from the port's `tools/downgrade/atlas/repack.py`. |
 | `tools/atlas-repack/programs.py` | The shader passes T2D declares to Radical, and the check that the install's programs are the ones the declarations were written for. |
 | `tools/atlas-repack/provenance.py` | The frame table's input: the Rewind output Radical's recover stage wrote for the checked build, by its provenance record. |
 | `tools/atlas-repack/frametable.py`, `il.py`, `packs.py` | The port's frame-table reader (the IL of Rewind's `Assembly-CSharp.dll`) and its pack reader (`resources.assets`), copied with credit. |
@@ -27,7 +27,7 @@ python -I -B -m unittest discover -s tools/atlas-repack/tests
 
 1. **Finding Radical.** `--radical`, then `RADICAL_ROOT`, the variable every tool of this repo reads (`scripts/locate.py`), then a checkout named `radical` next to this one or in a `projects` folder above it (`tools/port.py`). `RADICAL`, which this tool once read instead, is a deprecated alias: taken with a warning when `RADICAL_ROOT` isn't set, and an error when the two name different checkouts. `scripts/vita/build.py` passes `--radical` with the checkout it took. Its `build/radical.exe` must be built, and its `work/typetrees` must hold the schemas (or pass `--schemas`).
    - **Reuse.** `--reuse` keeps the pack already in `--out` only if its `report.json` records the very inputs of this run, under `inputs`:
-     - `PACKER_VERSION`, raised with every change to what the tool writes;
+     - `PACKER_VERSION`, raised with every change to what the tool writes (2: manifest format 4, with page groups);
      - the game build;
      - each source PNG's SHA-256;
      - the recovered `Assembly-CSharp.dll`'s and `scenes.json`'s SHA-256;
@@ -52,11 +52,19 @@ python -I -B -m unittest discover -s tools/atlas-repack/tests
    - Rects are grouped by the set of scenes that use them, as in the port. A rect tries its group's pages, then the last 8 pages other groups opened that are under nine tenths full (`--open-pages`), and then gets a new page. Language fonts and frames no scene reaches get pages of their own.
    - Pages are 256×256 (`--page`). A rect too big for that gets the smallest power-of-two page it fits, up to 4096.
    - The port's skyline packer and transparent padding are gone: frames can't move.
-8. **Output**, in `work/texture-pack/<format>/` (`--out` must be under `work/`):
-   - `manifest.bin`: Radical's manifest, format 3. Each pack is named by the SHA-256 and size of its PNG bytes, with edge Repeat. It lists every frame rect with its page and border, every page's file and SHA-256, and the three pass declarations with their Cg digests.
+8. **Page groups.** The manifest names the groups placement used, so Radical can read a scene's pages ahead (its `docs/texture-pack.md`, "Loading ahead"): the first draw from a page of a group has Radical's loader thread read and check the group's other pages, so their own first draws only upload.
+   - One group per scene set (`set-N`): the pages that hold the frames of exactly that set of scenes. A page that took frames of another set, from the open pages above, is in both groups.
+   - `shared`: the pages of the frames at least `--global-frac` of the scenes draw.
+   - `lang-XX`: each language's font pages.
+   - Frames no scene reaches are in no group: nothing says when they are drawn.
+   - `report.json` lists each group's pages, MiB and scene names (`page_groups`).
+   - For both formats, 2026-11-30: 209 groups, median 4 pages; 321 pages are in more than one, at most 6. The pages are byte-identical to the format 3 pack's, and so are the sources, frames and passes; only the manifest's groups are new.
+   - `scripts/locate.py` needs Radical's `texture_pack` API 4 (a Radical that reads format 4), and `pack.py` checks it before it writes.
+9. **Output**, in `work/texture-pack/<format>/` (`--out` must be under `work/`):
+   - `manifest.bin`: Radical's manifest, format 4. Each pack is named by the SHA-256 and size of its PNG bytes, with edge Repeat. It lists every frame rect with its page and border, every page's file and SHA-256, the three pass declarations with their Cg digests, and the page groups.
    - `pNNN.bin`: the pages, raw texels. RGBA 4444 is GXM's `U4U4U4U4_ABGR` layout; RGBA8 is exact. Rows run bottom first. Every `p<digits>.bin` an earlier run left that the new manifest doesn't name is removed. Before, the cleanup read three characters of the name, so it kept stale pages from p1000 on, and names like p0001.bin.
    - `report.json` and `memory.md`.
-9. **Read-back check.** Every rect of every pack, with its border, is read back through the manifest and the written pages as tori. It is compared byte for byte with its pack read with Repeat, rounded for RGBA 4444. Any difference stops the run.
+10. **Read-back check.** Every rect of every pack, with its border, is read back through the manifest and the written pages as tori. It is compared byte for byte with its pack read with Repeat, rounded for RGBA 4444. Any difference stops the run.
 
 Result on 2026-11-30, for both formats: 25,952 distinct rects in 1,758 pages (317 oversize; 67 shared, 1,591 per scene set, 64 language, 36 unreached). That is 624 MiB as RGBA 4444 and 1,249 MiB as RGBA8. Rects fill 56% of the page area and 57% of the cells are used. The check compared 25,952 rects with their borders, and 0 differ. A run takes 65 s (RGBA8) to 72 s (RGBA 4444), with the programs probe.
 
@@ -142,7 +150,7 @@ These runs were made on 2026-11-30 with Radical's texture substitution (xob0t/ra
 
 ## What's left
 
-1. **Loading ahead of a scene.** The port's answer is scene keys (the App class, `Game.loadScriptByLevelID`, `GameMap.loadFile`), with a prefetch during the briefing. That needs scene keys in the manifest and a background loader in Radical.
+1. **Loading ahead of a scene's first draw.** The page groups (above) let Radical read a group's pages once one of them is drawn (docs/vita.md, "Loading ahead"). A frame that first draws from several groups at once, as the cut into Desert Town does, still loads those itself. The port's answer to that is scene keys (the App class, `Game.loadScriptByLevelID`, `GameMap.loadFile`), with a prefetch during the briefing. That would need a hook in Radical that the game's code reaches before the scene draws.
 2. **A level run on the console.** On Vita3K, Radical's host opens the pack with a budget from free CDRAM, and level 1 runs textured within 31 MiB of pages (docs/vita.md).
 3. **Batching.** 256² pages split batches more often than the earlier 1024² pages. A batch-aware placement (rects drawn together on one page) is the next step if the console shows draw-call cost.
 4. **The other 18 levels'** measured working sets.

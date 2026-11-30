@@ -56,7 +56,7 @@ python -I coverage/vita_save_test.py                # the save round trip, two r
   - `radical.log`, `icall-report.txt` and `frames.tsv` (one row a frame: work time, draws, the texture pack's residency, loads and evictions, the heaps; Radical's `tools/frames.py` summarizes it);
   - `shot-<frame>-backbuffer.png` and `-cam_rt.png`;
   - Vita3K's `vita3k.log`.
-- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 3 (the `vita` section's `texture_pack`; xob0t/radical#26, branch `vita/texture-pack-host`). Holding a version needs that PR's host too, which reads `RADICAL_TEXTURE_PACK_SHA256`.
+- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 3 (the `vita` section's `texture_pack`; xob0t/radical#26, branch `vita/texture-pack-host`). Holding a version needs that PR's host too, which reads `RADICAL_TEXTURE_PACK_SHA256`. The pack is manifest format 4, with page groups, so `scripts/vita/build.py` and the packer also need Radical's `texture_pack` API 4 (branch `render/texture-pack-preload`).
 
 ## How far it gets
 
@@ -167,7 +167,7 @@ The start-up's slow frames (49-57) are GC collections, as without the pack. Fram
 
 Without the pack, CDRAM peaked at 67.7 MiB for one decoded atlas, and eleven atlases failed.
 
-**Page loads at first draw.** A page is read, hashed and uploaded on the frame that first draws it. The worst frames were the attract sequence's start (frame 1091: 26 pages, 42.3 ms of loading, a 57.7 ms frame), the cut from the opening into the level (frame 1520: 6 pages, 39.6 ms, a 42.2 ms frame) and the Level 1 card (frame 2670: 5 pages, 32.2 ms). That is one to three missed vsyncs at scene changes, and nothing while playing (at most 2 loads, 10.8 ms, in a frame that still made 16.6 ms). SHA-256 is about 83% of the load time. Not implemented here; the proposal (Radical's `docs/texture-pack.md`, "What's left"): the manifest names this pack's scene-set page groups, which `tools/atlas-repack/pack.py` already makes, and the first draw from a group loads its other pages on a background thread, so the main thread only uploads. The console's timings are still to be measured: Vita3K's CPU and file reads are faster.
+**Page loads at first draw** (before loading ahead, below). A page is read, hashed and uploaded on the frame that first draws it. The worst frames were the attract sequence's start (frame 1091: 26 pages, 42.3 ms of loading, a 57.7 ms frame), the cut from the opening into the level (frame 1520: 6 pages, 39.6 ms, a 42.2 ms frame) and the Level 1 card (frame 2670: 5 pages, 32.2 ms). That is one to three missed vsyncs at scene changes, and nothing while playing (at most 2 loads, 10.8 ms, in a frame that still made 16.6 ms). SHA-256 is about 83% of the load time. Not implemented here; the proposal (Radical's `docs/texture-pack.md`, "What's left"): the manifest names this pack's scene-set page groups, which `tools/atlas-repack/pack.py` already makes, and the first draw from a group loads its other pages on a background thread, so the main thread only uploads. The console's timings are still to be measured: Vita3K's CPU and file reads are faster.
 
 **Input on the Vita.** The PC scripts press keys, and the Vita has no keyboard: the recovered InControl reads none there (`recovered/incontrol/Keys.cs`). `scripts/input/t2d-vita-level1.txt` plays `t2d-level1-pause.txt`'s route on joystick 1, "PS Vita", in the PSP2 layout: Cross for Return and jump, Square to shoot, Start to pause, the d-pad's axes for the arrows. Two things differ from PC:
 - Start skips the opening cutscene; Cross doesn't. With Cross the cutscene played to frame ~3250 and the later presses fell inside it.
@@ -199,4 +199,43 @@ The same runs again, with this repo's review fixes and xob0t/radical#26's (Radic
 
 Three earlier tries didn't overlap: the upload took longer than the run. One of them showed the lock problem above.
 
-**Still open:** loading pages ahead (above); a run on a console; the other 18 levels' working sets on the Vita. By `docs/atlas-repack.md`'s static figures they need 41 to 112 MiB of pages as RGBA 4444; those over the 80 MiB budget would evict. A run draws less than the static figure: level 1 took 31 MiB here, against 47 MiB static.
+### Loading ahead (2026-11-30)
+
+The pack's manifest now names its page groups (docs/atlas-repack.md, "Page groups": 209 groups, one per scene set, plus `shared` and the language fonts). Radical reads a group's other pages on a loader thread once one of them is drawn: it reads them, checks their SHA-256, and holds them until their draw, which then only uploads (Radical's `docs/texture-pack.md`, "Loading ahead"). Nothing in the game or in Radical names T2D's scenes.
+
+**The runs.** All six were on Vita3K on green, instance 44, under its lock and the title's, one at a time, with the VPK built from Radical `render/texture-pack-preload` (a26094d) and this branch. The pack was version `texture-pack.v-0e9807d93fac24b5`, manifest SHA-256 `2eb71c1e95c99b3c...`; its pages are byte-identical to the format 3 pack's. Each pair is the same VPK and the same pack, with loading ahead on (the default, a 32 MiB cap) and off (`RADICAL_TEXTURE_PRELOAD=0`, which is how pages loaded before). Every run passed `vita_emu.sh`: exit 0 after every frame, 0 sources decoded, 0 unusable pages, 0 loads over budget.
+
+| Run (`work/vita/emu/`) | | Loads: main thread / prepared ahead | Worst frame with loads | p99 of frames with loads | Work p99 (whole run) | Main-thread load time |
+|---|---|---|---|---|---|---|
+| title, 2,400 frames | off `20261130-113527-i44` | 93 / 0 | 58.4 ms (1091: 26 pages, 41.8 ms of loading) | 58.4 | 17.08 | 233 ms (198 SHA-256) |
+| | on `20261130-113243-i44` | 7 / 86 | 17.5 ms (393: 3 pages read here, 10.3 ms) | 17.5 | 16.99 | 44 ms (17 SHA-256) |
+| level 1, 4,000 frames, `t2d-vita-level1.txt` | off `20261130-114111-i44` | 183 / 0 | 44.9 ms (1520: 6 pages, 41.6 ms) | 36.5 | 17.03 | 484 ms (387 SHA-256) |
+| | on `20261130-113800-i44` | 36 / 146 | 42.4 ms (1520: 4 read here, 2 prepared, 37.3 ms) | 37.5 | 16.75 | 197 ms (115 SHA-256) |
+| level 1, `RADICAL_TEXTURE_BUDGET=8` | off `20261130-114743-i44` | 421 / 0, 386 evictions | 57.8 ms (2940: 13 pages) | 30.1 | 17.18 | 1,019 ms |
+| | on `20261130-114428-i44` | 409 / 15, 389 evictions | 60.3 ms (2940: 13 pages) | 29.6 | 16.83 | 981 ms |
+
+(The table's "main thread" counts are frames.tsv's from frame 10; the log's run line counts every frame.) The frames that were the problem:
+
+| Frame | Before (off) | After (on) |
+|---|---|---|
+| 1091, the attract sequence starts: 26 pages | 58.4 ms (41.8 of loading) | 16.5 ms: all 26 prepared ahead, 2.3 ms to upload them |
+| 1626, title: 8 pages | 23.6 ms | 16.5 ms: prepared ahead |
+| 813, intro: 3 pages | 21.8 ms | 16.3 ms: prepared ahead |
+| level 710: 8 pages | 24.2 ms | 16.5 ms |
+| level 901: 7 pages | 24.1 ms | 8.2 ms |
+| level 1520, the cut into Desert Town: 6 pages | 44.9 ms | 42.4 ms |
+| level 2670, the Level 1 card: 5 pages | 36.5 ms | 35.4 ms |
+
+- **What is left at 1520 and 2670.** Each first draws from groups no earlier frame drew from: at 1520, Desert Town's intro cutscene and level sets; at 2670, the controls tutorial's. So there is nothing to trigger a read before that frame. Each also loads a 4096×256 page (2 MiB, about 24 ms of reading and hashing on Vita3K) on the main thread. The worker takes the group's other pages in parallel: at 1520, 2 of the 6 were prepared while the main thread read the rest. Reading these ahead needs a trigger before the scene's first draw, such as the port's scene keys (docs/atlas-repack.md, "What's left").
+- **A spike that isn't loading.** Frame 3236 (on) and 3267 (off): one 128 KiB page took 33 ms whether it was prepared or not. CDRAM in use went past 32 MiB there, so GXM's heap mapped a new 16 MiB block for it. That is device memory growing, not the read; it happens once per block.
+- **Under 8 MiB**, budget pressure cancelled loading ahead 26 times, and almost every load was read on the main thread, as before. As designed: under pressure, a guess would only push out what the scene draws. 15 loads were hits.
+- **Wasted reads.** Title 0, level 1 226 pages (38 MiB), all on the worker. These are pages of groups the run drew from that it never drew, mostly the big level groups, which T2D's static scene data overstates (docs/atlas-repack.md: Desert Town 282 pages static, 160 drawn).
+- **Memory.** Loading ahead holds up to 32 MiB of the C heap. Its peak was 30.2 MiB in the title run and 32.0 MiB in level 1. The C heap's peak use went from 113.7 to 143.6 MiB (title) and from 115.2 to 147.0 MiB (level 1, 161.5 MiB taken of the 192 MiB heap). Pages resident, CDRAM and the GC heap are unchanged: 16.6 / 31.1 MiB of pages, 20.3 / 34.8 MiB of CDRAM, 28.7 MiB of GC heap.
+- **A smaller cap.** Level 1 with `RADICAL_TEXTURE_PRELOAD=16` (`20261130-115138-i44`): 88 hits instead of 146, 377 pages wasted (newer groups replaced older ones before their draws), 710 and 901 back at 30 and 31 ms, C heap 130.9 MiB used. So 32 MiB is the default. A level that needs more of the heap can lower it.
+- **Textures are unchanged.**
+  - Title: on, off and the run before loading ahead (`20261130-094203-i44`) give byte-identical shots at 1200 and 2399.
+  - Level 1: on and off are byte-identical at 1050, 2600 and 2800, and so is the 8 MiB pair. At 3350 and 3850 they differ by the game's state: a bullet sprite in flight in one of them. Every pair of level runs, off against the older run too, diverges in `DrawMesh` counts from frames 1665 to 1668.
+
+On PC (hidden, silent, `RADICAL_FIXED_DT=1`), with loading ahead on and RGBA8 pages, the 14 title and Options shots and the 12 Desert Town shots are byte-identical to substitution off.
+
+**Still open:** loading pages ahead of a scene's first draw (above); a run on a console, where the read and the hash are slower than on Vita3K and the loader thread competes with the game's for three cores; the other 18 levels' working sets on the Vita. By `docs/atlas-repack.md`'s static figures they need 41 to 112 MiB of pages as RGBA 4444; those over the 80 MiB budget would evict. A run draws less than the static figure: level 1 took 31 MiB here, against 47 MiB static.
