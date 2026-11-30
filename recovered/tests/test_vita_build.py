@@ -99,9 +99,9 @@ class Pack(unittest.TestCase):
         keeps its own folder (stage_data.endpoint_format)."""
         v = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))["vita"]
         folder = v["texture_pack"].rsplit("/", 1)[0]
-        self.assertTrue(folder.endswith("-f5"), folder)
+        self.assertTrue(folder.endswith("-f6"), folder)
         packer = (REPO / "tools" / "atlas-repack" / "pack.py").read_text(encoding="utf-8")
-        self.assertIn("MAGIC, VERSION = b'RDTXPACK', 5", packer)
+        self.assertIn("MAGIC, VERSION = b'RDTXPACK', 6", packer)
 
 
 class VpkPack(unittest.TestCase):

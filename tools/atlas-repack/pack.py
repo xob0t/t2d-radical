@@ -72,6 +72,7 @@ from pathlib import Path
 import lz4
 import lz4.block
 import numpy as np
+import xxhash
 from PIL import Image
 
 sys.dont_write_bytecode = True
@@ -88,7 +89,7 @@ WORK = port.WORK
 
 MB = 1024 * 1024
 LANGS = ('CNS', 'CNT', 'JP', 'KR')
-MAGIC, VERSION = b'RDTXPACK', 5
+MAGIC, VERSION = b'RDTXPACK', 6
 TEXEL_FORMATS = {'rgba4444': 1, 'rgba8': 2}
 CODECS = {'none': 0, 'lz4': 1}  # how a page file stores its texels (format 5)
 LZ4_LEVEL = 12  # LZ4-HC's highest: the decode is as fast at any level, and the pack is smallest
@@ -100,7 +101,13 @@ EDGE_REPEAT = 2  # the border past a pack's edge holds its other side, as Repeat
 MANIFEST = 'manifest.bin'
 # Raised with every change to what this tool writes for the same inputs (layout, encoding, manifest, check): a pack
 # built by another version is never reused (--reuse).
-PACKER_VERSION = 3  # 2: manifest format 4, with page groups; 3: format 5, pages stored as LZ4 blocks
+PACKER_VERSION = 4  # 2: manifest format 4, with page groups; 3: format 5, pages stored as LZ4 blocks; 4: format 6,
+# each source's XXH3-128 beside its SHA-256
+# XXH3-128 (manifest format 6) names each source by its encoded bytes beside their SHA-256: Radical identifies a source
+# by its size and XXH3-128 at LoadImage, which hashes at memory speed where SHA-256 took seconds on a Vita (Radical's
+# docs/texture-pack.md, "Identifying sources"). Its output is frozen since xxHash 0.8.0; xxh3_128_bytes() checks the
+# installed package against known digests (Radical's tests check its own build against the same ones).
+XXH3_KNOWN = ((b'', '99aa06d3014798d86001c324468d497f'), (b'abc', '06b05ab6733a618578af5f94892f3950'))
 
 
 def sha256_hex(data):
@@ -338,6 +345,18 @@ def sha256(data):
     return hashlib.sha256(data).digest()
 
 
+def xxh3_128_bytes(data):
+    """XXH3-128 of data, as Radical's core/xxh3.h gives it (XXH128_canonical_t: the high half first, big-endian)."""
+    if not getattr(xxh3_128_bytes, 'checked', False):
+        for known, want in XXH3_KNOWN:
+            got = xxhash.xxh3_128(known).hexdigest()
+            if got != want:
+                sys.exit(f'the xxhash package gives XXH3-128 {got} for {known!r}, not {want}: '
+                         'python -m pip install -r tools/atlas-repack/requirements.txt')
+        xxh3_128_bytes.checked = True
+    return xxhash.xxh3_128(data).digest()
+
+
 def page_name(i):
     return 'p%03d.bin' % i
 
@@ -383,7 +402,7 @@ def decode_stored(data, codec, size):
 
 
 def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes, groups=(), stored=None, codec='none'):
-    """Radical's texture pack manifest, format 5 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
+    """Radical's texture pack manifest, format 6 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
     page_bytes: each page's texels; stored: each page's file bytes (default: the texels), as `codec` stores them;
     pack_rects: per pack, its rects (dicts with x, y, w, h, page); sizes: per pack, (w, h); passes: (vs, ps, cg_vs,
     cg_ps, kind, mask, property): the DXBC's SHA-256 and the Cg digests of the programs Radical runs on GXM; groups:
@@ -401,7 +420,8 @@ def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes, gr
     for k in sorted(pngs):
         rects = sorted(pack_rects[k], key=lambda r: (r['x'], r['y'], r['w'], r['h']))
         w, h = sizes[k]
-        out += struct.pack('<Q', len(pngs[k])) + sha256(pngs[k]) + struct.pack('<HHB3xI', w, h, EDGE_REPEAT, len(rects))
+        out += struct.pack('<Q', len(pngs[k])) + sha256(pngs[k]) + xxh3_128_bytes(pngs[k])
+        out += struct.pack('<HHB3xI', w, h, EDGE_REPEAT, len(rects))
         for r in rects:
             out += struct.pack('<HHHHHBx', r['x'], r['y'], r['w'], r['h'], r['page'], border)
     for name, members in groups:
@@ -443,7 +463,7 @@ def page_groups(pages):
 def read_manifest(data):
     """manifest() back: (pages, passes, sources, groups). pages: (name, w, h, format, bytes, sha256, codec, stored),
     bytes the texels' size and stored the file's, which sha256 covers; passes: (vs, ps,
-    cg_vs, cg_ps, kind, mask, property); sources: (size, sha256, w, h, edge, rects) with rects (x, y, w, h, page,
+    cg_vs, cg_ps, kind, mask, property); sources: (size, sha256, xxh3, w, h, edge, rects) with rects (x, y, w, h, page,
     border); groups: (name, pages)."""
     assert data[:8] == MAGIC, 'not a texture pack manifest'
     version, nsources, npages, npasses, flags, ngroups = struct.unpack_from('<IIIIII', data, 8)
@@ -469,12 +489,12 @@ def read_manifest(data):
         pos += 132 + n
     for _ in range(nsources):
         (size,) = struct.unpack_from('<Q', data, pos)
-        digest = data[pos + 8 : pos + 40]
-        w, h, edge, n = struct.unpack_from('<HHB3xI', data, pos + 40)
-        pos += 52
+        digest, xxh3 = data[pos + 8 : pos + 40], data[pos + 40 : pos + 56]
+        w, h, edge, n = struct.unpack_from('<HHB3xI', data, pos + 56)
+        pos += 68
         rects = [struct.unpack_from('<HHHHHBx', data, pos + 12 * i) for i in range(n)]
         pos += 12 * n
-        sources.append((size, digest, w, h, edge, rects))
+        sources.append((size, digest, xxh3, w, h, edge, rects))
     for _ in range(ngroups):
         (n,) = struct.unpack_from('<H', data, pos)
         name = data[pos + 2 : pos + 2 + n].decode('ascii')
@@ -490,17 +510,22 @@ def read_manifest(data):
     return pages, passes, sources, groups
 
 
-def check(out, decoded, fmt):
+def check(out, decoded, fmt, pngs=None):
     """Every rect of every pack, with its border, through the manifest and the written pages read as tori, against
-    its pack read with Repeat: the same texels (rounded for RGBA 4444)."""
+    its pack read with Repeat: the same texels (rounded for RGBA 4444). With pngs, each source's size, SHA-256 and
+    XXH3-128 in the manifest must be its PNG's (AssertionError otherwise)."""
     pages, _passes, packs, _groups = read_manifest((out / MANIFEST).read_bytes())
+    if pngs is not None:
+        assert len(packs) == len(pngs), (len(packs), len(pngs))
+        for (size, digest, xxh3, *_rest), k in zip(packs, sorted(pngs)):
+            assert (size, digest, xxh3) == (len(pngs[k]), sha256(pngs[k]), xxh3_128_bytes(pngs[k])), k
     arrs = []
     for name, w, h, _tf, size, hsh, codec, stored in pages:
         data = (out / name).read_bytes()
         assert len(data) == stored and sha256(data) == hsh, name
         arrs.append(decode_page(decode_stored(data, codec, size), w, h, fmt)[::-1])  # rows from the bottom
     bad, count = [], 0
-    for k, (_size, _hsh, sw, sh, edge, rects) in enumerate(packs):
+    for k, (_size, _hsh, _xxh3, sw, sh, edge, rects) in enumerate(packs):
         assert edge == EDGE_REPEAT
         src = decoded[k][::-1]
         if fmt == 'rgba4444':
@@ -713,7 +738,7 @@ def main():
         'unknown_scene_images': unknown,
     }
     if not a.no_check:
-        res = check(out, decoded, a.format)
+        res = check(out, decoded, a.format, pngs)
         report['check'] = {'rects': res['rects'], 'mismatched': len(res['mismatched']),
                            'examples': [list(map(str, x)) for x in res['mismatched'][:10]]}
         log('check: %d rects compared with their borders, %d differ' % (res['rects'], len(res['mismatched'])))

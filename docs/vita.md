@@ -38,12 +38,12 @@ The console's two need Radical's `tools/vita-console` (xob0t/radical, branch `vi
 - **Staging.** `scripts/vita/stage_data.py`:
   - Radical's ownership check (Valve's `steam_api64.dll`, Steam build 24040403);
   - then `Terminator 2D NO FATE_Data` without `il2cpp_data` and `Plugins` to green's `ux0:radical-data/t2d/Data` (the pack's `vita.data`), with Radical's schemas;
-  - then the texture pack to `ux0:radical-data/t2d/texture-pack-f5` (the folder of the pack's `vita.texture_pack`; "One folder per manifest format", below): the manifest and exactly the pages it lists, nothing else. 1,759 files: 26 MiB with LZ4 pages (the default), 625 MiB with `--codec none`. `--texture-pack <manifest>` stages another, `--no-texture-pack` none.
+  - then the texture pack to `ux0:radical-data/t2d/texture-pack-f6` (the folder of the pack's `vita.texture_pack`; "One folder per manifest format", below): the manifest and exactly the pages it lists, nothing else. 1,759 files: 26 MiB with LZ4 pages (the default), 625 MiB with `--codec none`. `--texture-pack <manifest>` stages another, `--no-texture-pack` none.
     - The manifest is read once. The pages sent are the ones those bytes list.
     - The pack's `report.json` must record those bytes' SHA-256 (`manifest_sha256`) and name the build the ownership check passed.
     - The manifest file sent must still have that SHA-256, here and on green.
     - The manifest must pass Radical's checks: its `tools/texture-pack/manifest.py` makes every check the engine's parser makes (page names, formats, power-of-two sizes, codecs, frames, groups), so the stager publishes no manifest Radical refuses. Before, it read page sizes and names without them, and would have sent a 3x1 page.
-    - The manifest's format must be the folder's (`-f5`: format 5).
+    - The manifest's format must be the folder's (`-f6`: format 6).
     - Each page is checked as Radical checks it before upload: a regular file in the manifest's folder, opened once, its size on that handle the manifest's stored size (an LZ4 page's compressed bytes), its SHA-256 the manifest's, and an LZ4 page's block decoded to exactly the page's texels (with the `lz4` package, which staging an LZ4 pack needs). A block that decodes to fewer bytes is refused. Before, only the size and the SHA-256 were checked, so a block whose digest the manifest declared but that decodes short was sent, and Radical refused it at its first draw.
 
     Otherwise nothing of the pack is sent, and nothing else either: the pack is checked before the data and the schemas go. Before, the report and the pages were checked against the build and a manifest read at another time.
@@ -52,11 +52,11 @@ The console's two need Radical's `tools/vita-console` (xob0t/radical, branch `vi
   - Only that publish (the rename, the link and the cleanup) takes the lock on green per folder (Radical's `vita.py` `remote_lock`). The upload and the check don't, so a run can take its hold while a version uploads. Before, the lock was held through the whole 8-minute upload, and a run that started then waited for it. The cleanup leaves another staging's `.tmp-` folder alone.
   - **Versions in use stay.** After a publish the newest `--keep` versions stay (2 by default), and so does any version a run holds. An older one goes only if an exclusive flock on its `<version>.hold` can be had at once; otherwise the log says `kept ...: a run holds it`.
   - It sends nothing that is already there unchanged (the version's `.radical-stage` record), so later builds don't resend the 551 MB.
-- **Building.** `recovered/build.py --arch armv7`: Radical's pipeline with this pack. The VPK is `work/recovered-build/armv7/vpk/radical_vita_game.vpk`, title `TNFR00001` (the pack's `vita` section). Its `radical-game.txt` names the texture pack, `ux0:radical-data/t2d/texture-pack-f5/manifest.bin` (the pack's `vita.texture_pack`), which Radical's host opens before the first scene. `--arch` and `--game` are the wrapper's: any spelling of them after `--` is refused, and `--game` goes to both the staging and the build.
+- **Building.** `recovered/build.py --arch armv7`: Radical's pipeline with this pack. The VPK is `work/recovered-build/armv7/vpk/radical_vita_game.vpk`, title `TNFR00001` (the pack's `vita` section). Its `radical-game.txt` names the texture pack, `ux0:radical-data/t2d/texture-pack-f6/manifest.bin` (the pack's `vita.texture_pack`), which Radical's host opens before the first scene. `--arch` and `--game` are the wrapper's: any spelling of them after `--` is refused, and `--game` goes to both the staging and the build.
 - **Application.platform** is `WindowsPlayer` on the Vita too, by the pack's `vita.platform`: the recovered code is the PC build's, and its menus, input and saves are the Windows player's.
 - **Running.** `--run` uses Radical's `tools/recovered/vita_emu.sh`: Vita3K instance 44, under the `vita3k-44` lock and green's lock on the title. `--input <script>` drives it, `--clear-saves` starts with no saves. It fails unless the game ended this run with exit 0 after every frame.
   - **One pack version a run.** Before the run starts, `--run` holds the texture pack's published version (`stage_data.py`, `hold_texture_pack`), in the folder the VPK's own `radical-game.txt` names (not the one the game pack names now, so an older VPK holds the pack of its own format). Under the pack's staging lock it reads which version the link names. It takes a shared flock on that version's `.hold`, held by a process on green that lives as long as the run's ssh session, and releases the staging lock.
-  - The host gets that version's own folder and its manifest's SHA-256: `RADICAL_TEXTURE_PACK=ux0:radical-data/t2d/texture-pack-f5.v-<digest>/manifest.bin` and `RADICAL_TEXTURE_PACK_SHA256`. Radical opens only that manifest (its `docs/vita-game.md`).
+  - The host gets that version's own folder and its manifest's SHA-256: `RADICAL_TEXTURE_PACK=ux0:radical-data/t2d/texture-pack-f6.v-<digest>/manifest.bin` and `RADICAL_TEXTURE_PACK_SHA256`. Radical opens only that manifest (its `docs/vita-game.md`).
   - So a pack published during the run neither reaches the run nor deletes the version it reads. Before, the host opened `texture-pack/manifest.bin` through the link, and Vita3K resolved the link again on every page read. A publish mid-run could mix two versions' pages, and its cleanup could delete the version being read.
   - An `--env RADICAL_TEXTURE_PACK=...` of your own takes no hold.
 
@@ -65,14 +65,14 @@ The console's two need Radical's `tools/vita-console` (xob0t/radical, branch `vi
   - `shot-<frame>-backbuffer.png` and `-cam_rt.png`;
   - Vita3K's `vita3k.log`.
 - **One folder per manifest format.** A VPK's host reads the manifest formats up to the `texture_pack` API of the Radical it was built from, and refuses a newer one: the run stops at start. An installed VPK keeps the folder its `radical-game.txt` names. So publishing a format 5 pack to the folder a format 4 VPK reads would stop that VPK at its next start (t2d-radical#9's review). The folder names its format instead:
-  - The game pack's `vita.texture_pack` is `ux0:radical-data/t2d/texture-pack-f5/manifest.bin`, for the format `tools/atlas-repack/pack.py` writes (5). A test checks that the two agree (`recovered/tests/test_vita_build.py`).
+  - The game pack's `vita.texture_pack` is `ux0:radical-data/t2d/texture-pack-f6/manifest.bin`, for the format `tools/atlas-repack/pack.py` writes (6). `texture-pack-f5` keeps the format 5 pack the VPKs built before it read. A test checks that the two agree (`recovered/tests/test_vita_build.py`).
   - `stage_data.py` publishes only a manifest of the folder's format there (`endpoint_format`). Before it reads the game, it refuses a `vita.texture_pack` whose folder names no format (`<name>-f<N>`). A pack of a newer format goes to a folder of its own, with a VPK built to name it.
   - `texture-pack`, the folder of the format 4 VPKs built before this, is never published to again. It keeps the format 4 pack those VPKs read, on green (`texture-pack.v-0e9807d93fac24b5`) and on the console .139 (the same version, "On a PS Vita console", below).
   - `build.py --run` holds the folder the VPK names, so a VPK built before a format change runs with its own pack.
   - The console (`stage_data.py --console`) has the same destinations as console paths, and each part runs the same `main()` inside the console's lock, so the same rule holds there. The format 5 pack goes to `ux0:radical-data/t2d/texture-pack-f5` on the console too, beside `texture-pack`. Radical's `device.publish` puts it in place by renames under a journalled intent, and `--keep` prunes with `device.prune`, which takes only this stager's versions of that folder (`texture-pack-f5.v-...`, never `texture-pack.v-...`). Radical's console `run.py` pins the pack the VPK's own `radical-game.txt` names, as `build.py --run` does on green. On the console the pack part is staged and checked after the data and the schemas (each part is its own locked step); on green, the pack is checked before anything is sent.
   - The other choice was to publish only while installing the matching VPK. It wasn't taken: Vita3K instances share green's `ux0:radical-data` and each installs its own VPK, so one publish can't be tied to every VPK that reads the folder. A console run installs its VPK apart from staging, and could find a pack staged since its install.
 - **GC.** The pack's `vita.gc_time_slice_ms` is 3: T2D's own build uses Unity's incremental GC with a 3 ms time slice, so its VPK builds Boehm in incremental mode (Radical's `docs/vita-game.md`, "The GC"; "The GC on the console", below). `-- --vita-gc-time-slice-ms 0` builds the GC that stops the world, for comparisons.
-- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 5, which added the `vita` section's `gc_time_slice_ms` (xob0t/radical#36, branch `vita/gc-incremental`), and its `pipeline` API 3: Radical's `pack.py` reads the `vita` section on every arch, so a PC build needs a Radical that takes that key too; an older one is refused by its API version, before its `pack.py` would fail on the key. Since 4 the `vita` section's `data` and `texture_pack` must be inside `ux0:radical-data/`, where Radical's safe eboots can open them (xob0t/radical#31, branch `vita/gc-thread-stop`; 3 added `texture_pack`, xob0t/radical#26). Holding a version needs #26's host too, which reads `RADICAL_TEXTURE_PACK_SHA256`. The pack is manifest format 5, with page groups and LZ4 page files, so `scripts/vita/build.py` and the packer also need Radical's `texture_pack` API 5 (branch `render/texture-pack-lz4`).
+- **Versions.** `scripts/locate.py` needs Radical's `vita_target` API 5, which added the `vita` section's `gc_time_slice_ms` (xob0t/radical#36, branch `vita/gc-incremental`), and its `pipeline` API 3: Radical's `pack.py` reads the `vita` section on every arch, so a PC build needs a Radical that takes that key too; an older one is refused by its API version, before its `pack.py` would fail on the key. Since 4 the `vita` section's `data` and `texture_pack` must be inside `ux0:radical-data/`, where Radical's safe eboots can open them (xob0t/radical#31, branch `vita/gc-thread-stop`; 3 added `texture_pack`, xob0t/radical#26). Holding a version needs #26's host too, which reads `RADICAL_TEXTURE_PACK_SHA256`. The pack is manifest format 6, with page groups, LZ4 page files and each source's XXH3-128, so `scripts/vita/build.py` and the packer also need Radical's `texture_pack` API 6 (branch `render/fast-source-id`).
 
 ## How far it gets
 
@@ -324,7 +324,14 @@ The console at 192.168.1.139, under its lock (`~/.t3/vita-device.lock`, rubinite
 | `t2d/texture-pack`, format 3 (`a75a57ed53ad8970`) | 1,759 | 624.8 MiB | 0.65-0.85 MiB/s (small files) | 257.4 s | 0 differ, published |
 | `t2d/texture-pack`, format 4 (`0e9807d93fac24b5`, 209 groups) | 1,759 | 624.8 MiB | 0.8 MiB/s | 261.9 s | 0 differ, published over format 3, which was then removed (`--keep 1`); the data and schemas were already there and not sent |
 
-Those packs are formats 3 and 4, staged to `t2d/texture-pack` before "One folder per manifest format" (above). The format 5 (LZ4) pack goes to `t2d/texture-pack-f5` on the console, as on green: 26 MiB, through the same checks, `device.publish` and `--keep` (`device.prune` matches `texture-pack-f5.v-...` only), and the format 4 VPK installed there keeps `t2d/texture-pack`. Not staged to the console yet: its console run comes after these PRs merge.
+Those packs are formats 3 and 4, staged to `t2d/texture-pack` before "One folder per manifest format" (above). The LZ4 packs went to folders of their own on 2026-11-30, through the same checks and `device.publish` ("LZ4 pages and start-up on the console", below):
+
+| Part | Files | Size | Upload | Hashed on the console | Result |
+|---|---|---|---|---|---|
+| `t2d/texture-pack-f5`, format 5 (`6887a81141c05311`, manifest `4d6cfef5...`) | 1,759 | 26.6 MiB | 0.04 MiB/s (small files) | 157.0 s | 0 differ, published |
+| `t2d/texture-pack-f6`, format 6 (`b8cd2050de6808e0`, manifest `71e6be7d...`) | 1,759 | 26.6 MiB | 0.04 MiB/s | 164.6 s | 0 differ, published (the first try stopped at `p258.bin` when the console's FTP stopped answering; the second resumed the upload) |
+
+The pages of the two are byte-identical; only the manifest differs. `t2d/texture-pack` keeps format 4 for the VPKs built before.
 
 ### What ran
 
@@ -436,6 +443,73 @@ Until Radical's `vita/gc-incremental`, T2D's Vita build compiled IL2CPP's write 
 - **Start-up** is within the runs' spread. The write barriers cost at most about 1 s of the 35 s.
 - **Vita3K**, the same level 1 run (instance 44): the stops are 23.5 ms p50, 28.1 ms max with the GC that stops the world, against 3.1 ms p50, 7.5 ms max incremental. Playing p99 was 16.57 and 16.58 ms.
 - **What is left** is the finishing stop, 19-20 ms. Radical's `docs/vita-game.md` ("The GC") has a guess, not measured: the strong GC handles for T2D's ~155,000 Mesh wrappers, which every stop scans as roots.
+
+### LZ4 pages and start-up on the console (2026-11-30)
+
+The format 5 (LZ4) pack measured on .139, then Radical's `render/fast-source-id` (xob0t/radical#PR) with this branch's format 6 pack. Every run was at 444 MHz (the host's clocks), with the shader cache kept (`--keep-cache`), `RADICAL_FIXED_DT=1`, the title and level 1 runs as above, and each step inside the console's lock. Every run passed: `RESULT exit 0` after every frame, 0 sources decoded, 0 unusable pages, 0 loads over budget, 0 evictions.
+
+- **Builds.** "main": Radical main (`20012b1`, LZ4 pages and the clocks) and this repo's main, format 5 pack in `texture-pack-f5`. "branch": Radical `render/fast-source-id` and this branch, format 6 pack in `texture-pack-f6`: sources identified by XXH3-128, the source's TextAsset found by `TextAsset.bytes`' hint, and streaming audio clips' bank headers read at their first use (Radical's `docs/vita-game.md`, "Start-up on a console").
+- **Runs** (`work/vita/console/<run>/`, main's in the base worktree's `work/`): session 1 (19:10-19:17) main title `20261130-191041-console`, level `-191445-`; session 2 (20:12) the branch's first build with the format 5 pack (`RADICAL_TEXTURE_PACK` given), title `-201213-`, which logs SHA-256 per source; session 3 (20:44-20:56) main title `-204411-` and level `-204601-` as the control, then the branch title `-204828-` and level `-205010-`, and with `RADICAL_PROFILE=1` title `-205236-` and level `-205422-`.
+
+**Start-up.** Frame 0 is the game's `Main.main` (in `UnityMain.Start`); frames 49 to 60 are the twelve atlases' `LoadImage`s, one a frame.
+
+| | format 4 (clocks build, above) | main, format 5 (session 1 / session 3) | branch, format 6 (session 3) |
+|---|---|---|---|
+| Frame 0 ends (title / level) | 21.6 / 19.2 s | 19.9 / 21.7 s; 18.8 / 19.2 s | **15.2 / 18.0 s** |
+| Frame 100 ends (title / level) | 34.2 / 32.0 s | 32.4 / 34.4 s; 31.7 / 32.0 s | **22.7 / 25.4 s** |
+| Frame 0's own work (title) | 17.3 s | 16.5 s; 15.2 s | **11.6 s** |
+| Frames 49-60 (title / level) | 9.7 s | 11.0 / 11.1 s; 11.2 / 11.2 s | **5.8 / 5.8 s** |
+| Identifying the 12 sources | SHA-256, about 5 s | SHA-256, about 5 s | XXH3-128, 0.27 s |
+
+- **No format 5 regression.** Format 4's "19-22 s" (above) is when frame 0 ends; its frame 100 came at 32.0-34.2 s. Main with format 5 reaches frame 100 at 31.7-34.4 s, the same. Frame 100 at 34-37 s in the GC agent's runs (radical#36) is within about 2 s of that.
+- **Source identification.** The branch with the format 5 pack logs SHA-256 per source: 113.9 ms for 1.2 MB to 1,073.3 ms for 10.8 MB, 5.0 s for the 47 MB (9.4 MB/s). With format 6, XXH3-128 (NEON) takes 5.2 to 60.4 ms, 0.27 s in all (175 MB/s).
+- **Where start-up goes now** (the profile, `-205236-`; Radical's `docs/vita-game.md`, "Profile"). A timed icall costs about 2.9 µs more on the console, and frame 0 makes 1.7 million of them, so the profiled frame 0 is 16.5 s against 11.6 s. Frequent icalls' counters carry most of that.
+  - Before frame 0, 3.5 s: `il2cpp_init` 1.05 s, the texture pack's open with GXM's start 0.87 s, managed init and icall binding 0.41 s, the asset database and type trees 0.25 s, the clocks, logs and engine init the rest.
+  - Frame 0, 11.6 s, the game's `Main.main`:
+    - 930 `Resources.Load` of AudioClips, 1.8 s: 1.9 ms per clip object read from the data. Their FSB5 bank headers (a 4 KiB read each, 5.7 ms on the card) wait for each clip's first play now; that was another 5.3 s before frame 0 (the branch's first build: frame 0 at 19.1 s).
+    - 153,710 meshes made with six Mesh icalls each (`Internal_Create`, two `SetArrayForChannel`, `SetIndices`, `RecalculateNormals`, `MarkDynamic`, and five `canAccess`): 5.9 s profiled, about 1 s of it without the profile's cost.
+    - Shaders from the cache 0.21 s (first launch: 1.4 s, above).
+    - The rest is the game's own code and the collector (4 collections, 118 ms in all).
+  - Frames 49-60, 5.8 s: the 14 TextAssets read from the card, 4.76 s (47 MB of PNGs at about 10 MB/s); `TextAsset.bytes`' copies into managed arrays, 0.86 s (about 55 MB/s on this heap); XXH3-128 0.27 s; finding each source's TextAsset 2.4 ms (comparing the bytes took 0.76 s); 6 collections, about 0.5 s.
+- **What is left** (not done here):
+  - Reading the atlases' 47 MB at all. A stand-in never decodes them, but the game reads `TextAsset.bytes` and hands them to `LoadImage`: 5.6 s of reads and copies.
+  - The meshes: 1.7 million icalls in `Main.main`.
+  - AudioClip object reads, 1.8 s for 930.
+  - `il2cpp_init`, 1.05 s.
+  - Page file opens (below).
+
+**Frames after start-up** (frames.tsv from frame 100; work p50 / p99 / max ms; with `RADICAL_FIXED_DT=1` a frame's work includes the vsync wait):
+
+| | format 4 (clocks) | main f5, session 1 | main f5, session 3 | branch f6, session 3 |
+|---|---|---|---|---|
+| Title menu, 1800-2399 | 16.54 / 16.81 / 92.3 | 16.53 / 16.68 / 85.0 | 16.54 / 16.60 / 101.5 | 16.53 / 16.60 / 110.7 |
+| Attract, 900-1499 | 18.57 / 52.1 / | 18.80 / 51.40 / 74.2 | 18.59 / 50.95 / 76.2 | 18.89 / 54.92 / 75.4 |
+| Level 1 playing, 3000-3699 | 16.53 / 41.6 / 479.4 | 16.50 / 116.21 / 276.2 | 16.52 / 106.38 / 277.3 | 16.51 / 144.22 / 330.4 |
+| Level 1 paused, 3700-3999 | p99 23.2 | 16.51 / 23.92 / 65.6 | 16.51 / 23.75 / 64.5 | 16.51 / 50.45 / 76.4 |
+| Worst frames, title | 1091: 879 (and start-up) | 393: 166, 392: 158 | 393: 821, 392: 711, 1567: 281 | 392: 708, 393: 631, 1567: 266 |
+| Worst frames, level | 1520: 958, 2670: 528, 3355: 479 | 1520: 733, 2670: 556, 2939: 443 | 2425: 1,236, 1520: 1,114, 2670: 536 | 1520: 1,145, 2425: 1,110, 2670: 567 |
+
+**Page loading** (from frame 10):
+
+| | Main-thread loads: time (read / SHA-256 / decode) | Prepared ahead | Worker: time (read) |
+|---|---|---|---|
+| title, format 4 (clocks) | 7: 686 ms (SHA-256 197) | 86 | |
+| title, main f5, session 1 | 8: 203 ms (173 / 8 / 13) | 84 | 2,838 ms (2,349) |
+| title, main f5, session 3 | 9: 2,103 ms (2,070 / 10 / 15) | 83 | 17,406 ms (16,918) |
+| title, branch f6, session 3 | 10: 1,898 ms (1,862 / 10 / 16) | 82 | 15,894 ms (15,411) |
+| level, format 4 (clocks) | 34: 3,613 ms (SHA-256 1,029) | 148 | |
+| level, main f5, session 1 | 46: 3,348 ms (3,148 / 60 / 93) | 136 | 23,682 ms (22,461) |
+| level, main f5, session 3 | 63: 8,939 ms (8,705 / 74 / 107) | 118 | 31,850 ms (30,661) |
+| level, branch f6, session 3 | 58: 8,244 ms (8,018 / 70 / 104) | 124 | 33,467 ms (32,268) |
+
+- **LZ4 took the hashing out; the card's reads are what is left.** With LZ4 the main thread's page loads are 94-98% file reads. SHA-256 is 2% and decoding 3%; with format 4, SHA-256 was 28% of the level's main-thread loading.
+- **The reads depend on the console's state.** The same main build read pages 7 times slower in session 3 than in session 1: the worker's reads were 12.6 ms a page in the title at 19:10, and 91 ms at 20:44. Between the two, the format 6 staging ran, and the console's FTP and command server stopped answering for about 20 minutes (from about 19:20 to 19:38; the GC agent saw it too). Session 3's frame times are therefore slower for main and the branch alike. The branch's page loads match main's within the session: their pages are the same bytes, and the branch doesn't change page loading. The title's 392-393 and 1567-1578 and the level's 1520, 2425 and 2670 are reads on the main thread of pages from groups not read ahead, or with the worker's reads competing on the card ("Page loads", above).
+- **A file a page.** Staging hashed the 1,761 small files at 89 ms a file on the console (157 s for 26.8 MiB), where a large file hashes at 4.9 MiB/s. Opening a file on `ux0:` costs tens of milliseconds, and each page is a file. Putting the pages in one file, read at offsets, would take most of that out; it needs a manifest format with page offsets and the stager's support. Not done here.
+- **Card contention.** As before, the worker's reads and the main thread's compete on the card. A frame that loads a page the worker hasn't prepared waits behind its reads: at 1520, the cut into Desert Town, 4 main-thread loads took 958 ms (branch, session 3) and 726 ms (main, session 1).
+
+**Memory** (peaks): the same in all four format 5 and 6 runs, and as before. Title: C heap 143.1-143.7 MiB taken, the GC heap 28.7 MiB, CDRAM 20.3 MiB, pages 16.6 MiB, the loader 29.2-30.2 MiB. Level: C heap 160.6-160.8 MiB taken (147.0-147.4 used), GC heap 28.7, CDRAM 34.8-35.0, pages 31.1-31.2, the loader 32.0 MiB. GC: 11 (title) and 12 (level) collections, 0.62 and 0.71 s, each about 83 ms, in every run.
+
+**On PC** (hidden, silent, `RADICAL_FIXED_DT=1`, the recovered build): Radical's full draw check passes on the format 6 pack (193 passed, 0 failed), each source found by SHA-256 and its XXH3-128 checked against the manifest's. The title (shots at 300, 800, 1200, 2399) and `t2d-level1-pause.txt` (1050 to 3050) are byte-identical with the format 6 pack on the branch, the format 5 pack on the branch, and the format 5 pack on main: 20 of 20 shots. The title's audio to a WAV (1,500 frames, 14 clips played) is byte-identical between main and the branch.
 
 ### Hardware-only failures
 

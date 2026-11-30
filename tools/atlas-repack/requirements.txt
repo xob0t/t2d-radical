@@ -3,3 +3,6 @@
 lz4==4.4.5
 numpy
 Pillow
+# XXH3-128 of each source (manifest format 6). Its output is frozen since xxHash 0.8.0, and pack.py checks known
+# digests; pinned so a pack is built the same way everywhere. 3.6.0 bundles xxHash 0.8.2.
+xxhash==3.6.0

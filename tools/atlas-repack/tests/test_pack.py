@@ -165,8 +165,9 @@ class Manifest(unittest.TestCase):
         self.assertEqual([name for name, *_ in got_pages], [pack.page_name(p) for p in range(len(pages))])
         self.assertEqual(got_passes, PASSES)
         self.assertEqual(len(got_packs), 1)
-        size, digest, w, h, edge, frames = got_packs[0]
-        self.assertEqual((size, digest, w, h, edge), (100, pack.sha256(bytes([0]) * 100), S, S, pack.EDGE_REPEAT))
+        size, digest, xxh3, w, h, edge, frames = got_packs[0]
+        self.assertEqual((size, digest, xxh3, w, h, edge),
+                         (100, pack.sha256(bytes([0]) * 100), pack.xxh3_128_bytes(bytes([0]) * 100), S, S, pack.EDGE_REPEAT))
         self.assertEqual(sorted(f[:4] for f in frames), sorted((r['x'], r['y'], r['w'], r['h']) for r in rects))
         self.assertTrue(all(f[5] == 1 for f in frames))
         # Groups: one per scene set, each listing the pages that hold its rects.
