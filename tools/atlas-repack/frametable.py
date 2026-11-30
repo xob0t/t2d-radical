@@ -1,6 +1,7 @@
 # Adapted from the T2D Vita port (t2d-no-fate-vita, tools/downgrade/atlas/frametable.py at 5a6af17), MIT,
 # (c) 2026 xob0t. Changed: no native.py fallback (the Rewind build.py pins leaves no gaps in the tables; a gap is
-# an error here).
+# an error here); read() takes the assembly's verified bytes; the command line runs the ownership check and reads
+# only the recover stage's output its provenance record binds to the checked build, and writes only under work/.
 # ruff: noqa: SIM115, TRY004, UP031
 """The game's frame table: for every image row of AssetsPack, its sheet size and, per frame, the texture pack, the
 rect in that pack and the trim. Read from the IL of Rewind's Assembly-CSharp.dll (no C# text parsing):
@@ -16,7 +17,11 @@ initialisers.
 
 Rects are in pack pixels, y from the bottom (Unity's UV origin); the PNG row of a rect's top is 4096 - y - h.
 
-Usage: python -I frametable.py --asm <Rewind>/assemblies/Assembly-CSharp.dll --out frames.json
+Usage: python -I -B tools/atlas-repack/frametable.py --out work/<file>.json [--game <T2D>] [--radical <checkout>]
+           [--asm <recover stage>/assemblies/Assembly-CSharp.dll]
+
+The default --asm is this repo's work/recovered/rewind/assemblies/Assembly-CSharp.dll, from
+`python -I recovered/build.py recover`. pack.py reads the table the same way (provenance.py).
 """
 
 import argparse
@@ -25,7 +30,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import il
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import il  # noqa: E402
 
 PACK = 'com.bitmapbureau.terminator.AssetsPack'
 ASSETS = 'com.bitmapbureau.terminator.Assets'
@@ -90,8 +96,9 @@ def jagged(asm, method, field):
     return arr, markers
 
 
-def read(asm_path, log=print):
-    asm = il.Assembly(asm_path)
+def read(asm, log=print):
+    """The table, from the assembly's bytes (or its path, for tests on synthetic assemblies)."""
+    asm = il.Assembly(asm)
     consts = constants(asm)
     statics, _ = asm.run(asm.method(PACK, 'staticInit2'), {(ASSETS, k): v for k, v in consts.items()})
     cls = statics[(PACK, 'imageclassname')]
@@ -157,15 +164,27 @@ def read(asm_path, log=print):
 
 
 def main():
+    import port
+    import provenance
+
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--asm', required=True, help="Rewind's Assembly-CSharp.dll")
-    ap.add_argument('--out', required=True)
+    ap.add_argument('--game', default=str(port.STEAM_GAME), help='T2D install (read only, after the ownership check)')
+    ap.add_argument('--radical', help='Radical checkout, for radical.exe --check-steam-api (default: tools/port.py)')
+    ap.add_argument('--asm', help="the recover stage's Assembly-CSharp.dll (default: work/recovered/rewind/assemblies)")
+    ap.add_argument('--out', required=True, help='a file under work/')
     a = ap.parse_args()
-    t = read(a.asm)
-    json.dump(t, open(a.out, 'w'), separators=(',', ':'))
-    print(
-        'rows %d, frames %d, problems %d' % (t['rows'], sum(len(i['frames']) for i in t['images']), len(t['problems']))
-    )
+    try:
+        build = port.check_game(a.game, a.radical)
+        data, record = provenance.assembly_bytes(a.asm, build)
+    except (port.Refused, provenance.Refused) as e:
+        sys.exit(f'refusing to read the frame table: {e}')
+    out = port.inside_work(a.out)
+    t = read(data)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, 'w', encoding='utf-8') as fh:
+        json.dump(t, fh, separators=(',', ':'))
+    print('%s, %s: rows %d, frames %d, problems %d' % (build, record, t['rows'], sum(len(i['frames']) for i in t['images']),
+                                                       len(t['problems'])))
     for p in t['problems'][:20]:
         print('  ' + p)
 

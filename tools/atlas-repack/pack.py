@@ -1,37 +1,41 @@
 # ruff: noqa: N806, UP031
 """Repacks Terminator 2D: NO FATE's twelve 4096x4096 texture packs into small pages, and writes the texture pack
-Radical's texture substitution reads (Radical's runtime/render/texture_pack.h and docs/texture-pack.md).
+Radical's texture substitution reads (Radical's runtime/render/texture_pack.h and docs/texture-pack.md, format 2).
 
-The scheme, the packer and the check are the T2D Vita port's (t2d-no-fate-vita, tools/downgrade/atlas/repack.py
-at 5a6af17, MIT, (c) 2026 xob0t; docs/textures.md there). What changed for Radical:
+The scheme (frames grouped by the scenes that draw them, so a scene draws from few pages) and the read-back check
+are the T2D Vita port's (t2d-no-fate-vita, tools/downgrade/atlas/repack.py at 5a6af17, MIT, (c) 2026 xob0t;
+docs/textures.md there). What changed for Radical:
   - The output is Radical's texture pack: raw pages in the layout the device uploads as they are, and a manifest
-    that names each pack by the SHA-256 and size of its PNG bytes and maps every frame rect of every pack to its
-    place in a page. The game's code is not changed: Radical recognises a pack when the game decodes it
-    (ImageConversion.LoadImage) and moves each equivalent draw from that pack to its page.
+    that names each pack by the SHA-256 and size of its PNG bytes, maps every frame rect of every pack to its page,
+    and declares the shader passes Radical may draw from pages (programs.py). The game's code is not changed.
+  - Pages are tori. A rect goes into its page at its place in the pack modulo the page's size, and the page is
+    sampled with Repeat; every page side is a power of two that divides 4096. Radical then draws from the page with
+    UVs that are the pack's times a power of two, so every sample, at any scale or rotation and with point or
+    bilinear filtering, reads the very texels with the very weights it would in the pack. Frames can't move, so
+    the port's skyline packer is gone: a rect goes into the first page of its scene group whose cells it needs are
+    free or already hold the same texels, or into a new page.
+  - Each rect has --border texels of its pack's own neighbours around it (the pack's other side past its edge, as
+    Repeat reads it: the packs wrap with Repeat), so a sample whose filter reaches just past the rect still reads
+    what it would in the pack. That replaces the port's transparent padding.
   - Pages are RGBA 4444 in GXM's U4U4U4U4_ABGR layout (R in bits 0-3, A in 12-15), or RGBA8 (--format rgba8,
     exact, for render checks). Rows run bottom first, as Radical keeps Texture2D rows.
   - The game's files are read only after the ownership check (tools/port.py: Radical's radical.exe
-    --check-steam-api on steam_api64.dll, and the known build's hashes).
+    --check-steam-api on steam_api64.dll, and the known build's hashes). The frame table is read only from the
+    Rewind output Radical's recover stage wrote for that build, by its provenance record (provenance.py).
 
-Every frame gets one place in one page for the whole game. Frames are grouped by the set of scenes that use them
-(the port's scenes.json, read in place from t2d-no-fate-vita), so a scene draws from few pages. Pages are
-1024x1024; a frame too big for one gets a power-of-two texture of its own, shared with big frames of the same scene
-set. Each rect has `--pad` transparent texels on every side. Pages wrap with Repeat: two of the four meshes the
-game bakes per frame sample at uv - 1, and every page side divides 4096, so they read the same texels.
+After writing, every rect and its border is read back through the manifest and the written pages, as a torus, and
+compared with its pack (rounded to 4 bits per channel for RGBA 4444) byte for byte; a difference stops the run.
 
-After writing, every frame is read back through the manifest and the written pages and compared with its pack
-(rounded to 4 bits per channel for RGBA 4444) byte for byte, with its transparent border; a difference stops the
-run.
-
-Outputs, in --out (default work/texture-pack/<format>, under this repo):
-  manifest.bin   the texture pack's manifest (Radical's format 1, runtime/render/texture_pack_manifest.h)
+Outputs, in --out (under this repo's work/; default work/texture-pack/<format>):
+  manifest.bin   the texture pack's manifest (Radical's format 2, runtime/render/texture_pack_manifest.h)
   pNNN.bin       pages, raw texels
   report.json, memory.md   pages and bytes per scene
 
 Radical reads it with: radical.exe --game <T2D> --texture-pack <out>/manifest.bin [--texture-budget <MiB>]
 
 Usage: python -I -B tools/atlas-repack/pack.py [--game <T2D folder>] [--radical <Radical checkout>]
-           [--vita-port <t2d-no-fate-vita>] [--asm <Rewind>/Assembly-CSharp.dll] [--format rgba4444|rgba8] [--out <dir>]
+           [--vita-port <t2d-no-fate-vita>] [--asm <recover stage>/assemblies/Assembly-CSharp.dll]
+           [--schemas <Radical's work/typetrees>] [--format rgba4444|rgba8] [--out <dir under work/>]
 """
 
 import argparse
@@ -55,22 +59,21 @@ sys.path.insert(0, str(HERE.parent))
 import frametable  # noqa: E402
 import packs as packs_mod  # noqa: E402
 import port  # noqa: E402
+import programs as programs_mod  # noqa: E402
+import provenance  # noqa: E402
 
 WORK = port.WORK
 
 MB = 1024 * 1024
 LANGS = ('CNS', 'CNT', 'JP', 'KR')
-MAGIC, VERSION = b'RDTXPACK', 1
+MAGIC, VERSION = b'RDTXPACK', 2
 TEXEL_FORMATS = {'rgba4444': 1, 'rgba8': 2}
+EDGE_REPEAT = 2  # the border past a pack's edge holds its other side, as Repeat reads it
 MANIFEST = 'manifest.bin'
-MAX_TEXTURE = 4096
 
 
 def log(msg, t0=[time.time()]):  # noqa: B006
     print(f'[{time.time() - t0[0]:5.1f}s] {msg}', flush=True)
-
-
-# ---- packing (the port's) ---------------------------------------------------------------------------------
 
 
 def pow2(n):
@@ -78,61 +81,6 @@ def pow2(n):
     while p < n:
         p *= 2
     return p
-
-
-class Skyline:
-    """Bottom-left skyline packer (the port's, from its tools/assess/atlas-usage/memory_model.py)."""
-
-    def __init__(self, w, h):
-        self.w, self.h = w, h
-        self.sky = [(0, 0, w)]
-        self.used = 0
-        self.top = 0
-
-    def find(self, rw, rh):
-        best = None
-        for i, (x, y, _w) in enumerate(self.sky):
-            if x + rw > self.w:
-                break
-            top, need, j = y, rw, i
-            while need > 0:
-                _sx, sy, sw = self.sky[j]
-                top = max(top, sy)
-                need -= sw
-                j += 1
-            if top + rh > self.h:
-                continue
-            if best is None or (top + rh, x) < (best[0], best[1]):
-                best = (top + rh, x, top)
-        return best
-
-    def place(self, rw, rh):
-        b = self.find(rw, rh)
-        if b is None:
-            return None
-        _, x, top = b
-        new = []
-        for sx, sy, sw in self.sky:
-            ex = sx + sw
-            if ex <= x or sx >= x + rw:
-                new.append((sx, sy, sw))
-                continue
-            if sx < x:
-                new.append((sx, sy, x - sx))
-            if ex > x + rw:
-                new.append((x + rw, sy, ex - x - rw))
-        new.append((x, top + rh, rw))
-        new.sort()
-        merged = []
-        for s in new:
-            if merged and merged[-1][1] == s[1] and merged[-1][0] + merged[-1][2] == s[0]:
-                merged[-1] = (merged[-1][0], s[1], merged[-1][2] + s[2])
-            else:
-                merged.append(s)
-        self.sky = merged
-        self.used += rw * rh
-        self.top = max(self.top, top + rh)
-        return x, top
 
 
 def decode(png):
@@ -176,67 +124,7 @@ def group_key(scenes, row_name, n, global_frac):
     return (3, ('unreached',))
 
 
-def pack(items, page, pad):
-    """items: dicts with w, h, key. Sets item['page'], item['px'], item['py'] (coordinates from the top).
-    Returns the pages: dicts with w, h, items."""
-    pages = []
-    small = [it for it in items if it['w'] + 2 * pad <= page and it['h'] + 2 * pad <= page]
-    big = [it for it in items if not (it['w'] + 2 * pad <= page and it['h'] + 2 * pad <= page)]
-
-    cur = None
-    for it in sorted(small, key=lambda it: (it['key'], -it['h'], -it['w'], it['ident'])):
-        rw, rh = it['w'] + pad, it['h'] + pad
-        # A new page when frames no scene reaches start (language fonts, then the rest: they get pages of their
-        # own), or when the scene set changes and the page is nine tenths full.
-        if cur is not None and (
-            (cur['key'][0] != it['key'][0] and it['key'][0] >= 2)
-            or (cur['key'] != it['key'] and cur['sky'].used > 0.9 * (page - pad) ** 2)
-        ):
-            cur = None
-        pos = cur['sky'].place(rw, rh) if cur is not None else None
-        if pos is None:
-            cur = {'sky': Skyline(page - pad, page - pad), 'w': page, 'h': page, 'items': [], 'key': it['key']}
-            pages.append(cur)
-            pos = cur['sky'].place(rw, rh)
-            assert pos is not None
-        cur['key'] = it['key']
-        it['page'], it['px'], it['py'] = len(pages) - 1, pos[0] + pad, pos[1] + pad
-        cur['items'].append(it)
-    # Oversize frames: textures of their own, power-of-two sized, shared by frames of the same key that fit.
-    by_key = collections.OrderedDict()
-    for it in sorted(big, key=lambda it: (it['key'], -it['w'], -it['h'], it['ident'])):
-        by_key.setdefault(it['key'], []).append(it)
-    for key, group in by_key.items():
-        open_pages = []
-        for it in group:
-            rw, rh = it['w'] + pad, it['h'] + pad
-            placed = None
-            for pg in open_pages:
-                pos = pg['sky'].place(rw, rh)
-                if pos is not None:
-                    placed = (pg, pos)
-                    break
-            if placed is None:
-                if it['w'] + 2 * pad > MAX_TEXTURE or it['h'] + 2 * pad > MAX_TEXTURE:
-                    raise SystemExit('frame %dx%d does not fit a %d texture with its padding' % (it['w'], it['h'], MAX_TEXTURE))
-                W = min(MAX_TEXTURE, pow2(it['w'] + 2 * pad))
-                pg = {'sky': Skyline(W - pad, MAX_TEXTURE - pad), 'w': W, 'h': None, 'items': [], 'key': key}
-                pages.append(pg)
-                open_pages.append(pg)
-                placed = (pg, pg['sky'].place(rw, rh))
-            pg, pos = placed
-            it['page'], it['px'], it['py'] = pages.index(pg), pos[0] + pad, pos[1] + pad
-            pg['items'].append(it)
-        for pg in open_pages:
-            pg['h'] = pow2(pg['sky'].top + pad)
-    return pages
-
-
-# ---- outputs ----------------------------------------------------------------------------------------------
-
-
-def sha256(data):
-    return hashlib.sha256(data).digest()
+# ---- texels ------------------------------------------------------------------------------------------------
 
 
 def quantize4(arr):
@@ -244,13 +132,24 @@ def quantize4(arr):
     return ((arr.astype(np.uint16) * 15 + 127) // 255).astype(np.uint8)
 
 
+def page_values(arr, fmt):
+    """A decoded pack (rows from the top) as the page holds its texels, rows from the bottom: what two rects must
+    agree on to share a cell."""
+    rows = arr[::-1]
+    return np.ascontiguousarray(quantize4(rows) if fmt == 'rgba4444' else rows)
+
+
+def encode_values(vals, fmt):
+    """Page texels from page_values() rows (bottom first)."""
+    if fmt == 'rgba8':
+        return np.ascontiguousarray(vals).tobytes()
+    q = vals.astype(np.uint16)
+    return (q[..., 0] | (q[..., 1] << 4) | (q[..., 2] << 8) | (q[..., 3] << 12)).astype('<u2').tobytes()
+
+
 def encode(canvas, fmt):
     """Page texels, rows bottom first. canvas: rows from the top, RGBA8."""
-    rows = canvas[::-1]
-    if fmt == 'rgba8':
-        return np.ascontiguousarray(rows).tobytes()
-    q = quantize4(rows).astype(np.uint16)
-    return (q[..., 0] | (q[..., 1] << 4) | (q[..., 2] << 8) | (q[..., 3] << 12)).astype('<u2').tobytes()
+    return encode_values(page_values(canvas, fmt), fmt)
 
 
 def decode_page(data, w, h, fmt):
@@ -259,6 +158,111 @@ def decode_page(data, w, h, fmt):
         return np.frombuffer(data, np.uint8).reshape(h, w, 4)[::-1]
     v = np.frombuffer(data, '<u2').reshape(h, w)[::-1]
     return (np.stack([v & 15, (v >> 4) & 15, (v >> 8) & 15, (v >> 12) & 15], axis=-1) * 17).astype(np.uint8)
+
+
+# ---- placement ---------------------------------------------------------------------------------------------
+
+
+def window(r, border, S):
+    """The texels a rect and its border cover: source columns and rows (y from the bottom), unwrapped."""
+    xs = np.arange(r['x'] - border, r['x'] + r['w'] + border)
+    ys = np.arange(r['y'] - border, r['y'] + r['h'] + border)
+    return xs, ys
+
+
+class Page:
+    def __init__(self, w, h, key):
+        self.w, self.h = w, h
+        self.keys = {key}
+        self.vals = np.zeros((h, w, 4), np.uint8)  # page values, rows from the bottom
+        self.claimed = np.zeros((h, w), bool)
+        self.rects = []
+
+    def fill(self):
+        return self.claimed.sum() / (self.w * self.h)
+
+    def place(self, r, src, border):
+        """Puts rect r (its texels and border, at its place modulo the page) here if every cell it needs is free or
+        holds the same value. False otherwise."""
+        S = src.shape[0]
+        if r['w'] > self.w or r['h'] > self.h:
+            return False
+        xs, ys = window(r, border, S)
+        sx, sy = xs % S, ys % S  # past the pack's edge: its other side (Repeat)
+        cx, cy = xs % self.w, ys % self.h
+        vals = src[np.ix_(sy, sx)]
+        # A window wider than the page wraps onto itself: its own texels must agree where they meet.
+        if len(xs) > self.w or len(ys) > self.h:
+            flat = (cy[:, None] * self.w + cx[None, :]).ravel()
+            v = vals.reshape(-1, 4)
+            order = np.argsort(flat, kind='stable')
+            fs, vs = flat[order], v[order]
+            same_cell = fs[1:] == fs[:-1]
+            if np.any(same_cell & np.any(vs[1:] != vs[:-1], axis=1)):
+                return False
+        ix = np.ix_(cy, cx)
+        held = self.claimed[ix]
+        if held.any() and np.any(held & np.any(self.vals[ix] != vals, axis=-1)):
+            return False
+        self.vals[ix] = vals
+        self.claimed[ix] = True
+        self.rects.append(r)
+        return True
+
+
+def sizes_for(r, page, border, S):
+    """The page sizes a new page for rect r may have, smallest first: power-of-two sides, at least --page, at most
+    the pack's; just the rect first (its border may then wrap onto texels that agree), then with its border."""
+    def axis(n):
+        return sorted({min(S, max(page, pow2(n))), min(S, max(page, pow2(n + 2 * border)))})
+    return sorted(((w, h) for w in axis(r['w']) for h in axis(r['h'])), key=lambda s: (s[0] * s[1], s))
+
+
+def pack(rects, srcs, page, border, open_pages=8):
+    """rects: dicts with k (the pack), x, y, w, h (y from the bottom), key. Sets r['page']. Returns the Pages.
+
+    A rect tries the pages of its scene set first. Then, as the port lets frames of the next scene set fill the last
+    page of the one before, it tries the last `open_pages` --page pages opened for scene sets (not language fonts or
+    frames no scene reaches, which get pages of their own) that are under nine tenths full. Then a new page."""
+    pages = []
+    by_key = collections.defaultdict(list)
+    recent = []  # shareable --page pages, newest last
+    for r in sorted(rects, key=lambda r: (r['key'], -r['h'], -r['w'], r['k'], r['x'], r['y'])):
+        src = srcs[r['k']]
+        S = src.shape[0]
+        cands = list(by_key[r['key']])
+        if r['key'][0] < 2:
+            cands += [pg for pg in reversed(recent[-open_pages:]) if pg not in cands and pg.fill() < 0.9]
+        placed = None
+        for pg in cands:
+            if pg.place(r, src, border):
+                placed = pg
+                break
+        if placed is None:
+            for w, h in sizes_for(r, page, border, S):
+                pg = Page(w, h, r['key'])
+                if pg.place(r, src, border):
+                    placed = pg
+                    pages.append(pg)
+                    if (w, h) == (page, page) and r['key'][0] < 2:
+                        recent.append(pg)
+                    break
+            if placed is None:
+                raise SystemExit('rect %s of pack %d fits no page' % ((r['x'], r['y'], r['w'], r['h']), r['k']))
+        if placed not in by_key[r['key']]:
+            placed.keys.add(r['key'])
+            by_key[r['key']].append(placed)
+    for i, pg in enumerate(pages):
+        for r in pg.rects:
+            r['page'] = i
+    return pages
+
+
+# ---- outputs ----------------------------------------------------------------------------------------------
+
+
+def sha256(data):
+    return hashlib.sha256(data).digest()
 
 
 def page_name(i):
@@ -273,32 +277,36 @@ def write_if_changed(path, data):
     os.replace(part, path)
 
 
-def manifest(pages, page_bytes, pack_rects, pngs, decoded, fmt):
-    """Radical's texture pack manifest, format 1 (runtime/render/texture_pack_manifest.h)."""
-    out = bytearray(MAGIC + struct.pack('<IIII', VERSION, len(pngs), len(pages), 0))
-    for p, pg in enumerate(pages):
+def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes):
+    """Radical's texture pack manifest, format 2 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
+    pack_rects: per pack, its rects (dicts with x, y, w, h, page); sizes: per pack, (w, h); passes: (vs, ps, kind,
+    mask, property)."""
+    out = bytearray(MAGIC + struct.pack('<IIIII', VERSION, len(pngs), len(pages), len(passes), 0))
+    for p, (w, h) in enumerate(pages):
         data = page_bytes[p]
         name = page_name(p).encode()
         out += struct.pack('<H', len(name)) + name
-        out += struct.pack('<HHB3xI', pg['w'], pg['h'], TEXEL_FORMATS[fmt], len(data)) + sha256(data)
+        out += struct.pack('<HHB3xI', w, h, TEXEL_FORMATS[fmt], len(data)) + sha256(data)
+    for vs, ps, kind, mask, prop in passes:
+        name = prop.encode('ascii')
+        out += vs + ps + struct.pack('<BBH', kind, mask, len(name)) + name
     for k in sorted(pngs):
-        rects = pack_rects[k]
-        h, w = decoded[k].shape[:2]
-        out += struct.pack('<Q', len(pngs[k])) + sha256(pngs[k]) + struct.pack('<HHI', w, h, len(rects))
-        for (x, y, rw, rh), it in sorted(rects.items()):
-            pg = pages[it['page']]
-            out += struct.pack('<HHHHHHH', x, y, rw, rh, it['page'], it['px'], pg['h'] - it['py'] - rh)
+        rects = sorted(pack_rects[k], key=lambda r: (r['x'], r['y'], r['w'], r['h']))
+        w, h = sizes[k]
+        out += struct.pack('<Q', len(pngs[k])) + sha256(pngs[k]) + struct.pack('<HHB3xI', w, h, EDGE_REPEAT, len(rects))
+        for r in rects:
+            out += struct.pack('<HHHHHBx', r['x'], r['y'], r['w'], r['h'], r['page'], border)
     return bytes(out)
 
 
 def read_manifest(data):
-    """manifest() back: (pages, sources). pages: (name, w, h, format, bytes, sha256); sources: (size, sha256, w, h,
-    rects) with rects (x, y, w, h, page, px, py)."""
+    """manifest() back: (pages, passes, sources). pages: (name, w, h, format, bytes, sha256); passes: (vs, ps, kind,
+    mask, property); sources: (size, sha256, w, h, edge, rects) with rects (x, y, w, h, page, border)."""
     assert data[:8] == MAGIC, 'not a texture pack manifest'
-    version, nsources, npages, flags = struct.unpack_from('<IIII', data, 8)
+    version, nsources, npages, npasses, flags = struct.unpack_from('<IIIII', data, 8)
     assert version == VERSION and flags == 0
-    pos = 24
-    pages = []
+    pos = 28
+    pages, passes, sources = [], [], []
     for _ in range(npages):
         (n,) = struct.unpack_from('<H', data, pos)
         name = data[pos + 2 : pos + 2 + n].decode()
@@ -307,67 +315,56 @@ def read_manifest(data):
         pos += 12
         pages.append((name, w, h, tf, size, data[pos : pos + 32]))
         pos += 32
-    sources = []
+    for _ in range(npasses):
+        vs, ps = data[pos : pos + 32], data[pos + 32 : pos + 64]
+        kind, mask, n = struct.unpack_from('<BBH', data, pos + 64)
+        passes.append((vs, ps, kind, mask, data[pos + 68 : pos + 68 + n].decode('ascii')))
+        pos += 68 + n
     for _ in range(nsources):
         (size,) = struct.unpack_from('<Q', data, pos)
         digest = data[pos + 8 : pos + 40]
-        w, h, n = struct.unpack_from('<HHI', data, pos + 40)
-        pos += 48
-        rects = [struct.unpack_from('<HHHHHHH', data, pos + 14 * i) for i in range(n)]
-        pos += 14 * n
-        sources.append((size, digest, w, h, rects))
+        w, h, edge, n = struct.unpack_from('<HHB3xI', data, pos + 40)
+        pos += 52
+        rects = [struct.unpack_from('<HHHHHBx', data, pos + 12 * i) for i in range(n)]
+        pos += 12 * n
+        sources.append((size, digest, w, h, edge, rects))
     assert pos == len(data), 'bytes after the last record'
-    return pages, sources
+    return pages, passes, sources
 
 
-def check(out, decoded, pad, fmt):
-    """Every rect of every pack through the manifest and the written pages, against its pack: the same texels
-    (rounded for RGBA 4444), and `pad` transparent texels around it unless another rect is there."""
-    pages, packs = read_manifest((out / MANIFEST).read_bytes())
+def check(out, decoded, fmt):
+    """Every rect of every pack, with its border, through the manifest and the written pages read as tori, against
+    its pack read with Repeat: the same texels (rounded for RGBA 4444)."""
+    pages, _passes, packs = read_manifest((out / MANIFEST).read_bytes())
     arrs = []
     for name, w, h, _tf, size, hsh in pages:
         data = (out / name).read_bytes()
         assert len(data) == size and sha256(data) == hsh, name
-        arrs.append(decode_page(data, w, h, fmt))
-    bad, border_bad, rects_on = [], [], collections.defaultdict(set)
-    count = 0
-    for k, (_size, _hsh, _pw, _ph, rects) in enumerate(packs):
-        for x, y, w, h, p, px, py in rects:
+        arrs.append(decode_page(data, w, h, fmt)[::-1])  # rows from the bottom
+    bad, count = [], 0
+    for k, (_size, _hsh, sw, sh, edge, rects) in enumerate(packs):
+        assert edge == EDGE_REPEAT
+        src = decoded[k][::-1]
+        if fmt == 'rgba4444':
+            src = quantize4(src) * 17
+        for x, y, w, h, p, border in rects:
             arr = arrs[p]
-            H = arr.shape[0]
-            top = H - py - h
-            got = arr[top : top + h, px : px + w]
-            want = png_rect(decoded[k], {'x': x, 'y': y, 'w': w, 'h': h})
-            if fmt == 'rgba4444':
-                want = quantize4(want) * 17
+            ph, pw = arr.shape[:2]
+            xs, ys = np.arange(x - border, x + w + border), np.arange(y - border, y + h + border)
+            got = arr[np.ix_(ys % ph, xs % pw)]
+            want = src[np.ix_(ys % sh, xs % sw)]
             count += 1
-            if got.shape != want.shape or not np.array_equal(got, want):
-                bad.append((k, x, y, w, h))
-            rects_on[p].add((px, top, w, h))
-    for p, rects in rects_on.items():
-        arr = arrs[p]
-        H, W = arr.shape[:2]
-        cover = np.zeros((H, W), bool)
-        for x, top, w, h in rects:
-            cover[top : top + h, x : x + w] = True
-        for x, top, w, h in rects:
-            y0, y1, x0, x1 = top - pad, top + h + pad, x - pad, x + w + pad
-            if y0 < 0 or x0 < 0 or y1 > H or x1 > W:
-                border_bad.append((p, x, top, 'too close to the page edge'))
-                continue
-            if np.any(arr[y0:y1, x0:x1][~cover[y0:y1, x0:x1]] != 0):
-                border_bad.append((p, x, top, 'border not transparent'))
-            if cover[y0:y1, x0:x1].sum() != w * h:
-                border_bad.append((p, x, top, 'another rect within the padding'))
-    return {'rects': count, 'mismatched': bad, 'border_problems': border_bad}
+            if not np.array_equal(got, want):
+                bad.append((k, x, y, w, h, p))
+    return {'rects': count, 'mismatched': bad}
 
 
 def overlaps(pack_rects):
     """Distinct rects of one pack that overlap without being the same rect (the engine then takes the smallest
-    that holds a draw's UVs)."""
+    that holds a draw's footprint)."""
     n = 0
     for rects in pack_rects:
-        rs = sorted(rects)
+        rs = sorted((r['x'], r['y'], r['w'], r['h']) for r in rects)
         for i, (x, y, w, h) in enumerate(rs):
             for x2, y2, w2, h2 in rs[i + 1 :]:
                 if x2 >= x + w:
@@ -377,43 +374,68 @@ def overlaps(pack_rects):
     return n
 
 
+def write_pack(out, rects, decoded, pngs, fmt, page, border, passes, open_pages=8):
+    """Packs `rects` (see pack()) and writes the pages and the manifest to `out`. Returns the Pages."""
+    srcs = {k: page_values(arr, fmt) for k, arr in decoded.items()}
+    pages = pack(rects, srcs, page, border, open_pages)
+    page_bytes = []
+    for p, pg in enumerate(pages):
+        data = encode_values(pg.vals, fmt)
+        page_bytes.append(data)
+        write_if_changed(out / page_name(p), data)
+    for f in out.glob('p*.bin'):
+        if f.name[1:4].isdigit() and int(f.name[1:4]) >= len(pages):
+            f.unlink()
+    pack_rects = collections.defaultdict(list)
+    for r in rects:
+        pack_rects[r['k']].append(r)
+    sizes = {k: (arr.shape[1], arr.shape[0]) for k, arr in decoded.items()}
+    data = manifest([(pg.w, pg.h) for pg in pages], page_bytes, pack_rects, pngs, sizes, fmt, border, passes)
+    write_if_changed(out / MANIFEST, data)
+    return pages
+
+
 # ---- main -------------------------------------------------------------------------------------------------
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--game', default=str(port.STEAM_GAME), help='T2D install (read only, after the ownership check)')
-    ap.add_argument('--radical', help='Radical checkout, for radical.exe --check-steam-api (default: tools/port.py)')
+    ap.add_argument('--radical', help='Radical checkout, for radical.exe (default: tools/port.py)')
     ap.add_argument('--vita-port', help='t2d-no-fate-vita checkout, for scenes.json (default: tools/port.py)')
-    ap.add_argument(
-        '--asm',
-        help="Rewind's Assembly-CSharp.dll, for the frame table (default: t2d-no-fate-vita's work/recover/assemblies; "
-        "Radical's tools/recovered/build.py recover stage writes the same to work/recovered/rewind/assemblies)",
-    )
+    ap.add_argument('--asm', help="the recover stage's Assembly-CSharp.dll, for the frame table (default: this repo's "
+                    'work/recovered/rewind/assemblies, from python -I recovered/build.py recover); it must be the one '
+                    'its provenance record lists for the checked build')
+    ap.add_argument('--schemas', help="Radical's type-tree schemas, for radical.exe --probe programs (default: "
+                    "Radical's work/typetrees)")
     ap.add_argument('--scenes', help="the port's scenes.json (default: read in place from t2d-no-fate-vita)")
     ap.add_argument('--format', choices=sorted(TEXEL_FORMATS), default='rgba4444')
     ap.add_argument('--out', help='output folder under work/ (default work/texture-pack/<format>)')
-    ap.add_argument('--page', type=int, default=1024)
-    ap.add_argument('--pad', type=int, default=2)
+    ap.add_argument('--page', type=int, default=256, help='the side of a page (a power of two); bigger frames get bigger pages')
+    ap.add_argument('--border', type=int, default=1, help="texels of each rect's pack neighbours around it (0..16)")
+    ap.add_argument('--open-pages', type=int, default=8, help='how many recent pages of other scene sets a rect may share')
     ap.add_argument('--global-frac', type=float, default=0.5, help='frames in at least this share of scenes share pages')
     ap.add_argument('--no-check', action='store_true')
     a = ap.parse_args()
+    if not 0 <= a.border <= 16 or a.page < 1 or a.page & (a.page - 1):
+        sys.exit('--border is 0..16 and --page a power of two')
 
     # Before anything reads the game: Valve's steam_api64.dll and the build the frame table was read for.
     try:
         build = port.check_game(a.game, a.radical)
-    except port.Refused as e:
-        sys.exit(f'refusing to read the game: {e}')
+        asm_bytes, record = provenance.assembly_bytes(a.asm, build)
+        passes = programs_mod.read(a.game, build, a.radical, a.schemas)
+    except (port.Refused, provenance.Refused, programs_mod.Mismatch) as e:
+        sys.exit(f'refusing to build the pack: {e}')
     log(f"{a.game} is {build}, with Valve's steam_api64.dll (checked by {port.radical_exe(a.radical)})")
+    log(f'frame table from the recover stage recorded in {record}')
+    log('%d declared passes, the install\'s programs as pinned' % len(passes))
     out = port.inside_work(a.out or WORK / 'texture-pack' / a.format)
     out.mkdir(parents=True, exist_ok=True)
     vita = port.vita_port(a.vita_port)
     scenes_path = Path(a.scenes) if a.scenes else vita / 'tools/downgrade/atlas/scenes.json'
-    a.asm = a.asm or str(vita / 'work' / 'recover' / 'assemblies' / 'Assembly-CSharp.dll')
-    if not Path(a.asm).is_file():
-        sys.exit(f"no {a.asm}: pass --asm (Rewind's Assembly-CSharp.dll)")
 
-    table = frametable.read(a.asm, log=log)
+    table = frametable.read(asm_bytes, log=log)
     if table['problems']:
         sys.exit('frame table: %d problems, e.g. %s' % (len(table['problems']), table['problems'][:5]))
     log('frame table: %d rows, %d frames' % (table['rows'], sum(len(i['frames']) for i in table['images'])))
@@ -429,52 +451,36 @@ def main():
     if unknown:
         log('%s: %d images no row loads: %s' % (scenes_path.name, len(unknown), unknown[:5]))
 
-    # One item per distinct (size, pixels); every distinct pack rect points at one.
-    items, by_hash, pack_rects = [], {}, [dict() for _ in range(len(pngs))]
+    # One rect per distinct (pack, x, y, w, h), with the scenes and names of every row that draws it.
+    by_rect = {}
     for im in table['images']:
         for f in im['frames']:
             if f['pack'] not in decoded:
                 sys.exit('row %d: pack %d missing' % (im['row'], f['pack']))
             if f['w'] == 0 or f['h'] == 0:
                 continue
-            px = png_rect(decoded[f['pack']], f)
-            hsh = hashlib.sha1(struct.pack('<HH', f['w'], f['h']) + px.tobytes()).digest()
-            it = by_hash.get(hsh)
-            if it is None:
-                it = {'w': f['w'], 'h': f['h'], 'scenes': set(), 'names': set(), 'ident': (f['pack'], f['x'], f['y']),
-                      'src': f}
-                by_hash[hsh] = it
-                items.append(it)
-            it['scenes'] |= use.get(im['row'], frozenset())
-            it['names'].add(im['name'])
-            pack_rects[f['pack']][(f['x'], f['y'], f['w'], f['h'])] = it
-    for it in items:
-        it['key'] = min(group_key(it['scenes'], nm, n, a.global_frac) for nm in sorted(it['names']))
-    log('%d distinct frames, %d distinct pack rects; %d pairs of rects overlap in a pack'
-        % (len(items), sum(len(r) for r in pack_rects), overlaps(pack_rects)))
+            key = (f['pack'], f['x'], f['y'], f['w'], f['h'])
+            r = by_rect.get(key)
+            if r is None:
+                r = by_rect[key] = {'k': f['pack'], 'x': f['x'], 'y': f['y'], 'w': f['w'], 'h': f['h'], 'scenes': set(),
+                                    'names': set()}
+            r['scenes'] |= use.get(im['row'], frozenset())
+            r['names'].add(im['name'])
+    rects = list(by_rect.values())
+    for r in rects:
+        r['key'] = min(group_key(r['scenes'], nm, n, a.global_frac) for nm in sorted(r['names']))
+    pack_rects = [[r for r in rects if r['k'] == k] for k in sorted(decoded)]
+    log('%d distinct pack rects; %d pairs of rects overlap in a pack' % (len(rects), overlaps(pack_rects)))
 
-    pages = pack(items, a.page, a.pad)
-    log('%d pages' % len(pages))
-    page_bytes = []
-    for p, pg in enumerate(pages):
-        canvas = np.zeros((pg['h'], pg['w'], 4), np.uint8)
-        for it in pg['items']:
-            canvas[it['py'] : it['py'] + it['h'], it['px'] : it['px'] + it['w']] = png_rect(decoded[it['src']['pack']], it['src'])
-        data = encode(canvas, a.format)
-        page_bytes.append(data)
-        write_if_changed(out / page_name(p), data)
-    for f in out.glob('p*.bin'):
-        if f.name[1:4].isdigit() and int(f.name[1:4]) >= len(pages):
-            f.unlink()
-    write_if_changed(out / MANIFEST, manifest(pages, page_bytes, pack_rects, pngs, decoded, a.format))
-    log('pages and %s written to %s' % (MANIFEST, out))
+    pages = write_pack(out, rects, decoded, pngs, a.format, a.page, a.border, passes, a.open_pages)
+    log('%d pages; pages and %s written to %s' % (len(pages), MANIFEST, out))
 
     bpt = 2 if a.format == 'rgba4444' else 4
 
     def size(p, per=bpt):
-        return pages[p]['w'] * pages[p]['h'] * per
+        return pages[p].w * pages[p].h * per
 
-    scene_pages = [sorted({p for p, pg in enumerate(pages) if any(k in it['scenes'] for it in pg['items'])}) for k in range(n)]
+    scene_pages = [sorted({p for p, pg in enumerate(pages) if any(k in r['scenes'] for r in pg.rects)}) for k in range(n)]
     per_scene = []
     for k, sc in enumerate(scenes_json['scenes']):
         ps = scene_pages[k]
@@ -482,43 +488,43 @@ def main():
             'scene': sc['name'],
             'keys': sc['keys'],
             'pages': ps,
-            'oversize': sum(1 for p in ps if (pages[p]['w'], pages[p]['h']) != (a.page, a.page)),
+            'oversize': sum(1 for p in ps if (pages[p].w, pages[p].h) != (a.page, a.page)),
             'mb_4444': sum(size(p, 2) for p in ps) / MB,
         })
-    groups = collections.Counter(pg['key'][0] for pg in pages)
+    groups = collections.Counter(min(pg.keys)[0] for pg in pages)
+    claimed = sum(int(pg.claimed.sum()) for pg in pages)
     report = {
         'build': build,
         'format': a.format,
+        'layout': 'torus',
         'page': a.page,
-        'pad': a.pad,
+        'border': a.border,
         'pages': len(pages),
-        'page_sizes': [(pg['w'], pg['h']) for pg in pages],
-        'oversize_pages': sum(1 for pg in pages if (pg['w'], pg['h']) != (a.page, a.page)),
+        'page_sizes': [(pg.w, pg.h) for pg in pages],
+        'oversize_pages': sum(1 for pg in pages if (pg.w, pg.h) != (a.page, a.page)),
         'pages_by_group': {'shared': groups[0], 'scene': groups[1], 'language': groups[2], 'unreached': groups[3]},
         'total_mb': sum(size(p) for p in range(len(pages))) / MB,
         'total_mb_4444': sum(size(p, 2) for p in range(len(pages))) / MB,
-        'fill': sum(it['w'] * it['h'] for it in items) / sum(pg['w'] * pg['h'] for pg in pages),
-        'distinct_frames': len(items),
+        'fill': sum(r['w'] * r['h'] for r in rects) / sum(pg.w * pg.h for pg in pages),
+        'claimed': claimed / sum(pg.w * pg.h for pg in pages),
+        'distinct_rects': len(rects),
+        'declared_passes': len(passes),
         'per_scene': per_scene,
         'unknown_scene_images': unknown,
     }
     if not a.no_check:
-        res = check(out, decoded, a.pad, a.format)
-        report['check'] = {
-            'rects': res['rects'],
-            'mismatched': len(res['mismatched']),
-            'border_problems': len(res['border_problems']),
-            'examples': [list(map(str, x)) for x in (res['mismatched'] + res['border_problems'])[:10]],
-        }
-        log('check: %d rects compared, %d differ, %d border problems'
-            % (res['rects'], len(res['mismatched']), len(res['border_problems'])))
+        res = check(out, decoded, a.format)
+        report['check'] = {'rects': res['rects'], 'mismatched': len(res['mismatched']),
+                           'examples': [list(map(str, x)) for x in res['mismatched'][:10]]}
+        log('check: %d rects compared with their borders, %d differ' % (res['rects'], len(res['mismatched'])))
     (out / 'report.json').write_text(json.dumps(report, indent=1), encoding='utf-8')
     with open(out / 'memory.md', 'w', newline='\n', encoding='utf-8') as fh:
         fh.write('| Scene | pages | oversize | MB (RGBA 4444) |\n|---|---|---|---|\n')
         fh.writelines('| %s | %d | %d | %.1f |\n' % (s['scene'], len(s['pages']), s['oversize'], s['mb_4444']) for s in per_scene)
-    log('%d pages (%d oversize), %.0f MB in all as %s (%.0f MB as RGBA 4444), fill %.0f%%'
-        % (len(pages), report['oversize_pages'], report['total_mb'], a.format, report['total_mb_4444'], 100 * report['fill']))
-    if not a.no_check and (report['check']['mismatched'] or report['check']['border_problems']):
+    log('%d pages (%d oversize), %.0f MB in all as %s (%.0f MB as RGBA 4444); rects fill %.0f%%, cells claimed %.0f%%'
+        % (len(pages), report['oversize_pages'], report['total_mb'], a.format, report['total_mb_4444'], 100 * report['fill'],
+           100 * report['claimed']))
+    if not a.no_check and report['check']['mismatched']:
         sys.exit('the check failed; see %s' % (out / 'report.json'))
 
 

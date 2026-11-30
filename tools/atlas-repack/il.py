@@ -1,4 +1,5 @@
 # Copied from the T2D Vita port (t2d-no-fate-vita, tools/downgrade/atlas/il.py at 5a6af17), MIT, (c) 2026 xob0t.
+# Changed: Assembly also takes the assembly's bytes, so a caller reads exactly the bytes it verified.
 # ruff: noqa: UP031
 """A small reader for the IL of Rewind's recovered assemblies, enough to evaluate the game's straight-line table
 initialisers (AssetsPack.staticInit2 and staticInit5..13, Assets' static constructor).
@@ -149,7 +150,7 @@ def _compressed(data, pos):
 
 class Assembly:
     def __init__(self, path):
-        self.pe = dnfile.dnPE(str(path))
+        self.pe = dnfile.dnPE(data=bytes(path)) if isinstance(path, (bytes, bytearray)) else dnfile.dnPE(str(path))
         self.t = self.pe.net.mdtables
         self.types = {}  # full name -> TypeDef row index (1-based)
         self.field_owner = {}  # Field row index -> type full name

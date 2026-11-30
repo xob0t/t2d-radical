@@ -58,3 +58,27 @@ Memory, as the probe logs it:
 - `-Os` for cold generated code and `-O2` for libil2cpp, the GC and hot paths is probably right for T2D.
 - T2D's memory budget needs a GC heap cap (`GC_set_max_heap_size`) and the free-space divisor tuned.
 - Next: Radical's pipeline on T2D's recovered IL for the Vita: code size with `-O2`/`-Os` per assembly, the live heap and a GC heap cap.
+
+## The memory plan for T2D
+
+Moved from Radical's `docs/vita-engine.md` on 2026-11-30, with the texture figures brought up to date.
+
+The PC build holds 769 MiB of Texture2D: twelve 4096² RGBA32 atlases and one more ([performance.md](performance.md)). The Vita has 112 MiB of CDRAM and about 256 MiB of user main memory (more with the SFO's extended-memory attributes). The atlases can't be resident as the game makes them. The plan, per Codex's review in Radical's `docs/plan.md`:
+
+1. **The port's frame-level repack.**
+   - The T2D port measured its repacked pages at 40 to 114 MB per level. This repo's torus pages, which make scaled and rotated draws exact, take 41 to 112 MiB a level as RGBA 4444 ([atlas-repack.md](atlas-repack.md)).
+   - They live in CDRAM, with overflow to main memory, and frame time stays the same in the overflow levels (`t2d-no-fate-vita/docs/textures.md`).
+   - Radical needs the same: pack per level, page in at level start.
+   - In Radical this is texture substitution (Radical's `docs/texture-pack.md`): an engine-side residency rule behind `Texture2D`/LoadImage that serves a game port's pages from a manifest. It needs no game patch. T2D's pages, their torus layout and the per-level figures (41 to 112 MiB a level as RGBA 4444) are in [atlas-repack.md](atlas-repack.md).
+2. **Formats.**
+   - RGBA4444 halves a page, and it is exact for the art's levels per the probe's rounding check. Whether 4 bits per channel are visually enough for T2D's palette needs a look.
+   - BC1/BC3 (UBC) is 1/8 or 1/4 of RGBA8, and works swizzled. That needs a build-time encode step that the repack would run.
+3. **The C heap's peak is the decode.**
+   - A 4096² LoadImage needs about 64 MiB at once on top of the page's device copy.
+   - With repacked, smaller pages this shrinks.
+   - The engine can also decode straight into device memory, since GXM textures are CPU-visible, which removes the extra copy.
+4. **Everything else measured on PC fits comfortably beside it:**
+   - mesh objects and data, 35 MiB;
+   - the GC heap, 32 MiB;
+   - render textures (4 MiB at T2D's sizes);
+   - audio streamed from the resource file.
