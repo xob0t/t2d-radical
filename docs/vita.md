@@ -553,6 +553,30 @@ What it shows:
 
 **On PC** (hidden, silent, `RADICAL_FIXED_DT=1`, the recovered build, Radical `render/pack-container`): the full draw check passes on the format 7 pack, 193 passed, 0 failed. The title (shots at 300, 800, 1200, 2399) and `t2d-level1-pause.txt` (1050 to 3050), with the format 7 pack and with the format 6 pack, are byte-identical to radical#37's format 6 runs: 20 of 20 shots each.
 
+#### After radical#39's review (2026-12-01)
+
+The review fixes change two things the console sees. The worker's gate now marks each of its device calls in flight, and `begin_main_io` waits for that one call (a worker preempted between the gate and its read could read during the main thread's read before). And `tp_*_read_ms` is now the device's reads alone, the same for page files and the container; a page file's open, size check and close are all in `tp_*_open_ms`. So format 6's open/read split above isn't comparable with the one below, though their sums and the totals are.
+
+- **Build.** One VPK from Radical `render/pack-container` 93488cf (the review fixes, rebased on main 9bfa482 with radical#38's GC keep-alive table) and this branch. Level 1 as above, interleaved in one session (00:00 to 00:09), each run in the console's lock alone: format 6 no yield `20261201-000042-console`, format 7 yield `-000254-`, format 6 no yield `-000512-`, format 7 yield `-000725-`.
+
+| | format 6, no yield (main) | format 7, yield (this branch) |
+|---|---|---|
+| Frames 100-3999 | 16.51 / 28.50 / 214.2; 16.51 / 30.81 / 210.8 | 16.51 / 29.88 / 209.7; 16.51 / 24.47 / 209.5 |
+| Frames over 50 / 100 ms | 16 / 7; 16 / 8 | 18 / 8; 16 / 6 |
+| Main-thread loads: time (open / read / SHA-256 / decode) | 39: 801 ms (161 / 458 / 51 / 86); 37: 815 ms (177 / 462 / 50 / 85) | 35: 387 ms (0 / 158 / 47 / 77); 36: 395 ms (0 / 161 / 47 / 79) |
+| Main reads that waited for the worker's call in flight | none (no yield) | 15, 64.2 ms; 15, 62.6 ms |
+| A main-thread page read (trace): p50 / p90 / max | 10.8 / 22.2 / 36.2, open 2.1 / 9.8 / 15.7; 10.0 / 22.8 / 40.8, open 2.0 / 11.7 / 27.4 | 3.6 / 6.8 / 18.2; 3.3 / 7.5 / 15.4 |
+| The worker's time (open, read) | 6,900 ms (1,814, 3,860); 7,349 ms (1,804, 4,321) | 2,636 ms (0, 1,376), held back 154 ms; 2,556 ms (0, 1,297), held back 146 ms |
+| Frame 1520 (the cut): its time; its page loads | 198 ms; 4 loads 135. 208; 140 | 182; 4 loads 89. 158; 88 |
+| Start-up: frame 0 / frame 100 end | 15.9 / 23.1 s; 15.6 / 22.9 s | 16.5 / 23.8 s; 16.0 / 23.2 s |
+| C heap peak taken / used | 160.7 / 147.9; 160.4 / 147.9 MiB | 158.2 / 147.8; 157.2 / 147.9 |
+
+- **The page loads hold.** The main thread's page loading is 387-395 ms with format 7 against 801-815 ms with format 6, as before (373-377 against 789-851). The format 7 main reads' own time fell from 205-210 to 158-161 ms: before the fix, a worker piece already past the gate overlapped the main read and slowed it; now the main thread waits for that piece first (about 4 ms each, 15 times a run), which is the 63-64 ms in the row above. A page read's median is 3.3-3.6 ms.
+- **The worst frames** are still the audio first plays at 392 (210-214 ms in all four runs) and 2939, then the cut at 1520. Work p99 from frame 100 moved more between runs this session (24.5-30.8 ms in both formats) than in the last one; the runs that differ most are the same format.
+- **Start-up** is 15.6-16.5 s at frame 0 and 22.9-23.8 s at frame 100, against 15.2-15.6 / 22.8-23.3 s on 2026-11-30, in both formats. radical#38, now on main, takes an uncontended lock for each wrapper bind (about 155k at T2D's start-up), and both formats here have it. The card drifts between sessions, and these runs have no build without radical#38 to compare with, so they don't measure that lock's cost; a same-session A/B of main before and after radical#38 would.
+- **On Vita3K** (green, instance 44, the same VPK): level 1 passed, textured, 183 loads, 0 unusable, work p50 / p99 16.44 / 16.64 ms; one main read waited 0.5 ms for a worker call (`work/vita/emu/20261130-215648-i44`).
+- **On PC** (Radical 93488cf): the full draw check on the format 7 pack, 193 passed; the 20 title and level shots with format 7 and with format 6 byte-identical to radical#37's format 6 runs.
+
 ### Hardware-only failures
 
 1. **The engine probe's texture-pack draw check fails on the console** (Radical `work/vita-console/probes/20261130-155908-console/log.txt`). In each of the 16 variants, 1 of 211-276 draws didn't go to a page, so 349 to 184,666 pixels differ. Every other probe check passed: SceShaccCg, the GXM device, the asset database on the staged data, the game's shaders, the synthetic texture-pack cases, the atlas decode, the frame, BlitCopy, CRT, RGBA4444, BC1, audio, and 600 frames at 59.9 fps (CPU work p50 6.48 ms). Diagnosis: the check opens T2D's pack with no budget and draws source 0. Its first frame needs page 834, 4096x4096, 32 MiB as RGBA 4444 and so a CDRAM block of its own. GXM couldn't get one (`out of CDRAM memory for 32768 KiB`) while the check's own targets held CDRAM: the console has 90 MiB for this against Vita3K's 106. The page's draws fall back to the source, whose 64 MiB decode doesn't fit either, so they get the default texture. This is the check harness, not the game: the game never decodes a source, its auto budget stays inside CDRAM, and its runs had 0 failed allocations. A fix belongs in Radical's check (a reference in LPDDR, or the check under a budget). Not done here.
