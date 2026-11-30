@@ -249,12 +249,16 @@ def texture_pack_files(manifest_path, name, build_name):
         if not PAGE_NAME.fullmatch(p["file"]) or p["file"] == name or p["file"] in want:
             sys.exit(f"{m}: page name {p['file']!r} is not a plain, distinct file name")
         f = regular(folder / p["file"])
-        if f.stat().st_size != p["bytes"]:
-            sys.exit(f"{f}: {f.stat().st_size} bytes, the manifest says {p['bytes']}")
+        # The file's size: an LZ4 page's stored bytes (manifest format 5), or its texels (stored == bytes).
+        stored = p.get("stored", p["bytes"])
+        if f.stat().st_size != stored:
+            sys.exit(f"{f}: {f.stat().st_size} bytes, the manifest says {stored}")
         out.append((f, p["file"]))
         want[p["file"]] = p["sha256"]
+    lz4 = sum(1 for p in pages if p.get("codec", 0) == 1)
     print(f"texture pack {m}: {len(sources)} sources, {len(pages)} pages, "
-          f"{sum(p['bytes'] for p in pages) / 2**20:.1f} MiB, built for {build_name}")
+          f"{sum(p['bytes'] for p in pages) / 2**20:.1f} MiB of texels in "
+          f"{sum(p.get('stored', p['bytes']) for p in pages) / 2**20:.1f} MiB of files ({lz4} LZ4), built for {build_name}")
     return out, want
 
 

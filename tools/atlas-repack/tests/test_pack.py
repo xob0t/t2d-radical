@@ -1,7 +1,8 @@
 """Tests for tools/atlas-repack on synthetic packs (random pixels, no game file): the texel encodings, the torus
 placement (every rect at its place modulo its page, with its border of pack neighbours; cells shared only where they
 agree), the manifest round trip, the read-back check (which must catch a changed texel, in a rect or its border),
-the frame table's provenance binding, the command line's guards, when a pack is reused (--reuse: only when built from
+LZ4 page files (the default: decoded to exactly the page's size, round trips, and the check reads through them; a
+block that decodes to another size fails it) and --codec none, the frame table's provenance binding, the command line's guards, when a pack is reused (--reuse: only when built from
 the very same inputs and still as its report says), and how the tools find Radical (RADICAL_ROOT; RADICAL a deprecated
 alias that may not name another checkout).
 
@@ -75,9 +76,10 @@ PASSES = [(bytes([1]) * 32, bytes([2]) * 32, bytes([4]) * 32, bytes([5]) * 32, p
            programs.SAMPLES_UV0 | programs.ZERO_INDEPENDENT, 15, '_Color')]
 
 
-def write(out, decoded, rects, fmt, border=1):
+def write(out, decoded, rects, fmt, border=1, codec='lz4'):
     pngs = {k: bytes([k]) * 100 for k in decoded}  # stand-ins for the PNG bytes: only their size and SHA-256 are written
-    return pack.write_pack(out, rects, decoded, pngs, fmt, PAGE, border, PASSES)
+    pages, _stored = pack.write_pack(out, rects, decoded, pngs, fmt, PAGE, border, PASSES, codec=codec)
+    return pages
 
 
 class Encoding(unittest.TestCase):
@@ -103,9 +105,9 @@ class Encoding(unittest.TestCase):
 class Placement(unittest.TestCase):
     def test_pages_are_tori_and_the_check_passes(self):
         decoded, rects = synthetic()
-        for fmt in ('rgba4444', 'rgba8'):
-            out = fresh('check-' + fmt)
-            pages = write(out, decoded, [dict(r) for r in rects], fmt)
+        for fmt, codec in (('rgba4444', 'lz4'), ('rgba8', 'lz4'), ('rgba4444', 'none')):
+            out = fresh('check-' + fmt + '-' + codec)
+            pages = write(out, decoded, [dict(r) for r in rects], fmt, codec=codec)
             self.assertTrue(any((pg.w, pg.h) != (PAGE, PAGE) for pg in pages), 'an oversize page')
             for pg in pages:  # powers of two that divide the pack's side
                 self.assertEqual(S % pg.w, 0)
@@ -193,7 +195,7 @@ class Manifest(unittest.TestCase):
         r = {'k': 0, 'x': 100, 'y': 100, 'w': 8, 'h': 8, 'key': (1, (0,))}
         for name, (dx, dy) in (('in', (3, 3)), ('border', (-1, 4))):
             out = fresh('changed-' + name)
-            pages = write(out, decoded, [dict(r)], 'rgba8')
+            pages = write(out, decoded, [dict(r)], 'rgba8', codec='none')
             pg = pages[0]
             # The changed texel and the manifest's SHA-256 for it, so only the comparison can catch it.
             data = bytearray((out / pack.page_name(0)).read_bytes())
@@ -206,6 +208,69 @@ class Manifest(unittest.TestCase):
             man[i : i + 32] = pack.sha256(bytes(data))
             (out / pack.MANIFEST).write_bytes(bytes(man))
             self.assertEqual(len(pack.check(out, decoded, 'rgba8')['mismatched']), 1, name)
+
+
+class Codecs(unittest.TestCase):
+    def test_lz4_pages(self):
+        decoded, rects = synthetic(seed=6, packs=1, rects=10)
+        out = fresh('lz4')
+        pages = write(out, decoded, [dict(r) for r in rects], 'rgba4444')
+        got_pages = pack.read_manifest((out / pack.MANIFEST).read_bytes())[0]
+        for p, (name, w, h, tf, size, digest, codec, stored) in enumerate(got_pages):
+            data = (out / name).read_bytes()
+            texels = pack.encode_values(pages[p].vals, 'rgba4444')
+            self.assertEqual((codec, size, stored, digest), (pack.CODECS['lz4'], len(texels), len(data), pack.sha256(data)))
+            self.assertLessEqual(stored, pack.lz4_bound(size))
+            self.assertEqual(pack.decode_stored(data, codec, size), texels)
+        # Mostly padding, as T2D's pages are: much smaller than the texels.
+        blank = np.zeros((S, S, 4), np.uint8)
+        blank[100:120, 100:120] = 200
+        out = fresh('lz4-padding')
+        pg = write(out, {0: blank}, [{'k': 0, 'x': 100, 'y': 392, 'w': 20, 'h': 20, 'key': (1, (0,))}], 'rgba4444')[0]
+        self.assertLess((out / pack.page_name(0)).stat().st_size * 20, pg.w * pg.h * 2)
+
+    def test_none_stores_the_texels(self):
+        decoded, rects = synthetic(seed=6, packs=1, rects=5)
+        out = fresh('codec-none')
+        pages = write(out, decoded, [dict(r) for r in rects], 'rgba8', codec='none')
+        for p, (name, *_rest, codec, stored) in enumerate(pack.read_manifest((out / pack.MANIFEST).read_bytes())[0]):
+            self.assertEqual(codec, pack.CODECS['none'])
+            self.assertEqual((out / name).read_bytes(), pack.encode_values(pages[p].vals, 'rgba8'))
+            self.assertEqual(stored, len((out / name).read_bytes()))
+
+    def test_check_catches_a_changed_texel_in_an_lz4_page(self):
+        decoded, _ = synthetic(seed=5, packs=1, rects=0)
+        r = {'k': 0, 'x': 100, 'y': 100, 'w': 8, 'h': 8, 'key': (1, (0,))}
+        out = fresh('lz4-changed')
+        pg = write(out, decoded, [dict(r)], 'rgba8')[0]
+        texels = bytearray(pack.encode_values(pg.vals, 'rgba8'))
+        texels[((r['y'] + 3) % pg.h * pg.w + (r['x'] + 3) % pg.w) * 4] ^= 0xFF
+        block = pack.encode_page(bytes(texels), 'lz4')
+        self.reseal(out, pg, block)
+        self.assertEqual(len(pack.check(out, decoded, 'rgba8')['mismatched']), 1)
+
+    def test_check_refuses_a_block_of_another_size(self):
+        decoded, _ = synthetic(seed=5, packs=1, rects=0)
+        r = {'k': 0, 'x': 100, 'y': 100, 'w': 8, 'h': 8, 'key': (1, (0,))}
+        out = fresh('lz4-short')
+        pg = write(out, decoded, [dict(r)], 'rgba8')[0]
+        texels = pack.encode_values(pg.vals, 'rgba8')
+        self.reseal(out, pg, pack.encode_page(texels[:-4], 'lz4'))  # decodes to 4 bytes fewer than the page
+        with self.assertRaises(Exception):
+            pack.check(out, decoded, 'rgba8')
+
+    @staticmethod
+    def reseal(out, pg, block):
+        """Page 0's file replaced by `block`, and its stored size and SHA-256 in the manifest with it, so only the
+        decode and the comparison can catch it."""
+        old = (out / pack.page_name(0)).read_bytes()
+        (out / pack.page_name(0)).write_bytes(block)
+        man = bytearray((out / pack.MANIFEST).read_bytes())
+        i = man.index(pack.sha256(old))
+        man[i : i + 32] = pack.sha256(block)
+        assert struct.unpack_from('<I', man, i - 4)[0] == len(old)
+        struct.pack_into('<I', man, i - 4, len(block))
+        (out / pack.MANIFEST).write_bytes(bytes(man))
 
 
 def record(folder, data, build='Steam build 24040403', pack_name='t2d', binary=None, stage='recover'):
@@ -300,7 +365,7 @@ class Cleanup(unittest.TestCase):
 
 
 class Reuse(unittest.TestCase):
-    OPTIONS = {'format': 'rgba4444', 'page': 256, 'border': 1, 'open_pages': 8, 'global_frac': 0.5}
+    OPTIONS = {'format': 'rgba4444', 'codec': 'lz4', 'page': 256, 'border': 1, 'open_pages': 8, 'global_frac': 0.5}
 
     def inputs(self, **change):
         args = dict(build='Steam build 24040403', pngs={0: b'png0', 1: b'png1'}, asm_bytes=b'asm', scenes_bytes=b'{}',

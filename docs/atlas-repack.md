@@ -20,14 +20,16 @@ The T2D Vita port (`t2d-no-fate-vita`, MIT) solved this by repacking every frame
 
 ```
 python -I recovered/build.py recover          # once: Rewind's output and its provenance record, in work/recovered/rewind
-python -I -B tools/atlas-repack/pack.py [--format rgba4444|rgba8] [--radical <Radical checkout>] [--vita-port <t2d-no-fate-vita>] [--reuse]
+python -I -B tools/atlas-repack/pack.py [--format rgba4444|rgba8] [--codec lz4|none] [--radical <Radical checkout>] [--vita-port <t2d-no-fate-vita>] [--reuse]
 python -I -B tools/atlas-repack/levels.py work/texture-pack/rgba4444/report.json
 python -I -B -m unittest discover -s tools/atlas-repack/tests
 ```
 
+`pack.py` needs the Python packages `numpy`, `Pillow` and `lz4` (`python -m pip install lz4`; it bundles the reference LZ4 library, whose block format Radical decodes).
+
 1. **Finding Radical.** `--radical`, then `RADICAL_ROOT`, the variable every tool of this repo reads (`scripts/locate.py`), then a checkout named `radical` next to this one or in a `projects` folder above it (`tools/port.py`). `RADICAL`, which this tool once read instead, is a deprecated alias: taken with a warning when `RADICAL_ROOT` isn't set, and an error when the two name different checkouts. `scripts/vita/build.py` passes `--radical` with the checkout it took. Its `build/radical.exe` must be built, and its `work/typetrees` must hold the schemas (or pass `--schemas`).
    - **Reuse.** `--reuse` keeps the pack already in `--out` only if its `report.json` records the very inputs of this run, under `inputs`:
-     - `PACKER_VERSION`, raised with every change to what the tool writes (2: manifest format 4, with page groups);
+     - `PACKER_VERSION`, raised with every change to what the tool writes (2: manifest format 4, with page groups; 3: format 5, LZ4 page files);
      - the game build;
      - each source PNG's SHA-256;
      - the recovered `Assembly-CSharp.dll`'s and `scenes.json`'s SHA-256;
@@ -59,14 +61,26 @@ python -I -B -m unittest discover -s tools/atlas-repack/tests
    - Frames no scene reaches are in no group: nothing says when they are drawn.
    - `report.json` lists each group's pages, MiB and scene names (`page_groups`).
    - For both formats, 2026-11-30: 209 groups, median 4 pages; 321 pages are in more than one, at most 6. The pages are byte-identical to the format 3 pack's, and so are the sources, frames and passes; only the manifest's groups are new.
-   - `scripts/locate.py` needs Radical's `texture_pack` API 4 (a Radical that reads format 4), and `pack.py` checks it before it writes.
-9. **Output**, in `work/texture-pack/<format>/` (`--out` must be under `work/`):
-   - `manifest.bin`: Radical's manifest, format 4. Each pack is named by the SHA-256 and size of its PNG bytes, with edge Repeat. It lists every frame rect with its page and border, every page's file and SHA-256, the three pass declarations with their Cg digests, and the page groups.
-   - `pNNN.bin`: the pages, raw texels. RGBA 4444 is GXM's `U4U4U4U4_ABGR` layout; RGBA8 is exact. Rows run bottom first. Every `p<digits>.bin` an earlier run left that the new manifest doesn't name is removed. Before, the cleanup read three characters of the name, so it kept stale pages from p1000 on, and names like p0001.bin.
+   - `scripts/locate.py` needs Radical's `texture_pack` API 5 (a Radical that reads format 5, with LZ4 pages), and `pack.py` checks it before it writes.
+9. **Output**, in `work/texture-pack/<format>/` (`work/texture-pack/<format>-none/` with `--codec none`; `--out` must be under `work/`):
+   - `manifest.bin`: Radical's manifest, format 5. Each pack is named by the SHA-256 and size of its PNG bytes, with edge Repeat. It lists every frame rect with its page and border; every page's file, texel byte count, codec, stored size and the SHA-256 of the stored file; the three pass declarations with their Cg digests; and the page groups.
+   - `pNNN.bin`: the pages. By default each is one LZ4 block of the page's texels, compressed with LZ4-HC at level 12 (the Python `lz4` package, which bundles the reference library; no frame, no size prefix). `--codec none` writes the texels as they are. RGBA 4444 is GXM's `U4U4U4U4_ABGR` layout; RGBA8 is exact. Rows run bottom first. Radical checks a page's SHA-256 on the stored bytes before it decodes them, and refuses a block that decodes to any other size than the page's (its `docs/texture-pack.md`, "Compressed pages"). Every `p<digits>.bin` an earlier run left that the new manifest doesn't name is removed. Before, the cleanup read three characters of the name, so it kept stale pages from p1000 on, and names like p0001.bin.
    - `report.json` and `memory.md`.
-10. **Read-back check.** Every rect of every pack, with its border, is read back through the manifest and the written pages as tori. It is compared byte for byte with its pack read with Repeat, rounded for RGBA 4444. Any difference stops the run.
+10. **Read-back check.** Every rect of every pack, with its border, is read back through the manifest and the written pages as tori, each LZ4 page decoded to exactly its texels' size first. It is compared byte for byte with its pack read with Repeat, rounded for RGBA 4444. Any difference stops the run.
 
-Result on 2026-11-30, for both formats: 25,952 distinct rects in 1,758 pages (317 oversize; 67 shared, 1,591 per scene set, 64 language, 36 unreached). That is 624 MiB as RGBA 4444 and 1,249 MiB as RGBA8. Rects fill 56% of the page area and 57% of the cells are used. The check compared 25,952 rects with their borders, and 0 differ. A run takes 65 s (RGBA8) to 72 s (RGBA 4444), with the programs probe.
+Result on 2026-11-30, for both formats: 25,952 distinct rects in 1,758 pages (317 oversize; 67 shared, 1,591 per scene set, 64 language, 36 unreached). That is 624 MiB as RGBA 4444 and 1,249 MiB as RGBA8. Rects fill 56% of the page area and 57% of the cells are used. The check compared 25,952 rects with their borders, and 0 differ. A run takes 65 s (RGBA8) to 72 s (RGBA 4444), with the programs probe, and about 75 s more with LZ4-HC.
+
+**On disk** (2026-11-30, the same pages; most of a torus page is the padding no frame claims):
+
+| Pages | Codec | Page files | Ratio |
+|---|---|---|---|
+| RGBA 4444 | none | 624.4 MiB | 1× |
+| RGBA 4444 | LZ4, default level | 43.8 MiB | 14.3× |
+| RGBA 4444 | LZ4-HC, level 12 (the default) | 26.2 MiB | 23.8× |
+| RGBA 4444 | zlib −9 (for comparison; Radical doesn't read it) | 21.3 MiB | 29.3× |
+| RGBA8 | LZ4-HC, level 12 | 34.4 MiB | 36× |
+
+The biggest LZ4 page file is 986 KiB and the smallest 589 bytes. The uncompressed RGBA 4444 pages are byte-identical to the format 4 pack's, and the manifests' sources, passes and groups are identical across the three. zlib would be about 19% smaller than LZ4-HC, but LZ4 decodes several times faster, and the decode runs on every load (Radical decodes it at about 1.9 GiB/s on PC). Radical's full draw check on the LZ4 pack is identical to the uncompressed one (below).
 
 ### Why tori, and what they cost
 
@@ -133,6 +147,8 @@ These runs were made on 2026-11-30 with Radical's texture substitution (xob0t/ra
 | RGBA8 | Hidden/BlitCopy | 12 of 12 packs identical in all 16 variants; 1.91 billion pixels, 0 differ; every draw went to a page; 193 passed, 0 failed | about 40 s |
 | RGBA 4444 | Hidden/BlitCopy | the same, against the pack rounded to 4 bits | about 40 s |
 | RGBA8 | Unlit/NormalShader | the same | 46 s |
+| RGBA 4444, LZ4 pages (format 5, 2026-11-30) | Hidden/BlitCopy | the same: 193 passed, 0 failed, 1.91 billion pixels, 0 differ | 39 s |
+| RGBA 4444, `--codec none` (format 5, 2026-11-30) | Hidden/BlitCopy | the same | 39 s |
 
 **On Vita3K** (green, instance 42, under its lock; Radical's `tools/vita-engine/emu.sh --data t2d`, run `20261130-064533-i42`, 2026-11-30, after the third review's fixes): the data was staged with `scripts/vita/stage_data.py`, and the RGBA 4444 pack with Radical's `tools/texture-pack/stage.sh`. The engine probe's `texture-pack` step drew all 197 frames of pack 0 in all 16 variants from RGBA 4444 pages through GXM, into a 1024² target in tiles: identical to the pack uploaded as RGBA 4444 in every variant, with every draw sent to a page. The step's synthetic cases pass too, among them A, B, A, B in one scene under a one-page budget (each page loaded once, no eviction), and a declaration whose Cg digests aren't the programs GXM runs, whose draws decode. The pack's BlitCopy declaration carries the Cg digests the build computed on PC, and GXM's programs matched them: every draw of the check went to a page. 152 probe checks passed, 0 failed.
 
