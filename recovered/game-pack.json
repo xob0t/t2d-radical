@@ -38,7 +38,7 @@
     {
       "name": "Assembly-CSharp",
       "rules": "*",
-      "passes": ["Platform", "ScenePreload"],
+      "passes": ["Platform", "ScenePreload", "AtlasFastLoad"],
       "forbid": ["Steamworks"],
       "forbid_native": ["steam_api"]
     },
