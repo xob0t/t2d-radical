@@ -777,17 +777,24 @@ namespace InControl
 
         public void RemoveBinding(BindingSource binding)
         {
-            regularBindings.RemoveAll(b => b.Equals(binding));
+            if (binding == null) return;
+            for (int i = regularBindings.Count - 1; i >= 0; i--)
+                if (regularBindings[i].Equals(binding))
+                {
+                    regularBindings[i].BoundTo = null;
+                    regularBindings.RemoveAt(i);
+                }
         }
 
         public void ClearBindings()
         {
+            foreach (BindingSource binding in regularBindings) binding.BoundTo = null;
             regularBindings.Clear();
         }
 
         public void ResetBindings()
         {
-            regularBindings.Clear();
+            ClearBindings();
             foreach (BindingSource binding in defaultBindings) AddBinding(binding);
         }
 
@@ -946,6 +953,7 @@ namespace InControl
             int at = replace == null ? -1 : regularBindings.FindIndex(b => b.Equals(replace));
             if (at >= 0)
             {
+                regularBindings[at].BoundTo = null;
                 regularBindings[at] = found;
                 found.BoundTo = this;
             }
@@ -954,11 +962,19 @@ namespace InControl
                 if (options.MaxAllowedBindingsPerType > 0)
                 {
                     while (regularBindings.FindAll(b => b.BindingSourceType == found.BindingSourceType).Count >= options.MaxAllowedBindingsPerType)
-                        regularBindings.RemoveAt(regularBindings.FindIndex(b => b.BindingSourceType == found.BindingSourceType));
+                    {
+                        int drop = regularBindings.FindIndex(b => b.BindingSourceType == found.BindingSourceType);
+                        regularBindings[drop].BoundTo = null;
+                        regularBindings.RemoveAt(drop);
+                    }
                 }
                 else if (options.MaxAllowedBindings > 0)
                 {
-                    while (regularBindings.Count >= options.MaxAllowedBindings) regularBindings.RemoveAt(0);
+                    while (regularBindings.Count >= options.MaxAllowedBindings)
+                    {
+                        regularBindings[0].BoundTo = null;
+                        regularBindings.RemoveAt(0);
+                    }
                 }
                 AddBinding(found);
             }

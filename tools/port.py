@@ -10,8 +10,9 @@ Radical (the engine, xob0t/radical) is found, first match wins:
      a worktree under <home>/.t3/worktrees/t2d-radical/<name>, with the checkouts in <home>/.t3/projects).
 Its build/radical.exe must exist (cmake -G Ninja -B build && cmake --build build there).
 
-The T2D Vita port (t2d-no-fate-vita, MIT), read in place for its scene data: --vita-port, then T2D_VITA_PORT, then
-the same search for "t2d-no-fate-vita".
+The T2D Vita port (t2d-no-fate-vita, MIT), read in place for its scene data: --vita-port, then T2D_PORT (T2D_VITA_PORT
+is a deprecated alias, taken with a warning alone and an error if both name different checkouts), then the same search
+for "t2d-no-fate-vita".
 
 The ownership check (Radical's AGENTS.md): the install's steam_api64.dll must pass radical.exe --check-steam-api
 (WinVerifyTrust, signer O=Valve Corp.), and GameAssembly.dll and global-metadata.dat must be the build this port's
@@ -78,7 +79,12 @@ def radical_exe(arg=None):
 
 
 def vita_port(arg=None):
-    return Path(arg) if arg else _find_sibling('t2d-no-fate-vita', 'tools/downgrade/atlas/scenes.json', 'T2D_VITA_PORT')
+    if arg:
+        return Path(arg)
+    given, _ = _locate().port_env()
+    if given:
+        return Path(given)
+    return _find_sibling('t2d-no-fate-vita', 'tools/downgrade/atlas/scenes.json', None)
 
 
 def inside_work(p):

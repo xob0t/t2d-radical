@@ -49,9 +49,9 @@ The pipeline is Radical's (`tools/recovered/build.py`, Radical's `docs/recovered
 | `game` | the Steam install, `GameAssembly.dll` and `Terminator 2D NO FATE_Data/il2cpp_data/Metadata/global-metadata.dat`; one known build, Steam build 24040403 (depot 1718464, manifest 503866610356912072), by the SHA-256 pair the T2D Vita port's `tools/downgrade/doctor.py` uses |
 | `toolchain` | from the T2D Vita port (`${T2D_PORT}`): its Rewind fork and the 6000.0.60f1 signature library, its repair engine (`tools/downgrade/repairs`), Mono.Cecil 0.10.0-beta6, and its Unity 6000.0.60f1 extraction |
 | `rules` | the port's rules (`tools/downgrade/repairs/rules/*.cs`), then this repo's (`recovered/rules/*.cs`) |
-| `pass_sources` | `recovered/passes/Platform.cs` |
+| `pass_sources` | `recovered/passes/Platform.cs`, `recovered/passes/ScenePreload.cs` |
 | `gate` | `recovered/gate.txt` |
-| Assembly-CSharp | every rule not named `InControl_*`; the pass `Platform`; forbids `Steamworks` and P/Invokes into `steam_api*` |
+| Assembly-CSharp | every rule not named `InControl_*`; the passes `Platform` and `ScenePreload`; forbids `Steamworks` and P/Invokes into `steam_api*` |
 | InControl | the rules named `InControl_*` (only with `--recovered InControl`); replaced by `recovered/incontrol`, against mscorlib, System, System.Core, netstandard, UnityEngine.CoreModule and UnityEngine.InputLegacyModule; Assembly-CSharp must bind to it |
 
 The pack doesn't say where `steam_api64.dll` is: Radical checks `Terminator 2D NO FATE_Data/Plugins/x86_64/steam_api64.dll`, beside the metadata, and no pack can point it elsewhere.
@@ -125,7 +125,7 @@ The port's version is renamed `T2DCompat.InControl_<Name>` and reached through a
 Changes from the port's version:
 - **Saved bindings use InControl's own format**: base64 of "BIND", version 2, and each action's name and bindings, read from Rewind's IL of `PlayerActionSet.SaveData`/`LoadData`, `PlayerAction.Save`/`Load`, `KeyCombo` and each binding source's `Save`/`Load`. The port wrote its own text format, so the controller strings in a PC save (`SettingsBlob.controllerKeyboard`, `controllerXB1`, ...) were lost there. Here they load, and a save the recovered build writes loads in the shipped one. Mouse and unknown-device bindings in a save are read, kept and written back, but read no value.
 - A device binding's `Name` is the control's name on the device the action reads, or the control type's name ("Action1") with no device, as in InControl's `DeviceBindingSource`. The game maps both to glyphs.
-- The PS Vita layout is chosen when joystick 1 is "PS Vita", as Radical's Vita names it, or when the platform is PSP2. Radical answers `WindowsPlayer` on every target, and Unity 6 has no PSP2. Radical publishes the pads there at start-up before the scene's first Awake (`input::init`), so `UnityMain.OnEnable`, which sets InControl up and adds the default bindings, already sees "PS Vita". `Pad.Vita` keeps its answer only once joystick 1 has a name. An empty list gives "not the PS Vita" for now and is asked again, so it can't fix the PC layout for good. An input script names a pad at start-up with `frame -1 connect joystick1 "PS Vita"`.
+- The PS Vita layout is chosen when joystick 1 is "PS Vita", as Radical's Vita names it, or when the platform is PSP2. Radical answers `WindowsPlayer` on PC and `Android` on the Vita (by `vita.platform` in `recovered/game-pack.json`, so T2D hides "Full Screen" and "Exit Game" there), and Unity 6 has no PSP2. Radical publishes the pads there at start-up before the scene's first Awake (`input::init`), so `UnityMain.OnEnable`, which sets InControl up and adds the default bindings, already sees "PS Vita". `Pad.Vita` keeps its answer only once joystick 1 has a name. An empty list gives "not the PS Vita" for now and is asked again, so it can't fix the PC layout for good. An input script names a pad at start-up with `frame -1 connect joystick1 "PS Vita"`.
 - Each PC trigger reads its own axis, 8 or 9. T2D's InputManager names axes 0 to 7 per pad, so on the shared axis 2 the triggers cancel: LT and RT held together read 0, and a full LT stops Aim as RT rises. Radical answers `joystick <n> analog <a>` from the device when the InputManager doesn't name it (`input::get_axis`; Unity throws there). The shared axis is read only when axes 8 and 9 can't be.
 - As in InControl, the active device is the one whose controls had input (`HasInput`: any value after the dead zone) latest. On equal ticks the active one stays. Before any input the first pad is active, as in the port.
 - One `InputDevice` per pad slot. A pad that comes back is attached again as the same object, as InControl's XInput manager does, because the game finds a player by its device (`UnityMain.FindPlayerUsingJoystick`). A detached device's controls are cleared, so nothing stays held.
@@ -296,7 +296,4 @@ These need a 32-bit host or the Vita to test.
    - `List<T>.Add` and `AsReadOnly` shared code;
    - `typeof`;
    - kernel32 import calls as `Marshal` methods.
-5. **For the Vita**, this pipeline is the template: the same `repair` output, linked for the Vita's IL2CPP target and compiled with vitasdk GCC. What blocks T2D's code there:
-   - Steamworks is out. InControl is the replacement, which reads Radical's Vita pad (joystick 1 "PS Vita", the PSP2 layout) and has run on the console in the port. Not yet run under Radical on the Vita.
-   - The x64 artifacts listed above.
-   - libil2cpp on vitasdk itself (PR #9).
+5. **For the Vita**, this pipeline is now built and running with vitasdk GCC on both Vita3K and a PS Vita console (see `docs/vita.md`). Remaining items are in `docs/vita.md` (hardware-only probe failure, full-game level runs beyond level 1).

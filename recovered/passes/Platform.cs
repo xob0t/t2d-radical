@@ -245,6 +245,7 @@ static class Platform
                     continue;
                 }
             }
+            Repairs.Cleanup.LongBranches(method.Body);
             // The first instruction is kept as the constant, so branches to it still land on the run's value.
             all[at].OpCode = value == 0 ? OpCodes.Ldc_I4_0 : value == 1 ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4;
             all[at].Operand = value == 0 || value == 1 ? null : (object)value;
@@ -281,6 +282,7 @@ static class Platform
                         }
                         // pop each argument, then push false; the call instruction itself becomes the first of these,
                         // so a branch to the call still lands at the same place.
+                        Repairs.Cleanup.LongBranches(method.Body);
                         ILProcessor il = method.Body.GetILProcessor();
                         Instruction last = call;
                         int pops = callee.Parameters.Count;
@@ -354,6 +356,7 @@ static class Platform
                         errors.Add("platform constructor store " + rule[0] + "::" + rule[1] + ": a branch lands inside it");
                         break;
                     }
+                    Repairs.Cleanup.LongBranches(ctor.Body);
                     ILProcessor il = ctor.Body.GetILProcessor();
                     foreach (Instruction gone in run) il.Remove(gone);
                     changed.Add(ctor);

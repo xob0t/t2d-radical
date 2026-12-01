@@ -29,6 +29,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
+import frametable  # noqa: E402
 import pack  # noqa: E402
 import port  # noqa: E402
 import programs  # noqa: E402
@@ -321,6 +322,32 @@ class Manifest(unittest.TestCase):
             replace_stored(out, 0, bytes(data))
             self.assertEqual(len(pack.check(out, decoded, 'rgba8')['mismatched']), 1, name)
 
+    def test_radical_manifest_parses_pack_output(self):
+        """Radical's tools/texture-pack/manifest.py parses pack.py's format 8 output (draw groups, named groups,
+        LZ4 and uncompressed, RGBA 4444 and RGBA8) and agrees with pack.read_manifest()."""
+        radical_man_path = port.radical_root() / 'tools' / 'texture-pack' / 'manifest.py'
+        if not radical_man_path.is_file():
+            self.skipTest(f'no Radical manifest.py at {radical_man_path}')
+        tp = pack.radical_manifest(None)
+        decoded, rects = synthetic(seed=9, packs=2, rects=20)
+        for i, r in enumerate(rects):
+            r['scenes'] = {i % 3}
+        keys = [['app:Title', 'level:1'], ['map:2'], ['app:Outro']]
+        for fmt, codec in (('rgba4444', 'lz4'), ('rgba8', 'none')):
+            with self.subTest(fmt=fmt, codec=codec):
+                out = fresh(f'radman-{fmt}-{codec}')
+                write(out, decoded, [dict(r) for r in rects], fmt, codec=codec, scene_keys=keys)
+                data = (out / pack.MANIFEST).read_bytes()
+                self.assertEqual(tp.version_of(data), pack.VERSION)
+                rp, rpasses, rsrc, rgroups, rboxes = tp.read_all(data)
+                pp, ppasses, psrc, pgroups, pboxes = pack.read_manifest(data)
+                self.assertEqual(len(rp), len(pp))
+                self.assertEqual([(b['file'], b['size']) for b in rboxes], pboxes)
+                self.assertEqual(len(rpasses), len(ppasses))
+                self.assertEqual(len(rsrc), len(psrc))
+                self.assertEqual([(g['name'], g['pages'], pack.GROUP_NAMED if g['named'] else 0) for g in rgroups], pgroups)
+                self.assertEqual(tp.verify_pack(out, data, tp.lz4_decoder()), [])
+
     def test_layout(self):
         groups = [('shared', [1, 3]), ('set-0', [0, 3, 4]), ('lang-JP', [4, 6])]
         self.assertEqual(pack.layout(8, groups), [1, 3, 0, 4, 6, 2, 5, 7])
@@ -599,6 +626,65 @@ class RadicalVariable(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 port.radical_root()
             self.assertIn('two Radical checkouts', str(e.exception.code))
+
+
+class PortVariable(unittest.TestCase):
+    def setUp(self):
+        self.a, self.b = fresh('port-a'), fresh('port-b')
+
+    def env(self, **values):
+        env = {k: v for k, v in os.environ.items() if k not in ('T2D_PORT', 'T2D_VITA_PORT')}
+        env.update(values)
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_t2d_port_is_the_variable(self):
+        with self.env(T2D_PORT=str(self.a)):
+            self.assertEqual(port.vita_port(), self.a)
+            self.assertEqual(port.vita_port(str(self.b)), self.b)  # --vita-port wins
+
+    def test_t2d_vita_port_is_a_deprecated_alias(self):
+        err = io.StringIO()
+        port._locate()._reported.discard('T2D_VITA_PORT')
+        with self.env(T2D_VITA_PORT=str(self.a)), contextlib.redirect_stderr(err):
+            self.assertEqual(port.vita_port(), self.a)
+        self.assertIn('deprecated', err.getvalue())
+        with self.env(T2D_VITA_PORT=str(self.a), T2D_PORT=str(self.a)):
+            self.assertEqual(port.vita_port(), self.a)
+
+    def test_two_port_checkouts_are_refused(self):
+        with self.env(T2D_VITA_PORT=str(self.a), T2D_PORT=str(self.b)):
+            with self.assertRaises(SystemExit) as e:
+                port.vita_port()
+            self.assertIn('two T2D Vita port checkouts', str(e.exception.code))
+
+
+class FrametableGaps(unittest.TestCase):
+    def test_gap_in_non_uv_array_raises(self):
+        """A Rewind gap (holes with markers) in tex, frw, frh, ofx or ofy must raise, not silently become 0."""
+        fake_asm = mock.Mock()
+        fake_asm.method.return_value = 'm'
+        fake_asm.run.return_value = ({(frametable.PACK, 'imageclassname'): [1]}, 0)
+        blobs = {b: [16] for b in frametable.BLOBS}
+
+        def fake_jagged(bad_key):
+            def _jagged(_asm, _method, field):
+                for key, _m, f in frametable.JAGGED:
+                    if f == field:
+                        if key == bad_key:
+                            return [[None]], 1
+                        return [[1.0 / 4096 if key.startswith('uv') else 1]], 0
+                raise AssertionError(field)
+            return _jagged
+
+        for bad_key in ('tex', 'frw', 'frh', 'ofx', 'ofy', 'uvx'):
+            with self.subTest(key=bad_key), \
+                    mock.patch.object(frametable.il, 'Assembly', return_value=fake_asm), \
+                    mock.patch.object(frametable, 'constants', return_value={'IMAGE_A': 1}), \
+                    mock.patch.object(frametable, 'blob_fields', return_value=blobs), \
+                    mock.patch.object(frametable, 'jagged', side_effect=fake_jagged(bad_key)):
+                with self.assertRaises(SystemExit) as e:
+                    frametable.read(b'dummy')
+                self.assertIn('Rewind left 1 gaps', str(e.exception.code))
 
 
 

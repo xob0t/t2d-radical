@@ -37,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import locate  # noqa: E402
 
-RADICAL = locate.radical_tools("coverage")  # Radical's run harness: tools/coverage/common.py, nrbf.py
+RADICAL = locate.radical_tools("coverage", exe=False)  # Radical's run harness: tools/coverage/common.py, nrbf.py
 import common  # noqa: E402
 
 common.set_work(locate.WORK)  # output stays under this repo's work/
@@ -53,9 +53,10 @@ def taps(lines, frame, key, n=1, gap=20, note=""):
     return frame + n * gap
 
 
-def script_a(achievements=False):
+def script_a(achievements=False, full_screen=True):
     """achievements: the Options menu lists Achievements, one item more before its Back (the recovered build, which
-    is the game's plain PC build, STEAM_BUILD false: docs/recovered.md)."""
+    is the game's plain PC build, STEAM_BUILD false: docs/recovered.md). full_screen: the Options menu lists Full
+    Screen (true on PC, false on the Vita)."""
     s = ["# save test, run A: rebind Melee to K, lower the music, start a story on Hasta La Vista"]
     s.append("frame 600 tap Return 3   # skip the intro")
     f = taps(s, 900, "DownArrow", note="Options")
@@ -78,7 +79,7 @@ def script_a(achievements=False):
     shot_audio = f + 20
     f = taps(s, f + 40, "DownArrow", 5, note="Audio's Back")
     f = taps(s, f, "Return")
-    f = taps(s, f + 40, "DownArrow", 7 if achievements else 6, note="Options' Back (saves the settings)")
+    f = taps(s, f + 40, "DownArrow", 5 + int(achievements) + int(full_screen), note="Options' Back (saves the settings)")
     f = taps(s, f, "Return")
     f = taps(s, f + 60, "UpArrow", note="Start")
     f = taps(s, f, "Return", note="Select Mode")
@@ -174,7 +175,6 @@ def key_binding(binding):
 def bindings_summary(text):
     actions = read_bindings(text)
     return f"{len(actions)} actions, {sum(len(b) for b in actions.values())} bindings"
-    return f"{count} actions, {bindings} bindings"
 
 
 def check_bindings(blob, label):
@@ -225,6 +225,7 @@ def main():
                     "build, work/recovered-build/x64/GameAssembly.dll) instead of the game's own")
     ap.add_argument("--il2cpp-data", type=Path, help="the il2cpp_data folder built with --game-assembly")
     args = ap.parse_args()
+    locate.radical(needs=("run_harness",), exe=True)
     if (args.game_assembly is None) != (args.il2cpp_data is None):
         ap.error("--game-assembly and --il2cpp-data go together")
     if args.game_assembly is not None:

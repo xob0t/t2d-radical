@@ -56,11 +56,32 @@ def radical_env():
     return (root, "RADICAL_ROOT") if root else (None, None)
 
 
+def port_env():
+    """(value, variable) for the T2D Vita port checkout the environment names, or (None, None). T2D_PORT is the
+    variable; T2D_VITA_PORT, which tools/port.py once read, is a deprecated alias: taken with a warning when T2D_PORT
+    isn't set, and an error when both name different checkouts."""
+    root, old = os.environ.get("T2D_PORT"), os.environ.get("T2D_VITA_PORT")
+    if old:
+        if root and Path(root).resolve() != Path(old).resolve():
+            sys.exit(f"T2D_PORT={root} and T2D_VITA_PORT={old} name two T2D Vita port checkouts. T2D_VITA_PORT is a "
+                     "deprecated alias of T2D_PORT: unset it")
+        if not root:
+            if "T2D_VITA_PORT" not in _reported:
+                _reported.add("T2D_VITA_PORT")
+                print("T2D_VITA_PORT is deprecated: set T2D_PORT to the T2D Vita port checkout instead",
+                      file=sys.stderr, flush=True)
+            return old, "T2D_VITA_PORT"
+    return (root, "T2D_PORT") if root else (None, None)
+
+
 def _find(env, name, marker):
     given = os.environ.get(env)
     if env == "RADICAL_ROOT":
         given, env = radical_env()
         given, env = given or None, env or "RADICAL_ROOT"
+    elif env == "T2D_PORT":
+        given, env = port_env()
+        given, env = given or None, env or "T2D_PORT"
     if given:
         p = Path(given).resolve()
         if not (p / marker).is_file():
@@ -134,10 +155,15 @@ def exe_status(root):
     return True, "newer than every source in runtime/ and hosts/ (no ninja to ask)"
 
 
-def radical(needs=("pipeline",), exe=True):
+def radical(needs=("pipeline",), exe=True, root=None):
     """Radical's root, checked: the API versions in needs, and (exe) that build/radical.exe is current. Prints which
     checkout it is, once per process."""
-    root = _find("RADICAL_ROOT", "radical", "tools/recovered/build.py")
+    if root is not None:
+        root = Path(root).resolve()
+        if not (root / "tools" / "recovered" / "build.py").is_file():
+            sys.exit(f"{root}: no tools/recovered/build.py there")
+    else:
+        root = _find("RADICAL_ROOT", "radical", "tools/recovered/build.py")
     api = check_api(root, needs)
     status = ""
     if exe:
@@ -165,12 +191,13 @@ def sources():
             "t2d-no-fate-vita": {"path": str(port()), "git": git_revision(port())}}
 
 
-def radical_tools(*subdirs):
+def radical_tools(*subdirs, exe=True, needs=None):
     """Puts Radical's tools/<subdir> folders on sys.path (for `import common`, `import build` and so on) and returns
     Radical's root, checked as radical() says: the run-harness API for tools/coverage, the pipeline API for
-    tools/recovered."""
-    needs = tuple(sorted({"coverage": "run_harness", "recovered": "pipeline"}.get(s, "pipeline") for s in subdirs))
-    root = radical(needs=needs)
+    tools/recovered, plus any extra APIs in `needs`."""
+    want = {"coverage": "run_harness", "recovered": "pipeline"}
+    merged = sorted({want.get(s, "pipeline") for s in subdirs} | set(needs or ()))
+    root = radical(needs=tuple(merged), exe=exe)
     for s in subdirs:
         sys.path.insert(0, str(root / "tools" / s))
     return root

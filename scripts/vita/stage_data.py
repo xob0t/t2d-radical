@@ -16,14 +16,14 @@ must be a regular file inside the data folder: a link or junction out of it stop
 lists, and sends nothing.
 
 The texture pack (docs/atlas-repack.md; Radical's docs/texture-pack.md): the manifest tools/atlas-repack/pack.py
-wrote (work/texture-pack/rgba4444/manifest.bin by default) and the files it lists (format 7: its container, pages.bin;
-before: a file a page), and nothing else, go to the folder of the pack's vita.texture_pack
+wrote (work/texture-pack/rgba4444/manifest.bin by default) and the files it lists (formats 7 and 8: its container,
+pages.bin; before: a file a page), and nothing else, go to the folder of the pack's vita.texture_pack
 (ux0:radical-data/t2d/texture-pack-f8), the manifest under that path's file name. The game host opens it from there
 (radical-game.txt's texture_pack). The manifest is read once: the files to send are the ones those bytes list, the
 SHA-256 of those bytes is what the manifest file must still have when it is sent (and on green), and the pack's
 report.json must record that SHA-256 (manifest_sha256) and name the build the ownership check just passed. The manifest
 must pass Radical's checks (its tools/texture-pack/manifest.py makes the engine's), and be the format its folder names:
-vita.texture_pack's folder is <name>-f<N> (texture-pack-f7), and only a format N manifest is published there, so a VPK
+vita.texture_pack's folder is <name>-f<N> (texture-pack-f8), and only a format N manifest is published there, so a VPK
 always finds a pack its host reads (docs/vita.md, "One folder per manifest format"). Each page is checked as Radical
 checks it (Radical's verify_pack): each file a regular file in the manifest's folder, opened once, its size on that
 handle the manifest's; each page's stored bytes (its range of the container, or its file) of the manifest's SHA-256;
@@ -112,8 +112,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import locate  # noqa: E402
 
-RADICAL = locate.radical_tools("recovered")
-locate.radical(needs=("pipeline", "vita_target"))  # Radical's tools/recovered/vita.py: remote_lock
+RADICAL = locate.radical_tools("recovered", exe=False, needs=("pipeline", "vita_target", "texture_pack"))
 import build  # noqa: E402  (Radical's tools/recovered/build.py: the ownership check)
 import pack as packs  # noqa: E402
 import vita  # noqa: E402
@@ -239,7 +238,7 @@ ENDPOINT = re.compile(r"[A-Za-z0-9_.-]+-f([1-9][0-9]*)")
 
 
 def endpoint_format(remote):
-    """The manifest format a texture pack folder is for: N for a folder named <name>-f<N> (texture-pack-f7), else None.
+    """The manifest format a texture pack folder is for: N for a folder named <name>-f<N> (texture-pack-f8), else None.
     A VPK names one folder (its radical-game.txt's texture_pack, from vita.texture_pack), and only a manifest of that
     folder's format is ever published there, so a VPK finds a pack its host reads even after a newer format is staged
     for a newer VPK, which names a folder of its own. A folder with no format in its name (texture-pack, which held
@@ -263,8 +262,8 @@ def checked_disjoint(dests):
 
 
 def texture_pack_files(manifest_path, name, build_name, fmt=None):
-    """The texture pack to send: [(file, name)], the manifest first (as `name`), then every file it lists (format 7:
-    its containers; before: a file a page); and {name: SHA-256} for the manifest and those files, which send() checks
+    """The texture pack to send: [(file, name)], the manifest first (as `name`), then every file it lists (formats 7
+    and 8: its containers; before: a file a page); and {name: SHA-256} for the manifest and those files, which send() checks
     against what it hashes. The manifest is read once: its files are the ones those bytes list, and its own entry is
     the SHA-256 of those bytes, so the file sent must be the one parsed. It must pass Radical's manifest checks (its
     tools/texture-pack/manifest.py makes the engine's), and be format `fmt` if given (the destination's,
@@ -526,17 +525,15 @@ def console_path(remote):
 
 @functools.lru_cache(maxsize=None)
 def console_device():
-    """Radical's tools/vita-console/device.py (xob0t/radical, vita/console-tools)."""
+    """Radical's tools/vita-console/device.py."""
     f = RADICAL / "tools" / "vita-console" / "device.py"
     if not f.is_file():
-        sys.exit(f"{RADICAL} has no tools/vita-console/device.py: staging to a console needs Radical's console tools "
-                 "(branch vita/console-tools)")
+        sys.exit(f"{RADICAL} has no tools/vita-console/device.py: staging to a console needs Radical's console tools")
     spec = importlib.util.spec_from_file_location("radical_vita_console_device", f)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if not hasattr(module, "publish") or not hasattr(module, "wrapper_env"):
-        sys.exit(f"{f} is from before the console's publish journal and host binding: update Radical "
-                 "(vita/console-tools)")
+        sys.exit(f"{f} is from before the console's publish journal and host binding: update Radical")
     return module
 
 
@@ -754,8 +751,11 @@ def main(argv=None):
         sys.exit("--only is for --console")
     if a.probe and not (a.console and a.dry_run):
         sys.exit("--probe is for --console --dry-run")
-    if a.console and console_main(a):
-        return
+    # For --console outside the lock, refuse an unknown host (e.g. .151) before reading anything; then validate all
+    # parts locally (game, schemas, texture pack, data files) before spawning the locked per-part uploads, so a bad
+    # texture pack stops before data or schemas are uploaded and published.
+    if a.console and "vita-device" not in (os.environ.get("RUB_LOCKS") or "").split(","):
+        console_lock_env(a.console)
     try:
         pack = packs.load(REPO / "recovered", dict(os.environ, T2D_PORT=str(locate.port())))
         game = Path(a.game).resolve() if a.game else pack.install()
@@ -776,23 +776,28 @@ def main(argv=None):
     pack_format = endpoint_format(pack_remote) if stage_pack else None
     if stage_pack and pack_format is None:
         sys.exit(f"the pack's vita.texture_pack {pack.vita.texture_pack} names no manifest format: its folder must be "
-                 "<name>-f<format> (texture-pack-f7), so a VPK built for it always finds a pack of the format its host "
+                 "<name>-f<format> (texture-pack-f8), so a VPK built for it always finds a pack of the format its host "
                  "reads (docs/vita.md, \"One folder per manifest format\"); nothing was read or sent")
+    locate.radical(needs=("pipeline", "vita_target", "texture_pack"), exe=True)
     try:
         checked = build.check_game(game, pack)
     except build.Refused as e:
         sys.exit(f"refusing to read the game: {e}")
     print(f"{game} is {checked.build}, with Valve's steam_api64.dll ({checked.steam_api})")
     schemas = [a.schemas / f"{v}.bin" for v in SCHEMAS]
-    for s in schemas:
-        if not s.is_file():
-            sys.exit(f"no {s}; run Radical's tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
+    if "schemas" in parts:
+        for s in schemas:
+            if not s.is_file():
+                sys.exit(f"no {s}; run Radical's tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
     # The pack is checked whole (its format, every page as the engine reads it) before anything is sent, to green or
     # to a console (console_send publishes it with Radical's device.publish, and --keep prunes with device.prune, per
-    # folder: texture-pack-f7's versions are texture-pack-f7.v-..., apart from texture-pack's).
+    # folder: texture-pack-f8's versions are texture-pack-f8.v-..., apart from texture-pack's).
     if stage_pack:
         files, want = texture_pack_files(a.texture_pack, pack_name, checked.build, pack_format)
     root = build.install_root(game)
+    dfiles = data_files(root, root / pack.data) if "data" in parts else None
+    if a.console and console_main(a):
+        return
     c = None
     if a.console and a.dry_run and not a.probe:
         to = console_dry_run  # local: no lock, no connection
@@ -815,7 +820,7 @@ def main(argv=None):
         to = send
     try:
         if "data" in parts:
-            to(data_files(root, root / pack.data), data_remote, a.dry_run, a.force, keep=a.keep)
+            to(dfiles, data_remote, a.dry_run, a.force, keep=a.keep)
         if "schemas" in parts:
             to([(s.resolve(), s.name) for s in schemas], SCHEMAS_DEST, a.dry_run, a.force, keep=a.keep)
         if stage_pack:

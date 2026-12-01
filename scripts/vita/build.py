@@ -22,7 +22,7 @@ The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk. Its radical-gam
    built again.
 3. scripts/vita/stage_data.py: Radical's ownership check on the install (Valve's steam_api64.dll, Steam build
    24040403), then T2D's data folder, Radical's schemas and the texture pack to green's ux0:radical-data, where the
-   pack's vita section says (ux0:radical-data/t2d/Data, ux0:radical-data/t2d/texture-pack). Nothing is sent if the
+   pack's vita section says (ux0:radical-data/t2d/Data, ux0:radical-data/t2d/texture-pack-f8). Nothing is sent if the
    check fails, and nothing that is already there unchanged.
 --no-stage skips steps 2 and 3 (the build itself makes the same ownership check before it reads the game).
 --no-texture-pack skips step 2 and leaves the staged pack as it is; the VPK still names it, and a run without it
@@ -107,8 +107,7 @@ def run_console(a, radical):
     lock.py run vita-device). The host pins the texture pack staged there by its manifest's SHA-256."""
     tool = radical / "tools" / "vita-console" / "run.py"
     if not tool.is_file():
-        sys.exit(f"{radical} has no tools/vita-console/run.py: running on a console needs Radical's console tools "
-                 "(branch vita/console-tools)")
+        sys.exit(f"{radical} has no tools/vita-console/run.py: running on a console needs Radical's console tools")
     cmd = [sys.executable, "-I", str(tool), "--host", a.console, "game", "--vpk", str(VPK),
            "--out", str(locate.WORK / "vita" / "console"), "--seconds", str(a.seconds)]
     if a.frames is not None:

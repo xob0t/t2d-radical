@@ -190,7 +190,7 @@ def reusable(out, inputs, tp_manifest=None):
             return f'its container {name} has {st.st_size} bytes, not the {size} its {MANIFEST} gives'
     if tp_manifest is not None:
         try:
-            why = tp_manifest.check_source_proof((out / MANIFEST).read_bytes(), report.get('source_identity'))
+            why = tp_manifest.check_source_proof(data, report.get('source_identity'))
         except (ValueError, struct.error, UnicodeDecodeError) as e:
             why = f'its {MANIFEST} is not one Radical reads ({e})'
         if why:
@@ -497,7 +497,7 @@ def container_offsets(stored, order):
 
 def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes, groups=(), stored=None, codec='none',
              order=None):
-    """Radical's texture pack manifest, format 7 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
+    """Radical's texture pack manifest, format 8 (runtime/render/texture_pack_manifest.h). pages: (w, h) per page;
     page_bytes: each page's texels; stored: each page's stored bytes (default: the texels), as `codec` stores them;
     pack_rects: per pack, its rects (dicts with x, y, w, h, page); sizes: per pack, (w, h); passes: (vs, ps, cg_vs,
     cg_ps, kind, mask, property): the DXBC's SHA-256 and the Cg digests of the programs Radical runs on GXM; groups:
@@ -776,8 +776,9 @@ def main():
         sys.exit('the pages are written with the lz4 package %s (LZ4 %s), so a pack is reproducible; this is %s (LZ4 %s): '
                  'python -m pip install -r tools/atlas-repack/requirements.txt' % ((LZ4_PACKAGE, LZ4_LIBRARY) + lz4_versions()))
 
-    # A Radical that reads the manifest format this tool writes (its tools/api.json, texture_pack).
-    port._locate().check_api(port.radical_root(a.radical), ('texture_pack',))
+    # A Radical that reads the manifest format this tool writes (its tools/api.json, texture_pack) and whose
+    # build/radical.exe is current (this tool runs radical.exe for the ownership check and the programs probe).
+    port._locate().radical(needs=('texture_pack',), root=port.radical_root(a.radical))
     # Before anything reads the game: Valve's steam_api64.dll and the build the frame table was read for.
     try:
         build = port.check_game(a.game, a.radical)

@@ -93,6 +93,7 @@ class Pack(unittest.TestCase):
         v = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))["vita"]
         self.assertRegex(v["title_id"], r"^[A-Z]{4}[0-9]{5}$")
         self.assertEqual(v["data"], "ux0:radical-data/t2d/Data")
+        self.assertEqual(v["platform"], "Android")
 
     def test_texture_pack_folder_names_the_packers_format(self):
         """The VPK names a folder for the manifest format the packer writes, so a VPK built before a newer format

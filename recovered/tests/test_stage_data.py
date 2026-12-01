@@ -354,6 +354,7 @@ class Formats(unittest.TestCase):
             raise AssertionError("the game was read")
 
         with mock.patch.object(stage.packs, "load", return_value=pack), \
+                mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
                 mock.patch.object(stage.build, "check_game", check_game), \
                 mock.patch.object(stage, "send", side_effect=AssertionError("something was sent")):
             self.assertIn("names no manifest format", self.exits(stage.main, []))
@@ -1022,13 +1023,20 @@ class ConsoleCommandLine(unittest.TestCase):
 
     def test_wrapper_gets_the_hosts_lock_and_absolute_paths(self):
         calls = []
-        rel = Path("rel-schemas")
+        rel = Path("work/tests/stage-data/rel-schemas")
+        rel.mkdir(parents=True, exist_ok=True)
+        for v in stage.SCHEMAS:
+            (rel / f"{v}.bin").write_bytes(b"schema")
 
         def fake_run(cmd, cwd=None, env=None):
             calls.append((cmd, env))
             return subprocess.CompletedProcess(cmd, 0)
         with mock.patch.object(stage.subprocess, "run", fake_run), \
                 mock.patch.object(stage, "rubinite", lambda: Path("C:/rubinite")), \
+                mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
+                mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
+                mock.patch.object(stage, "data_files", return_value=[]), \
+                mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
                 mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "VITA_DEVICE_LOCK": "C:/elsewhere/vita-device-151.lock"}):
             stage.main(self.args("--schemas", str(rel), "--game", "rel-game", "--texture-pack", "tp/manifest.bin",
                                  "--no-texture-pack"))
@@ -1042,6 +1050,23 @@ class ConsoleCommandLine(unittest.TestCase):
                 self.assertEqual(got, want.resolve())
             self.assertIn("--no-texture-pack", inner)
 
+    def test_console_validates_pack_before_taking_lock(self):
+        # A missing or invalid texture pack must fail locally BEFORE spawning any locked per-part upload
+        # (so data and schemas aren't uploaded and published before the pack is checked).
+        schemas = fresh("console-schemas-badpack")
+        for v in stage.SCHEMAS:
+            (schemas / f"{v}.bin").write_bytes(b"schema")
+        with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran before validation")), \
+                mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
+                mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
+                mock.patch.object(stage, "data_files", return_value=[]), \
+                mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
+                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
+            with self.assertRaises(SystemExit) as e:
+                stage.main(self.args("--schemas", str(schemas), "--game", "C:/game/x",
+                                     "--texture-pack", str(schemas / "missing-manifest.bin")))
+        self.assertIn("no texture pack", str(e.exception.code))
+
     def test_dry_run_stays_local(self):
         device = stage.console_device()
         schemas = fresh("console-schemas")
@@ -1050,9 +1075,9 @@ class ConsoleCommandLine(unittest.TestCase):
         with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran")), \
                 mock.patch.object(device, "Console", side_effect=AssertionError("connected")), \
                 mock.patch.object(stage, "console_dry_run") as dry, \
+                mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
                 mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
                 mock.patch.object(stage, "data_files", return_value=[]), \
-\
                 mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
                 mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
             stage.main(self.args("--dry-run", "--no-texture-pack", "--game", "C:/game/x", "--schemas", str(schemas)))

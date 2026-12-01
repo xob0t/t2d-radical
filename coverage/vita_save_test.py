@@ -21,6 +21,7 @@ runs are headless on green, with no sound. Results go under work/vita/saves/{a,b
 """
 
 import argparse
+import importlib.util
 import re
 import shutil
 import subprocess
@@ -37,6 +38,13 @@ PRODUCT = "Terminator 2D_ NO FATE"  # Unity's product name with ':' made '_' (ho
 OUT = locate.WORK / "vita" / "saves"
 
 
+def _load_vita_build():
+    spec = importlib.util.spec_from_file_location("t2d_vita_build", locate.REPO / "scripts" / "vita" / "build.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def script_b():
     s = ["# Vita save test, run B: the title and the options, changing nothing"]
     s.append("frame 600 tap Return 3   # skip the intro")
@@ -45,7 +53,7 @@ def script_b():
     return "\n".join(s) + "\n", f + 240
 
 
-def run(radical, name, script, frames, shots, args, clear):
+def run(radical, stage, vpk_pack, name, script, frames, shots, args, clear):
     out = OUT / name
     if out.exists():
         shutil.rmtree(out)
@@ -58,7 +66,12 @@ def run(radical, name, script, frames, shots, args, clear):
     if clear:
         cmd.append("--clear-saves")
     print(f"run {name}: {frames} frames", flush=True)
-    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    with stage.hold_texture_pack(vita_path=vpk_pack) as held:
+        if held:
+            cmd += ["--env", f"RADICAL_TEXTURE_PACK={held.manifest}", "--env", f"RADICAL_TEXTURE_PACK_SHA256={held.sha256}"]
+            print(f"  texture pack: version {held.version} held for the run ({held.manifest}, manifest SHA-256 "
+                  f"{held.sha256[:16]}...)", flush=True)
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     (out / "vita_emu.txt").write_text(r.stdout + r.stderr, encoding="utf-8")
     m = re.findall(r"^results: (.+)$", r.stdout, re.M)
     verdict = [line for line in (r.stdout + r.stderr).splitlines() if line.startswith(("PASS:", "FAIL:"))]
@@ -72,14 +85,17 @@ def main():
     ap.add_argument("--instance", type=int, default=44)
     ap.add_argument("--seconds", type=int, default=420)
     args = ap.parse_args()
-    radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)
+    radical = locate.radical(needs=("pipeline", "vita_target", "texture_pack"), exe=False)
     if not VPK.is_file():
         sys.exit(f"no {VPK}: build it first (python -I scripts/vita/build.py)")
+    vita_build = _load_vita_build()
+    stage = vita_build.stage_data()
+    vpk_pack = vita_build.vpk_texture_pack(VPK)
     ok = True
 
-    # The recovered build is the game's plain PC build (STEAM_BUILD false): its Options menu lists Achievements.
-    text, shots_a, frames_a = save_test.script_a(achievements=True)
-    rc, dest = run(radical, "a", text, frames_a, shots_a, args, clear=True)
+    # STEAM_BUILD is false (Options lists Achievements) and FULL_SCREEN is false on the Vita (no Full Screen item).
+    text, shots_a, frames_a = save_test.script_a(achievements=True, full_screen=False)
+    rc, dest = run(radical, stage, vpk_pack, "a", text, frames_a, shots_a, args, clear=True)
     if rc != 0 or dest is None:
         print("FAIL: run A didn't pass")
         return 1
@@ -108,7 +124,7 @@ def main():
     stats_a = stats.read_bytes()
 
     text, frames_b = script_b()
-    rc, dest_b = run(radical, "b", text, frames_b, [frames_b - 10], args, clear=False)
+    rc, dest_b = run(radical, stage, vpk_pack, "b", text, frames_b, [frames_b - 10], args, clear=False)
     if rc != 0 or dest_b is None:
         print("FAIL: run B didn't pass")
         return 1

@@ -11,7 +11,7 @@ rect in that pack and the trim. Read from the IL of Rewind's Assembly-CSharp.dll
   AssetsPack.staticInit5..13             imagetexframes_tex, uvx, uvy, uvw, uvh, frw, frh, ofx, ofy (jagged)
   Assets..cctor                          IMAGE_*, MAP_* constants
 
-If Rewind left gaps in staticInit6..9 (calls to its __Rewind helpers in the method, elements nobody stored), the
+If Rewind left gaps in staticInit5..13 (calls to its __Rewind helpers in the method, elements nobody stored), the
 read fails. Without gaps, an element nobody stored is 0, as the C# compiler leaves default values out of
 initialisers.
 
@@ -113,7 +113,7 @@ def read(asm, log=print):
         if any(row is None for row in arr):
             raise ValueError(f'{field}: rows never stored: {[i for i, r in enumerate(arr) if r is None][:10]}')
         gaps[key] = {'markers': markers, 'unset': len(holes)}
-        if holes and markers and key.startswith('uv'):
+        if holes and markers:
             raise SystemExit(
                 '%s: Rewind left %d gaps in %s; this Rewind output cannot give the frame table (the T2D port native.py '
                 'can fill them from GameAssembly.dll)' % (field, len(holes), method)

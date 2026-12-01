@@ -179,7 +179,18 @@ namespace com.twissgreen.unity {
     public bool dlcSteamFound(int id) { InteropHelp.TestIfAvailableClient(); return NativeMethods.ISteamApps_BIsDlcInstalled(CSteamAPIContext.GetSteamApps(), (uint)id); }
   }
   public static class Platform {
-    public static void awardTrophy(int id, int x) { string n = (id + 1) + "_ACHIEVEMENT"; if (n == null) return; SteamUserStats.SetAchievement(n); SteamUserStats.StoreStats(); }
+    public static void awardTrophy(int id, int x) {
+      string n = (id + 1) + "_ACHIEVEMENT";
+      if (n == null) return;
+#if SHORTBR
+      // Pad so a br.s across SetAchievement sits near the +127 limit; LongBranches widens it before mutating.
+      int pad = id;
+      for (int i = 0; i < 40; i++) pad = (pad * 3 + i) ^ 7;
+      if (pad == 1234567) return;
+#endif
+      SteamUserStats.SetAchievement(n);
+      SteamUserStats.StoreStats();
+    }
     public static void mapTrophiesAndAward(int id, int x) { if (id == -1) return; string n = (id + 1) + "_ACHIEVEMENT"; SteamUserStats.SetAchievement(n); SteamUserStats.StoreStats(); }
     public static void sendEventTotalKills(int kills, int x) { SteamUserStats.SetStat("total_kills", kills); }
     public static void sendEventCompleteGame(int time, int count) { SteamUserStats.SetStat("quickest_completion_time", time); SteamUserStats.SetStat("total_completions", count); }
@@ -291,7 +302,7 @@ class PlatformPass(unittest.TestCase):
         # variant: (define, the shape SHAPER gives UnityMain.Start; None keeps csc's)
         variants = {"plain": (None, "plain"), "drift": ("DRIFT", None), "extra": ("EXTRA", "plain"),
                     "reversed": (None, "reversed"), "swapped": (None, "swapped"), "overload": ("OVERLOAD", "plain"),
-                    "sigdrift": ("SIGDRIFT", "plain"), "attrs": ("ATTRS", "plain")}
+                    "sigdrift": ("SIGDRIFT", "plain"), "attrs": ("ATTRS", "plain"), "shortbr": ("SHORTBR", "plain")}
         for variant, (define, shape) in variants.items():
             d = cls.dir / variant
             d.mkdir()
@@ -419,6 +430,16 @@ class PlatformPass(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("still names Steamworks: Steamworks.SteamFriends::GetPersonaName() in com.twissgreen.unity.Platform::who()", out)
         self.assertFalse(dll.exists())
+
+    def test_short_branches_widened(self):
+        rc, out, dll = self.run_pass("shortbr")
+        self.assertEqual(rc, 0, out)
+        dump = subprocess.run([str(self.ildump), str(dll), "Platform::awardTrophy"], capture_output=True, text=True)
+        self.assertEqual(dump.returncode, 0, dump.stdout)
+        for line in dump.stdout.splitlines():
+            for tok in line.split():
+                self.assertFalse(tok.endswith(".s") and (tok.startswith("b") or tok == "leave.s"),
+                                 "short branch left in mutated method: " + line)
 
 
 if __name__ == "__main__":
