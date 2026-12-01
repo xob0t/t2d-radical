@@ -651,7 +651,7 @@ The fix needs no change to T2D's assets: no re-encode, no list of clips. Its sou
 ### Frame hitches (2026-12-01)
 
 After the format 7 pack and the first-play work (radical#40), the console's worst frames were log writes, frame 393, the attract sequence's frames every 72 frames, frame 2939 and the page reads at scene cuts. Radical's `vita/hitches` (radical#41) timed them (its `docs/vita-game.md`, "Frame hitches on a console") and fixed the engine's part:
-- **Log lines** were flushed writes to `ux0:` on the game's thread, 5-10 ms each and sometimes 650-820 ms. After radical#40 they were most of what frame 392 still cost: the first 32 logged plays and the icalls' first calls. A writer thread now takes them.
+- **Log lines** were flushed writes to `ux0:` on the game's thread, 5-10 ms each. After radical#40 they were most of what frame 392 still cost: the first 32 logged plays and the icalls' first calls. A writer thread now takes them. Its longest write in a run took 651-821 ms (the table's last row): that is one batch, which can hold many lines, not one line's write; how long a single line's write took at worst on the game's thread wasn't measured.
 - **Frame 393** is the first draw batch: it made the batcher's 4 MiB vertex ring, a kernel memory block of its own (`sceKernelAllocMemBlock` 51-55 ms; mapping it under 1 ms), and cleared 5 MiB (7 ms), beside 24-49 ms of page reads. The rings are now made at the first frame.
 - **The attract sequence's frames every 72 frames** (73-76 ms) were the vertex ring going round: about 57 KiB of batches a frame fill 4 MiB in 72 frames, and at offset 0 the ring got a new block while the old one was released. It is now written in place, fenced per frame.
 - **Frame 2939** is the game's own level start: with `RADICAL_PROFILE=1` (run `20261201-011513-console`), 86 ms of `FixedUpdate`'s own code, about 2 ms in icalls, 287 KiB allocated and no collection; on PC the same frame's `FixedUpdate` is 3.1 ms. Nothing of the engine's is left to cut there.
@@ -679,7 +679,7 @@ After the format 7 pack and the first-play work (radical#40), the console's wors
 | Start-up, frame 0 / frame 100 (title) | 15.7 / 22.9, 15.5 / 22.8 s | 14.7 / 21.5, 14.9 / 21.7 s |
 | C heap peak used / taken (level) | 149.1 / 158.7, 149.1 / 159.1 MiB | 149.6 / 158.7, 149.6 / 158.4 MiB |
 | GC heap, CDRAM, LPDDR peaks (level); kernel user free, lowest | 28.7, 34.8, 10.0 MiB; 77 MiB | 28.7, 35.0, 10.0 MiB; 77 MiB |
-| The log's thread: lines, longest write | | level 422-423 lines, 759 and 821 ms; title 326, 675 and 753 ms; no caller waited for room |
+| The log's thread: lines; its longest write (one batch of lines) | | level 422-423 lines, 759 and 821 ms; title 326, 675 and 753 ms; no caller waited for room |
 
 - **Frame 393's page reads got slower** (31-34 ms on main, 58-67 on the branch): the writer now writes frame 392's log lines (the icalls' first calls and the first plays) during 393, on the same card as its page reads. Frames 392 and 393 together went from 160-180 ms to 79-91 ms.
 - **Where the branch's worst frames go**: 2939 the game's level start; 1520, 2425, 2670, 393 and 1663 page reads (main-thread loads 36-92 ms); 3700 (44 ms) the pause menu's start, the game's own; 1245 and 3267 (level) and 1582 (title) make a 16 MiB CDRAM heap block as pages fill the heap, 27 ms each.
