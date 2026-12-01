@@ -1,14 +1,14 @@
 """Copies the user's own T2D data, Radical's type-tree schemas and T2D's texture pack to green's emulated ux0, for
 T2D's Vita build (scripts/vita/build.py) and Radical's Vita engine probes (Radical's tools/vita-engine/emu.sh --data
-t2d). It replaces Radical's tools/vita-engine/stage_data.sh, which had no ownership check.
+t2d). It replaces Radical's tools/vita-engine/stage_data.sh, which had no build identity check.
 
     python -I scripts/vita/stage_data.py [--game "<T2D folder>"] [--schemas <radical>/work/typetrees] [--dry-run]
                                          [--console <host>]
                                          [--force] [--keep N] [--texture-pack <manifest> | --no-texture-pack]
 
-First Radical's ownership check, as the recovered build makes it (Radical's tools/recovered/build.py check_game, with
-this repo's game pack): Valve's steam_api64.dll beside the metadata, and Steam build 24040403 by SHA-256. If it fails,
-nothing is read or sent. Then Terminator 2D NO FATE_Data without il2cpp_data and Plugins (the engine-only probes run no
+First Radical's build identity check, as the recovered build makes it (Radical's tools/recovered/build.py check_game,
+with this repo's game pack): GameAssembly.dll and global-metadata.dat must match a build the pack lists, by SHA-256. If
+it fails, nothing is read or sent. Then Terminator 2D NO FATE_Data without il2cpp_data and Plugins (the engine-only probes run no
 managed code; the Vita build reads its own il2cpp_data from its VPK) goes where the game pack's vita.data says,
 ux0:radical-data/t2d/Data (/opt/vita3k/data/Vita3K/ux0/radical-data/t2d/Data on green), and the 6000.0.60f1 and
 6000.0.51f1 schemas (the game's, and its built-in resources') to radical-data/typetrees. Every file is resolved, and
@@ -21,7 +21,7 @@ pages.bin; before: a file a page), and nothing else, go to the folder of the pac
 (ux0:radical-data/t2d/texture-pack-f8), the manifest under that path's file name. The game host opens it from there
 (radical-game.txt's texture_pack). The manifest is read once: the files to send are the ones those bytes list, the
 SHA-256 of those bytes is what the manifest file must still have when it is sent (and on green), and the pack's
-report.json must record that SHA-256 (manifest_sha256) and name the build the ownership check just passed. The manifest
+report.json must record that SHA-256 (manifest_sha256) and name the build the build identity check just passed. The manifest
 must pass Radical's checks (its tools/texture-pack/manifest.py makes the engine's), and be the format its folder names:
 vita.texture_pack's folder is <name>-f<N> (texture-pack-f8), and only a format N manifest is published there, so a VPK
 always finds a pack its host reads (docs/vita.md, "One folder per manifest format"). Each page is checked as Radical
@@ -113,7 +113,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 import locate  # noqa: E402
 
 RADICAL = locate.radical_tools("recovered", exe=False, needs=("pipeline", "vita_target", "texture_pack"))
-import build  # noqa: E402  (Radical's tools/recovered/build.py: the ownership check)
+import build  # noqa: E402  (Radical's tools/recovered/build.py: the build identity check)
 import pack as packs  # noqa: E402
 import vita  # noqa: E402
 
@@ -272,7 +272,7 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
     its size on that handle the manifest's, the page's stored bytes (its range of a container, or its file) of the
     manifest's SHA-256, and an LZ4 page's block decoded to exactly the page's texels (the lz4 package is needed for
     that). Each file's entry is the SHA-256 of the bytes its pages were checked in. The pack's report.json
-    (tools/atlas-repack/pack.py) must record that manifest SHA-256 and name build_name, the build the ownership check
+    (tools/atlas-repack/pack.py) must record that manifest SHA-256 and name build_name, the build the build identity check
     passed; from format 6 it must also hold source_identity, each source's size, SHA-256 and XXH3-128 recomputed from
     the game's bytes, which must be the manifest's source records (check_source_proof)."""
     manifest_path = Path(manifest_path)
@@ -864,12 +864,12 @@ def main(argv=None):
         sys.exit(f"the pack's vita.texture_pack {pack.vita.texture_pack} names no manifest format: its folder must be "
                  "<name>-f<format> (texture-pack-f8), so a VPK built for it always finds a pack of the format its host "
                  "reads (docs/vita.md, \"One folder per manifest format\"); nothing was read or sent")
-    locate.radical(needs=("pipeline", "vita_target", "texture_pack"), exe=True)
+    locate.radical(needs=("pipeline", "vita_target", "texture_pack"), exe=False)
     try:
         checked = build.check_game(game, pack)
     except build.Refused as e:
         sys.exit(f"refusing to read the game: {e}")
-    print(f"{game} is {checked.build}, with Valve's steam_api64.dll ({checked.steam_api})")
+    print(f"{game} is {checked.build}")
     schemas = [a.schemas / f"{v}.bin" for v in SCHEMAS]
     if "schemas" in parts:
         for v, s in zip(SCHEMAS, schemas):

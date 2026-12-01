@@ -800,6 +800,8 @@ class FakeConsole:
         if how == "before":
             raise EOFError("connection lost before the rename")
         assert self.exists(a) and not self.exists(b), f"rename {a} onto {b}"
+        if a in self.files:
+            self.files[b] = self.files.pop(a)
         for k in list(self.under(a)):
             self.files[b + k[len(a):]] = self.files.pop(k)
         self.dirs = {b + d[len(a):] if d == a or d.startswith(a + "/") else d for d in self.dirs}
@@ -1053,7 +1055,7 @@ class ConsoleCommandLine(unittest.TestCase):
         with mock.patch.object(stage.subprocess, "run", fake_run), \
                 mock.patch.object(stage, "rubinite", lambda: Path("C:/rubinite")), \
                 mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
-                mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
+                mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b")), \
                 mock.patch.object(stage, "data_files", return_value=[]), \
                 mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
                 mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "VITA_DEVICE_LOCK": "C:/elsewhere/vita-device-151.lock"}):
@@ -1077,7 +1079,7 @@ class ConsoleCommandLine(unittest.TestCase):
             (schemas / f"{v}.bin").write_bytes(make_valid_schema(v))
         with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran before validation")), \
                 mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
-                mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
+                mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b")), \
                 mock.patch.object(stage, "data_files", return_value=[]), \
                 mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
                 mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
@@ -1103,7 +1105,7 @@ class ConsoleCommandLine(unittest.TestCase):
                     (schemas / f"{v}.bin").write_bytes(make_valid_schema(v))
                 with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran before schema validation")), \
                         mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
-                        mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
+                        mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b")), \
                         mock.patch.object(stage, "data_files", return_value=[]), \
                         mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
                         mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
@@ -1120,7 +1122,7 @@ class ConsoleCommandLine(unittest.TestCase):
                 mock.patch.object(device, "Console", side_effect=AssertionError("connected")), \
                 mock.patch.object(stage, "console_dry_run") as dry, \
                 mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
-                mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
+                mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b")), \
                 mock.patch.object(stage, "data_files", return_value=[]), \
                 mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
                 mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):

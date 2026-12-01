@@ -477,7 +477,7 @@ class Provenance(unittest.TestCase):
 
 class Guards(unittest.TestCase):
     def test_frametable_writes_only_under_work(self):
-        # The ownership check comes first, so point the CLI at no game: it must refuse before reading anything, and
+        # The build identity check comes first, so point the CLI at no game: it must refuse before reading anything, and
         # an --out outside work/ must never be written.
         outside = Path(__file__).resolve().parents[4] / 'frametable-escape.json'
         r = subprocess.run([sys.executable, '-I', '-B', str(HERE.parent / 'frametable.py'), '--game', str(fresh('nogame')),

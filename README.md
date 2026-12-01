@@ -10,28 +10,28 @@ Radical is the engine: a Unity-compatible runtime that loads a game's shipped Un
   - the InControl replacement T2D links against (`incontrol/`);
   - the build pin: Steam build 24040403's hashes, and the toolchain from the T2D Vita port;
   - `build.py`, which runs Radical's pipeline with this pack, and the pack's tests (`tests/`);
-- `scripts/input/`: input scripts for T2D's menus and levels; `scripts/vita/build.py`, which builds T2D's Vita VPK with Radical's armv7 target and runs it on Vita3K; `scripts/vita/stage_data.py`, which stages T2D's data on green after the ownership check; `scripts/locate.py`, which finds Radical and the Vita port;
+- `scripts/input/`: input scripts for T2D's menus and levels; `scripts/vita/build.py`, which builds T2D's Vita VPK with Radical's armv7 target and runs it on Vita3K; `scripts/vita/stage_data.py`, which stages T2D's data on green after the build identity check; `scripts/locate.py`, which finds Radical and the Vita port;
 - `coverage/`: the level coverage runs, the save round trip and the test-harness checks;
 - `docs/`: what the recovered build, the level runs, the performance work, the Vita probes and the Vita build found ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md));
 - `tools/atlas-repack`: the atlas repack, the page layout and the manifest Radical's texture substitution reads ([atlas-repack.md](docs/atlas-repack.md));
 - packaging for the Vita (in progress).
 
-You need the game from Steam (build 24040403, Unity 6000.0.60f1). Nothing from the game is in this repo. Every tool here reads your own install, and only after checking that it is a genuine Steam install.
+You need your own copy of the game (currently pinned to build 24040403, Unity 6000.0.60f1; additional store builds can be added to `recovered/game-pack.json` and `tools/port.py`). Nothing from the game is in this repo. Every tool here reads your own install after checking build identity (`GameAssembly.dll` and `global-metadata.dat` SHA-256).
 
 ## Building and running T2D on Radical
 
 You need:
-- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must have the API versions this repo is written for (Radical's `tools/api.json`: pipeline 3, run harness 1, vita_target 6 and texture_pack 8 for the Vita build and atlas repack), and its `build/radical.exe` must be up to date with its sources (`ninja -n` in its `build/` has nothing to do) for tools that invoke it. The tools stop otherwise, and print the checkout, its git revision and its versions when they take it (`scripts/locate.py`). The recovered build records all three repos' revisions in `work/recovered/sources.json`.
+- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must have the API versions this repo is written for (Radical's `tools/api.json`: pipeline 4, run harness 1, vita_target 6 and texture_pack 8 for the Vita build and atlas repack), and its `build/radical.exe` must be up to date with its sources (`ninja -n` in its `build/` has nothing to do) for tools that invoke it. The tools stop otherwise, and print the checkout, its git revision and its versions when they take it (`scripts/locate.py`). The recovered build records all three repos' revisions in `work/recovered/sources.json`.
 - **The T2D Vita port** (`t2d-no-fate-vita`), for the recovered build only: next to this one, or `T2D_PORT`. It is only read. Its setup provides the toolchain the pack names: the Rewind fork and its 6000.0.60f1 signature library, the repair engine and its rules, Mono.Cecil 0.10.0-beta6, and the extracted Unity 6000.0.60f1 editor.
-- **The game**, installed by Steam, with Valve's `steam_api64.dll` in place. `radical.exe` and the build both refuse to run otherwise (Radical's AGENTS.md).
+- **The game**: your own install of T2D (build 24040403). Radical is store-agnostic and does not check Steam or any other store; the recovered build stubs Steamworks in T2D's code (`recovered/passes/Platform.cs`).
 
 Every run is hidden, silent and bounded: `RADICAL_WINDOW=hidden`, `RADICAL_AUDIO=null` (or `wav:<file>`), and always `--frames N`.
 
-The shipped game, under Radical:
+The shipped game, under Radical (for an un-stubbed Steam binary, pass `--steam-appid 1718460` if needed):
 
 ```sh
 RADICAL_WINDOW=hidden RADICAL_AUDIO=null ../radical/build/radical.exe --frames 600 \
-    --game "C:\Program Files (x86)\Steam\steamapps\common\Terminator 2D NO FATE"
+    --game "<T2D folder>" --steam-appid 1718460
 ```
 
 T2D's code built from recovered IL (about 6 minutes), then run:

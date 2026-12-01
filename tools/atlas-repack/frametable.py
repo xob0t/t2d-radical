@@ -1,6 +1,6 @@
 # Adapted from the T2D Vita port (t2d-no-fate-vita, tools/downgrade/atlas/frametable.py at 5a6af17), MIT,
 # (c) 2026 xob0t. Changed: no native.py fallback (the Rewind build.py pins leaves no gaps in the tables; a gap is
-# an error here); read() takes the assembly's verified bytes; the command line runs the ownership check and reads
+# an error here); read() takes the assembly's verified bytes; the command line runs the build identity check and reads
 # only the recover stage's output its provenance record binds to the checked build, and writes only under work/.
 # ruff: noqa: SIM115, TRY004, UP031
 """The game's frame table: for every image row of AssetsPack, its sheet size and, per frame, the texture pack, the
@@ -168,8 +168,8 @@ def main():
     import provenance
 
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--game', default=str(port.STEAM_GAME), help='T2D install (read only, after the ownership check)')
-    ap.add_argument('--radical', help='Radical checkout, for radical.exe --check-steam-api (default: tools/port.py)')
+    ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install (read only, after the build identity check)')
+    ap.add_argument('--radical', help='optional: Radical checkout (unused, kept for compatibility)')
     ap.add_argument('--asm', help="the recover stage's Assembly-CSharp.dll (default: work/recovered/rewind/assemblies)")
     ap.add_argument('--out', required=True, help='a file under work/')
     a = ap.parse_args()

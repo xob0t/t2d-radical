@@ -16,7 +16,7 @@ Before a tool uses Radical it checks Radical's tools/api.json: the pipeline API 
 format) and the run-harness API (tools/coverage) must be the versions this repo is written for (API below). It prints
 which checkout it took, its git revision and both versions to stderr. It also checks that Radical's build/radical.exe is
 up to date with that checkout's sources (`ninja -n` in Radical's build/ has nothing to do), and stops if it isn't: a
-stale radical.exe would run, and check the Steam API, with code the checkout no longer has.
+stale radical.exe would run with code the checkout no longer has.
 """
 
 import json
@@ -33,11 +33,12 @@ WORK = REPO / "work"
 # names them through Radical.TexturePack.Preload, which recovered/passes/ScenePreload.cs calls; 7: pages in one
 # container; 6: each source's XXH3-128, and Radical's
 # tools/texture-pack/manifest.py source_proof and check_source_proof; 5 added LZ4 page files, 4 page groups), which
-# Radical must read. pipeline 3: Radical's pack.py reads the pack's vita section on every arch, PC builds too, and
-# 3 is the first to take its gc_time_slice_ms (an older one refuses the pack: "vita: unknown key"). vita_target 6 adds
+# Radical must read. pipeline 4: store-agnostic engine and pipeline (drops Valve/steam_api64.dll checks, Pack.steam_api
+# and Checked.steam_api, keeping store-agnostic build identity by binary/metadata SHA-256; 3 added vita.gc_time_slice_ms).
+# vita_target 6 adds
 # Radical.Runtime.Target() ("pc" / "vita"), which recovered/passes/Platform.cs calls to clear FULL_SCREEN and set
 # NO_EXIT on the Vita while keeping Application.platform = WindowsPlayer.
-API = {"pipeline": 3, "run_harness": 1, "vita_target": 6, "texture_pack": 8}
+API = {"pipeline": 4, "run_harness": 1, "vita_target": 6, "texture_pack": 8}
 _reported = set()
 
 

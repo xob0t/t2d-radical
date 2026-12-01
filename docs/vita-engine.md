@@ -8,7 +8,7 @@ Moved from Radical's `docs/vita-engine.md` and `docs/vita-il2cpp.md` on 2026-11-
 python -I scripts/vita/stage_data.py [--game "<T2D folder>"]    # then, in Radical: bash tools/vita-engine/emu.sh --data t2d
 ```
 
-It runs Radical's ownership check first (Valve's `steam_api64.dll` beside the metadata, Steam build 24040403 by SHA-256, every file inside the install), and only then copies `Terminator 2D NO FATE_Data` without `il2cpp_data` and `Plugins`, and Radical's 6000.0.60f1 and 6000.0.51f1 schemas, to `/opt/vita3k/data/Vita3K/ux0/radical-data/` (`t2d/Data`, `typetrees`). Each file is resolved and must be a regular file inside the install. The game folder is only read. It replaces Radical's `tools/vita-engine/stage_data.sh`, which had no ownership check.
+It runs Radical's build identity check first (`GameAssembly.dll` and `global-metadata.dat` matching a build in `game-pack.json` by SHA-256, every file inside the install), and only then copies `Terminator 2D NO FATE_Data` without `il2cpp_data` and `Plugins`, and Radical's 6000.0.60f1 and 6000.0.51f1 schemas, to `/opt/vita3k/data/Vita3K/ux0/radical-data/` (`t2d/Data`, `typetrees`). Each file is resolved and must be a regular file inside the install. The game folder is only read. It replaces Radical's `tools/vita-engine/stage_data.sh`, which had no build identity check.
 
 ## The probes on T2D's data (Radical's `hosts/vita/main.cpp`)
 

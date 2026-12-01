@@ -40,8 +40,8 @@ docs/textures.md there). What changed for Radical:
     GameMap.loadFile's map). Its pages are listed in the order Radical reads them: those of fewer scenes first (the
     scene's own, which no earlier scene loaded), then the smaller, then by index. They come after the draw groups and
     change neither the pages nor the container's layout (docs/vita.md, "Scene cuts").
-  - The game's files are read only after the ownership check (tools/port.py: Radical's radical.exe
-    --check-steam-api on steam_api64.dll, and the known build's hashes). The frame table is read only from the
+  - The game's files are read only after the build identity check (tools/port.py: GameAssembly.dll and
+    global-metadata.dat match a known build by SHA-256). The frame table is read only from the
     Rewind output Radical's recover stage wrote for that build, by its provenance record (provenance.py).
 
 After writing, every rect and its border is read back through the manifest and the written pages (LZ4 pages
@@ -57,7 +57,7 @@ Outputs, in --out (under this repo's work/; default work/texture-pack/<format>):
 
 --reuse keeps the pack already in --out when it was built from exactly these inputs, and builds it otherwise. The
 inputs are everything the pack's bytes depend on: PACKER_VERSION (raised with any change to what this tool writes),
-the game build the ownership check passed, the SHA-256 of each source PNG, of the recovered Assembly-CSharp.dll the
+the game build the build identity check passed, the SHA-256 of each source PNG, of the recovered Assembly-CSharp.dll the
 frame table is read from and of scenes.json, the declared passes (the game's DXBC digests and Radical's Cg digests,
 as programs.read checked them), and the options. The pack must also still be what its report says: the manifest's
 SHA-256 as recorded, and a read-back check that ran and found no difference. scripts/vita/build.py runs this with
@@ -212,7 +212,7 @@ def radical_manifest(radical):
 
 def source_identity(tp_manifest, manifest_bytes, pngs):
     """report.json's source_identity: each source's size, SHA-256 and XXH3-128 recomputed from the game's own PNG bytes
-    (pngs, read from its resources after the ownership check) and required to be the manifest's records, in the
+    (pngs, read from its resources after the build identity check) and required to be the manifest's records, in the
     manifest's order (Radical's source_proof). The stager (scripts/vita/stage_data.py) refuses a pack without it.
     Exits if a record isn't its source's."""
     try:
@@ -745,7 +745,7 @@ def write_pack(out, rects, decoded, pngs, fmt, page, border, passes, open_pages=
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--game', default=str(port.STEAM_GAME), help='T2D install (read only, after the ownership check)')
+    ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install (read only, after the build identity check)')
     ap.add_argument('--radical', help='Radical checkout, for radical.exe (default: tools/port.py)')
     ap.add_argument('--vita-port', help='t2d-no-fate-vita checkout, for scenes.json (default: tools/port.py)')
     ap.add_argument('--asm', help="the recover stage's Assembly-CSharp.dll, for the frame table (default: this repo's "
@@ -777,16 +777,16 @@ def main():
                  'python -m pip install -r tools/atlas-repack/requirements.txt' % ((LZ4_PACKAGE, LZ4_LIBRARY) + lz4_versions()))
 
     # A Radical that reads the manifest format this tool writes (its tools/api.json, texture_pack) and whose
-    # build/radical.exe is current (this tool runs radical.exe for the ownership check and the programs probe).
+    # build/radical.exe is current (this tool runs radical.exe for the programs probe).
     port._locate().radical(needs=('texture_pack',), root=port.radical_root(a.radical))
-    # Before anything reads the game: Valve's steam_api64.dll and the build the frame table was read for.
+    # Before anything reads the game: verify its binary and metadata match a known build.
     try:
         build = port.check_game(a.game, a.radical)
         asm_bytes, record = provenance.assembly_bytes(a.asm, build)
         passes = programs_mod.read(a.game, build, a.radical, a.schemas)
     except (port.Refused, provenance.Refused, programs_mod.Mismatch) as e:
         sys.exit(f'refusing to build the pack: {e}')
-    log(f"{a.game} is {build}, with Valve's steam_api64.dll (checked by {port.radical_exe(a.radical)})")
+    log(f"{a.game} is {build}")
     log(f'frame table from the recover stage recorded in {record}')
     log('%d declared passes, the install\'s programs as pinned' % len(passes))
     default_out = WORK / 'texture-pack' / (a.format if a.codec == 'lz4' else a.format + '-' + a.codec)

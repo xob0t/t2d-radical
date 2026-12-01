@@ -15,7 +15,7 @@ achievement unlock stays, systemLanguageSteam is systemLanguageStandalone. A dri
 differently) and a Steamworks call no rule covers each fail the pass, which then writes nothing. The pass runs as the
 pack runs it: `pass Platform` with the pack's --forbid Steamworks and --forbid-native steam_api.
 
-Radical's own tests cover the ownership check, the driver's pass and forbid hooks and the bind check on synthetic
+Radical's own tests cover the build identity check, the driver's pass and forbid hooks and the bind check on synthetic
 packs (tools/recovered/tests there).
 
 Everything is written under work/tests/.

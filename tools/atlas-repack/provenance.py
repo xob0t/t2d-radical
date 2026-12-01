@@ -5,7 +5,7 @@ Radical's recover stage, run with this repo's game pack (`python -I recovered/bu
 work/recovered/rewind/assemblies and, beside it, provenance.json. The record names the pack, the build it checked
 (its name and the SHA-256 of GameAssembly.dll and global-metadata.dat) and the SHA-256 of every assembly it wrote.
 Rewind reads those two files and nothing else of the game, so an Assembly-CSharp.dll the record lists, from a record
-of this build, is the recovered code of the build the ownership check just passed.
+of this build, is the recovered code of the build the build identity check just passed.
 
 assembly_bytes() reads the assembly once, as a regular file, checks it against the record and returns the bytes it
 checked: the frame table is read from those bytes, not from the path again. A folder without a record (the Vita

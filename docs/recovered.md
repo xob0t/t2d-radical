@@ -6,15 +6,13 @@ Measured on 2026-11-29 from Radical's main at e5ffd81; the Steam removal (below)
 
 ## Steam
 
-The recovered builds don't use Steam. On every target, PC and the Vita, the repair stage's platform pass (below) takes every Steamworks call out of the game's code. The game then starts without Steam and never loads `steam_api64.dll`, and Steamworks.dll isn't built. The shipped `GameAssembly.dll` still calls the real Steam, and serves only as the reference.
+The recovered builds don't use Steam. On every target, PC and the Vita, the repair stage's platform pass (below) takes every Steamworks call out of the game's code. The game then starts without Steam and never loads `steam_api64.dll`, and Steamworks.dll isn't built. The shipped `GameAssembly.dll` still calls the real Steam (pass `--steam-appid 1718460` to `radical.exe` if needed), and serves only as the reference.
 
-Owning the game is still required:
-- Radical's `build.py` recover stage refuses to read the game unless two checks pass:
-  - The game's installed `Plugins/x86_64/steam_api64.dll` must pass `radical.exe --check-steam-api`, which uses WinVerifyTrust and needs the signer O=Valve Corp. Only exit 0 together with radical.exe's own pass line (`<file>: valid, signed by O=Valve Corp.`) counts. Any other output, a timeout (60 s) or a launch error is a refusal.
-  - `GameAssembly.dll` and `global-metadata.dat` must be Steam build 24040403's, by SHA-256, the pair the T2D port's `doctor.py` uses (the pack's `game.builds`).
-  - Rewind then gets exactly those two files (`decompile <GameAssembly.dll> --metadata <global-metadata.dat>`), never the folder. Given a folder, Rewind searches it: the binary by ABI rank and then path length, the metadata by shortest path (`GameInput.FromDirectory`), so a stale copy elsewhere in the install could be read instead. The stage also checks Rewind's `binary:` and `metadata:` log lines name the checked files.
-- `radical.exe` checks the installed DLL itself before it loads anything (AGENTS.md).
-- Neither check can be switched off.
+Radical is store-agnostic and does not check `steam_api64.dll` or any store API. Before reading the game, Radical's `build.py` recover stage runs the build identity check:
+- `GameAssembly.dll` and `global-metadata.dat` must match one of the pack's `game.builds` by SHA-256 (currently Steam build 24040403; additional store builds such as GOG can be listed in `game.builds`).
+- Every file is resolved, links and junctions included, and must be a regular file inside the resolved install.
+- Rewind then gets exactly those two files (`decompile <GameAssembly.dll> --metadata <global-metadata.dat>`), never the folder. Given a folder, Rewind searches it: the binary by ABI rank and then path length, the metadata by shortest path (`GameInput.FromDirectory`), so a stale copy elsewhere in the install could be read instead. The stage also checks Rewind's `binary:` and `metadata:` log lines name the checked files.
+- The check cannot be switched off.
 
 ### Runs on this PC (2026-11-30)
 
@@ -54,9 +52,7 @@ The pipeline is Radical's (`tools/recovered/build.py`, Radical's `docs/recovered
 | Assembly-CSharp | every rule not named `InControl_*`; the passes `Platform` and `ScenePreload`; forbids `Steamworks` and P/Invokes into `steam_api*` |
 | InControl | the rules named `InControl_*` (only with `--recovered InControl`); replaced by `recovered/incontrol`, against mscorlib, System, System.Core, netstandard, UnityEngine.CoreModule and UnityEngine.InputLegacyModule; Assembly-CSharp must bind to it |
 
-The pack doesn't say where `steam_api64.dll` is: Radical checks `Terminator 2D NO FATE_Data/Plugins/x86_64/steam_api64.dll`, beside the metadata, and no pack can point it elsewhere.
-
-`recovered/build.py` runs Radical's `build.py` with that pack and this repo's `work/`, with `T2D_PORT` set. It finds Radical and the port as `scripts/locate.py` says: `RADICAL_ROOT` and `T2D_PORT`, or the sibling checkouts `../radical` and `../t2d-no-fate-vita`. Radical must have pipeline API 3 (its `tools/api.json`) and a `build/radical.exe` that `ninja -n` finds up to date; the wrapper prints which checkout it took, and writes this repo's, Radical's and the port's revisions to `work/recovered/sources.json`. `--pack` and `--work` are the wrapper's, and it refuses them in any spelling, abbreviations included. A clean x64 build takes about 6 minutes: about 1 minute to repair and link, and 2 minutes for each of the two il2cpp passes (the C++ object cache makes the second cheaper).
+`recovered/build.py` runs Radical's `build.py` with that pack and this repo's `work/`, with `T2D_PORT` set. It finds Radical and the port as `scripts/locate.py` says: `RADICAL_ROOT` and `T2D_PORT`, or the sibling checkouts `../radical` and `../t2d-no-fate-vita`. Radical must have pipeline API 4 (its `tools/api.json`); the wrapper prints which checkout it took, and writes this repo's, Radical's and the port's revisions to `work/recovered/sources.json`. `--pack` and `--work` are the wrapper's, and it refuses them in any spelling, abbreviations included. A clean x64 build takes about 6 minutes: about 1 minute to repair and link, and 2 minutes for each of the two il2cpp passes (the C++ object cache makes the second cheaper).
 
 ```
 python -I recovered/build.py                                        # all stages, from the game

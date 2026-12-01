@@ -5,7 +5,7 @@
 It runs Radical's tools/recovered/build.py with --pack recovered (game-pack.json here) and --work work (this repo's
 work/), with T2D_PORT set to the T2D Vita port's checkout, which the pack's toolchain paths name. Radical and the port
 are found as scripts/locate.py says (RADICAL_ROOT, T2D_PORT, or the sibling checkouts), and Radical must have the
-pipeline API this repo is written for and a current build/radical.exe. Everything else is passed on: stages, --arch,
+pipeline API this repo is written for. Everything else is passed on: stages, --arch,
 --config, --game, --recovered InControl, --rewind-output.
 
 --pack and --work are this wrapper's. Any spelling of them is refused: --pack, --pack=x, and every prefix argparse
@@ -14,8 +14,8 @@ would once have taken for them (--pa, --wo=x). Radical's build.py takes no abbre
 Before it runs, it writes work/recovered/sources.json: this repo's, Radical's and the port's git revisions and
 Radical's API versions.
 
-Radical's build.py first checks the install (Valve's steam_api64.dll, Steam build 24040403 by SHA-256) and stops
-before it reads the game if either check fails. It needs Radical's build/radical.exe for that check.
+Radical's build.py first checks build identity (GameAssembly.dll and global-metadata.dat against the pack's
+game.builds by SHA-256) and stops before it reads the game if it doesn't match.
 """
 
 import json
@@ -56,7 +56,7 @@ def main(argv=None):
     bad = reserved(args)
     if bad:
         sys.exit(f"{', '.join(bad)}: --pack and --work are set by this wrapper (recovered/, work/)")
-    radical = locate.radical(needs=("pipeline",))
+    radical = locate.radical(needs=("pipeline",), exe=False)
     env = dict(os.environ, T2D_PORT=str(locate.port()))
     record = locate.WORK / "recovered" / "sources.json"
     record.parent.mkdir(parents=True, exist_ok=True)
