@@ -251,6 +251,31 @@ class Manifest(unittest.TestCase):
         unreached = rects[4]['page']
         self.assertEqual(any(unreached in ps for _, ps, _ in groups), any(r['page'] == unreached for r in rects[:4]))
 
+    def test_reader_group_limits(self):
+        # The reader refuses what Radical's readers refuse (t2d-radical#17's review): more than 2^20 group entries in
+        # all, counted before the indices are read, and more than 65,535 groups.
+        decoded, rects = synthetic(seed=5, packs=1)
+        out = fresh('group-limits')
+        write(out, decoded, rects, 'rgba8')
+        man = (out / pack.MANIFEST).read_bytes()
+        groups = pack.read_manifest(man)[3]
+        self.assertTrue(groups)
+        # The first group's count raised past the limit: its record's count field, after its name.
+        npages = struct.unpack_from('<I', man, 16)[0]
+        pos = len(man) - sum(10 + len(g[0]) + 2 * len(g[1]) for g in groups)
+        (n,) = struct.unpack_from('<H', man, pos)
+        big = bytearray(man)
+        struct.pack_into('<I', big, pos + 6 + n, pack.MAX_GROUP_ENTRIES + 1)
+        with self.assertRaises(AssertionError) as e:
+            pack.read_manifest(bytes(big))
+        self.assertIn('more group entries than Radical takes', str(e.exception))
+        self.assertGreater(npages, 0)
+        many = bytearray(man)
+        struct.pack_into('<I', many, 28, pack.MAX_GROUPS + 1)
+        with self.assertRaises(AssertionError) as e:
+            pack.read_manifest(bytes(many))
+        self.assertIn('more groups than Radical takes', str(e.exception))
+
     def test_named_groups(self):
         # One named group per scene key (app:, level:, map:; not others), the pages of every scene with it, the
         # pages fewer scenes draw first; after the draw groups, and the container laid out as without them.

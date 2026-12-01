@@ -1,0 +1,332 @@
+"""Tests for the scene preload pass (recovered/passes/ScenePreload.cs) on synthetic IL, through Radical's repair driver
+as this repo's game pack builds it. No game file is read and nothing is run against a game.
+
+    python -I -m unittest discover -s recovered/tests -v
+
+The driver must be built first: `python -I recovered/build.py tools` writes
+work/recovered/bin/RecoveredRepairs/RecoveredRepairs.exe with the pack's rules and passes. Without it these tests are
+skipped.
+
+The synthetic Assembly-CSharp has T2D's shape where the pass looks: Transition.start, update and getApp, Main.app,
+Game.loadScriptByLevelID, GameMap.loadFile, MissionBriefing.start, and every App class the pass's table names. Its
+variants are the mutations of t2d-radical#17's review, each of which the pass accepted before:
+  - CONSTSWITCH: getApp switches on a constant, not its argument;
+  - REROUTE7: Transition.update sends 8 to getApp(15), and 7 to getApp(7), with the getApp(15) call still there;
+  - STORED: Transition.start stores another value to nextApp than its argument.
+The first two must fail the pass, which then writes nothing. The third must pass, and name what start stored: the pass
+reads Transition.nextApp and Transition.dir, the fields update reads at the cut.
+
+A harness runs the passed assembly with Radical.TexturePack.Preload made a managed method that records its calls (the
+Shaper), and checks what each hook names. With Preload throwing, the first call fails and every later hook does nothing,
+and the game's own code runs as without the pass (the review: hint work outside the hooks' catch could throw into the
+game).
+
+Everything is written under work/tests/.
+"""
+
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "scripts"))
+import locate  # noqa: E402
+
+WORK = locate.WORK
+OUT = WORK / "tests" / "recovered"
+BIN = WORK / "recovered" / "bin" / "RecoveredRepairs"
+CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+
+# { id: (namespace, class) }: as ScenePreload.Apps, with the namespace the game has each class in.
+APPS = {
+    2: ("apps", "ReefLogo"), 4: ("apps", "MainMenu"), 8: ("apps", "LevelSelect"), 9: ("apps", "EndScreen"),
+    11: ("cutscenes", "GarageScene"), 12: ("cutscenes", "DysonExteriorScene"), 13: ("cutscenes", "DysonInteriorScene"),
+    14: ("cutscenes", "DysonSpared"), 15: ("apps", "MissionBriefing"), 16: ("apps", "ContinueScreen"),
+    19: ("apps", "Credits"), 22: ("apps", "MusicPlayer"), 23: ("apps", "HighscoreTable"), 25: ("apps", "InfiniteModeMenu"),
+    26: ("apps", "BossRushMenu"), 27: ("apps", "InifiniteOrBossRushSummary"), 33: ("apps", "LevelControls"),
+    34: ("cutscenes", "DesertTownIntro"), 35: ("apps", "Database"), 36: ("cutscenes", "ArcadeEnding"),
+    37: ("cutscenes", "Attract"), 39: ("cutscenes", "DreamSequence"), 41: ("cutscenes", "DesertTownSpriteIntro"),
+    42: ("cutscenes", "SteelMillSarahKillsDysonOutro"), 43: ("cutscenes", "SteelMillMonologue"), 44: ("apps", "Conclusion"),
+}
+
+
+def game_source():
+    classes = {"apps": [], "cutscenes": []}
+    for ns, cls in APPS.values():
+        if cls != "MissionBriefing":  # written out below, with its start
+            classes[ns].append(f"  public class {cls} : com.bitmapbureau.terminator.apps.App {{ }}")
+    cases = "\n".join(f"        case {i}: return new {ns}.{cls}();" for i, (ns, cls) in sorted(APPS.items()))
+    return """
+using System.Collections.Generic;
+namespace com.bitmapbureau.terminator {
+  public static class Log { public static List<string> Lines = new List<string>(); public static void Add(string s) { Lines.Add(s); } }
+  // What Radical.TexturePack.Preload does in the harness (the Shaper makes it call Record).
+  public static class Recorder {
+    public static List<string> Calls = new List<string>();
+    public static int Attempts;
+    public static bool Throw;
+    public static int Record(string group, int priority) {
+      Attempts++;
+      if (Throw) throw new System.InvalidOperationException("no icall");
+      Calls.Add(group + "/" + priority);
+      return 1;
+    }
+  }
+  public static class Main { public static apps.App app; }
+  public static class Transition {
+    public static int nextApp, dir, style, hold, currentApp, prevApp;
+    public static double progress, speed;
+    public static void start(int n, int d, int s) {
+      if (dir != 0 && (dir != -1 || d != 1)) return;  // a fade already running
+      Log.Add("start " + n + " " + d);
+      dir = d;
+      style = s;
+      speed = 0.02;
+      progress = d == 1 ? 0.0 : 1.0;
+      if (dir == 1) prevApp = currentApp;
+#if STORED
+      nextApp = n == 2 ? 4 : n;
+#else
+      nextApp = n;
+#endif
+    }
+    public static apps.App getApp(int id) {
+#if CONSTSWITCH
+      int k = 4;
+      switch (k) {
+#else
+      switch (id) {
+#endif
+CASES
+        default: return null;
+      }
+    }
+    public static void update() {
+      if (hold > 0) { hold--; return; }
+      progress += dir * speed;
+      if (dir == 1 && progress >= 1) {
+        dir = 0;
+        int n = nextApp;
+        if (n == 0) Log.Add("quit");
+        else if (n == 6) Log.Add("next scene");
+#if REROUTE7
+        else if (n == 8) { currentApp = 5; Main.app = getApp(15); Main.app.start(); }
+#else
+        else if (n == 7) { currentApp = 5; Main.app = getApp(15); Main.app.start(); }
+#endif
+        else if (n == 10 || n == 24) Log.Add("state " + n);
+        else { currentApp = n; Main.app = getApp(nextApp); if (Main.app != null) Main.app.start(); }
+      }
+    }
+  }
+}
+namespace com.bitmapbureau.terminator.apps {
+  public class App { public virtual void start() { } }
+  public class MissionBriefing : App {
+    public bool forceControlsExplanation;
+    public override void start() { Log.Add(forceControlsExplanation ? "briefing, tutorial next" : "briefing"); }
+  }
+APPS
+}
+namespace com.bitmapbureau.terminator.cutscenes {
+CUTSCENES
+}
+namespace com.bitmapbureau.terminator.game {
+  public class Game : com.bitmapbureau.terminator.apps.App {
+    public static bool showTutorials;
+    public static void loadScriptByLevelID(int levelID) { Log.Add("script " + levelID); }
+  }
+  public static class GameMap { public static void loadFile(int map, int level) { Log.Add("map " + map + " " + level); } }
+}
+""".replace("CASES", cases).replace("APPS", "\n".join(classes["apps"])).replace(
+        "CUTSCENES", "\n".join(classes["cutscenes"]))
+
+
+# Makes Radical.TexturePack::Preload a managed method that calls Recorder.Record (the harness has no Radical).
+SHAPER = """
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+static class S {
+  static int Main(string[] a) {
+    var m = ModuleDefinition.ReadModule(a[0]);
+    var preload = m.GetType("Radical.TexturePack").Methods.Single(x => x.Name == "Preload");
+    var record = m.GetType("com.bitmapbureau.terminator.Recorder").Methods.Single(x => x.Name == "Record");
+    preload.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+    preload.Body = new MethodBody(preload);
+    var il = preload.Body.GetILProcessor();
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldarg_1);
+    il.Emit(OpCodes.Call, record);
+    il.Emit(OpCodes.Ret);
+    m.Write(a[1]);
+    return 0;
+  }
+}
+"""
+
+# Drives the hooks through the game's own methods; prints what Preload was called with and the game's log.
+HARNESS = """
+using com.bitmapbureau.terminator;
+using com.bitmapbureau.terminator.apps;
+using com.bitmapbureau.terminator.game;
+static class H {
+  static void Cut(int next, int d) { Transition.dir = 0; Transition.start(next, d, 0); }
+  static int Main(string[] a) {
+    Recorder.Throw = a.Length > 0 && a[0] == "throw";
+    Cut(4, 1);            // app:MainMenu, for now
+    Cut(7, 1);            // the next level's briefing: getApp(15)
+    Cut(2, 1);            // app:ReefLogo (STORED: start stores 4)
+    Cut(6, 1);            // the level's next scene: not named here (its map is)
+    Cut(4, -1);           // a fade in: not named
+    com.bitmapbureau.terminator.Main.app = new Game();
+    Game.loadScriptByLevelID(3);
+    com.bitmapbureau.terminator.Main.app = new MissionBriefing();
+    Game.loadScriptByLevelID(5);
+    com.bitmapbureau.terminator.Main.app = new MainMenu();
+    Game.loadScriptByLevelID(6);  // a menu's preview: not named
+    GameMap.loadFile(2, 1);
+    Game.showTutorials = true;
+    new MissionBriefing { forceControlsExplanation = true }.start();
+    Game.showTutorials = false;
+    new MissionBriefing { forceControlsExplanation = true }.start();
+    // The cut itself: update runs getApp as the game does.
+    Transition.dir = 0; Transition.start(4, 1, 0); Transition.progress = 1.0; Transition.update();
+    System.Console.WriteLine("calls=" + string.Join(",", Recorder.Calls) + " attempts=" + Recorder.Attempts);
+    System.Console.WriteLine("game=" + string.Join(",", Log.Lines) + " app=" + com.bitmapbureau.terminator.Main.app.GetType().Name);
+    return 0;
+  }
+}
+"""
+
+PLAIN_CALLS = ("calls=app:MainMenu/0,app:MissionBriefing/0,app:ReefLogo/0,level:3/0,level:5/1,map:2/0,"
+               "app:LevelControls/1,app:MainMenu/0 attempts=8")
+GAME_LOG = ("game=start 4 1,start 7 1,start 2 1,start 6 1,start 4 -1,script 3,script 5,script 6,map 2 1,"
+            "briefing, tutorial next,briefing, tutorial next,start 4 1 app=MainMenu")
+
+
+def fresh(name):
+    d = OUT / name
+    if d.exists():
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+    return d
+
+
+class ScenePreloadPass(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = BIN / "RecoveredRepairs.exe"
+        cls.ildump = BIN / "ILDump.exe"
+        if not cls.exe.is_file() or not CSC.is_file():
+            raise unittest.SkipTest("RecoveredRepairs.exe isn't built (python -I recovered/build.py tools)")
+        cls.dir = fresh("scene-preload")
+        (cls.dir / "Game.cs").write_text(game_source(), encoding="utf-8")
+        (cls.dir / "Shaper.cs").write_text(SHAPER, encoding="utf-8")
+        (cls.dir / "H.cs").write_text(HARNESS, encoding="utf-8")
+        shutil.copy2(BIN / "Mono.Cecil.dll", cls.dir)
+        cls.csc(cls.dir / "Shaper.exe", cls.dir / "Shaper.cs", f"-r:{cls.dir / 'Mono.Cecil.dll'}")
+        for variant, define in {"plain": None, "constswitch": "CONSTSWITCH", "reroute7": "REROUTE7", "stored": "STORED"}.items():
+            d = cls.dir / variant
+            d.mkdir()
+            cls.csc(d / "Assembly-CSharp.dll", cls.dir / "Game.cs", *([f"-define:{define}"] if define else []))
+
+    @classmethod
+    def csc(cls, out, src, *extra):
+        target = "-target:exe" if str(out).endswith(".exe") else "-target:library"
+        r = subprocess.run([str(CSC), "-nologo", "-optimize+", target, f"-out:{out}", *extra, str(src)],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout
+
+    def run_pass(self, variant):
+        d = self.dir / variant
+        out = d / "out"
+        if out.exists():
+            shutil.rmtree(out)
+        out.mkdir()
+        r = subprocess.run([str(self.exe), "pass", "ScenePreload", str(d / "Assembly-CSharp.dll"), str(out / "Assembly-CSharp.dll")],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout, out / "Assembly-CSharp.dll"
+
+    def harness(self, dll, *args):
+        # Preload made managed, beside the harness.
+        run = dll.parent / "run"
+        if run.exists():
+            shutil.rmtree(run)
+        run.mkdir()
+        r = subprocess.run([str(self.dir / "Shaper.exe"), str(dll), str(run / "Assembly-CSharp.dll")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.csc(run / "H.exe", self.dir / "H.cs", f"-r:{run / 'Assembly-CSharp.dll'}")
+        r = subprocess.run([str(run / "H.exe"), *args], capture_output=True, text=True, cwd=run, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.strip().splitlines()
+
+    def test_pass_hooks_four_sites(self):
+        rc, out, dll = self.run_pass("plain")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Assembly-CSharp: pass ScenePreload, 4 sites", out)
+        self.assertIn("SCENE-PRELOAD Radical.TexturePack::Preload (InternalCall) and Radical.ScenePreload added; 27 App groups, "
+                      "checked against Transition.update's and getApp's data flow for ids 0 to 44", out)
+        self.assertTrue(dll.is_file())
+
+    def test_hooks_name_the_scenes(self):
+        rc, out, dll = self.run_pass("plain")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.harness(dll), [PLAIN_CALLS, GAME_LOG])
+
+    def test_constant_switch_fails(self):
+        # getApp switching on a constant: every id makes MainMenu. The old shape check (`ldc.i4.s -2; add; switch`
+        # anywhere) and a first-newobj walk of the cases didn't look at the switch's input.
+        rc, out, dll = self.run_pass("constswitch")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ERROR scene preload: getApp(2) returns {com.bitmapbureau.terminator.apps.MainMenu}, not a new ReefLogo", out)
+        self.assertFalse(dll.exists())
+
+    def test_rerouted_seven_fails(self):
+        # 7 sent to getApp(7) and 8 to getApp(15): the getApp(15) call is still there, which the old check looked for.
+        rc, out, dll = self.run_pass("reroute7")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ERROR scene preload: Transition.update hands getApp {7} for nextApp = 7, not {15}", out)
+        self.assertIn("ERROR scene preload: Transition.update hands getApp {15} for nextApp = 8, not {8}", out)
+        self.assertFalse(dll.exists())
+
+    def test_changed_store_names_what_was_stored(self):
+        # start stores 4 for 2: the hook reads Transition.nextApp, so it names MainMenu, which update will make, and
+        # not ReefLogo, start's argument. Before, it passed start's argument.
+        rc, out, dll = self.run_pass("stored")
+        self.assertEqual(rc, 0, out)
+        calls = self.harness(dll)[0]
+        self.assertTrue(calls.startswith("calls=app:MainMenu/0,app:MissionBriefing/0,app:MainMenu/0,level:3/0"), calls)
+        self.assertNotIn("ReefLogo", calls)
+
+    def test_failing_icall_never_reaches_the_game(self):
+        # Preload throws: the first hook's call fails inside its try, every later hook does nothing (one attempt in
+        # all, so no key is made either), and the game's own code runs exactly as it does when Preload works.
+        rc, out, dll = self.run_pass("plain")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.harness(dll, "throw"), ["calls= attempts=1", GAME_LOG])
+
+    def test_hooks_are_guarded_whole(self):
+        # Every hook: a try that catches everything from its first instruction, its handler to the final ret; no
+        # static constructor to run outside it.
+        rc, out, dll = self.run_pass("plain")
+        self.assertEqual(rc, 0, out)
+        dump = subprocess.run([str(self.ildump), str(dll), "Radical.ScenePreload::"], capture_output=True, text=True).stdout
+        self.assertNotIn(".cctor", dump)
+        for hook in ("Next()", "Level(Int32)", "Map(Int32)", "Briefing(MissionBriefing)"):
+            body = dump.split("== Radical.ScenePreload::" + hook)[1].split("\n== ")[0]
+            lines = body.strip().splitlines()
+            handlers = [l.strip() for l in lines if l.strip().startswith("handler")]
+            self.assertEqual(len(handlers), 2, body)
+            self.assertTrue(handlers[1].startswith("handler Catch try 0000.."), body)
+            self.assertTrue(handlers[1].endswith("catch System.Object"), body)
+            first = [l.strip() for l in lines if l.strip().startswith("IL_")]
+            self.assertTrue(first[0].startswith("IL_0000: ldsfld System.Boolean Radical.ScenePreload::off"), body)
+            self.assertTrue(first[-1].endswith(": ret"), body)
+            self.assertEqual(sum(1 for l in first if l.endswith(": ret")), 1, body)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -106,6 +106,9 @@ MB = 1024 * 1024
 LANGS = ('CNS', 'CNT', 'JP', 'KR')
 MAGIC, VERSION = b'RDTXPACK', 8
 GROUP_NAMED = 1  # format 8: a group read ahead only when the game's code names it (Radical's kGroupNamed)
+# Radical's limits on a manifest's groups (texture_pack_manifest.cpp, tools/texture-pack/manifest.py): at most 65,535
+# groups, and at most 2^20 page indices in all of them.
+MAX_GROUPS, MAX_GROUP_ENTRIES = 65535, 1 << 20
 NAMED_KEYS = ('app:', 'level:', 'map:')  # the scene data's keys that name a group
 TEXEL_FORMATS = {'rgba4444': 1, 'rgba8': 2}
 CODECS = {'none': 0, 'lz4': 1}  # how a page file stores its texels (format 5)
@@ -526,6 +529,8 @@ def manifest(pages, page_bytes, pack_rects, pngs, sizes, fmt, border, passes, gr
         for r in rects:
             out += struct.pack('<HHHHHBx', r['x'], r['y'], r['w'], r['h'], r['page'], border)
     assert len({g[0] for g in groups}) == len(groups), 'two groups of one name'
+    assert len(groups) <= MAX_GROUPS, ('more groups than Radical takes', len(groups))
+    assert sum(len(g[1]) for g in groups) <= MAX_GROUP_ENTRIES, 'more group entries than Radical takes'
     for group in groups:
         name, members, flags = group[0], list(group[1]), group[2] if len(group) > 2 else 0
         assert GROUP_NAME.fullmatch(name) and members and flags in (0, GROUP_NAMED), (name, flags)
@@ -622,11 +627,16 @@ def read_manifest(data):
         rects = [struct.unpack_from('<HHHHHBx', data, pos + 12 * i) for i in range(n)]
         pos += 12 * n
         sources.append((size, digest, xxh3, w, h, edge, rects))
+    assert ngroups <= MAX_GROUPS, ('more groups than Radical takes', ngroups)
+    entries = 0
     for _ in range(ngroups):
         (n,) = struct.unpack_from('<H', data, pos)
         name = data[pos + 2 : pos + 2 + n].decode('ascii')
         gflags, count = struct.unpack_from('<II', data, pos + 2 + n)
         pos += 10 + n
+        # Before reading the indices, as Radical does: no more than 2^20 in all.
+        entries += count
+        assert entries <= MAX_GROUP_ENTRIES, ('more group entries than Radical takes', name, entries)
         members = list(struct.unpack_from('<%dH' % count, data, pos))
         # Radical's checks (texture_pack_manifest.cpp): a name it takes, known flags, 1 to the pack's pages; a draw
         # group's strictly increasing, a named group's each once; no two groups of one name.
