@@ -696,7 +696,58 @@ After the format 7 pack and the first-play work (radical#40), the console's wors
   - The log's thread: level 423-424 lines in 250-253 writes, the longest 373-380 ms; title 326 lines in 158 writes, the longest 782 ms; no caller waited for room, no line dropped. The fixes' figures are session 3's branch figures within the runs' spread.
   - On Vita3K (green, instance 44, the fixes' VPK, level 1): `RESULT exit 0` after 4,000 frames, textured (Desert Town at 3350), playing p50 / p99 / max 16.35 / 16.57 / 17.3 ms (`work/vita/emu/20261201-014829-i44`). A run just before it (`-013809-i44`) also passed, with playing p99 51.4 ms; its slow frames were GPU waits (28 of their 35 ms), which on green's software renderer means host load, and the next run on a quiet host had none.
   - On PC, the same 32 PNGs and the title's WAV byte for byte against Radical main `3aa8c46`.
-- **Not done here**: the pages of a scene cut read ahead before it. After this branch those page reads are the largest engine-side cost left in a frame. The Vita port's way is scene keys: `level:<id>` at the start of `Game.loadScriptByLevelID` and `map:<id>` at `GameMap.loadFile` (its `tools/downgrade/atlas/scene_sets.py`, `docs/textures.md`), with the briefing prefetching its level. Here that would be a Radical hook that reads a named page group ahead, this repo's packer writing a group per scene key, and its repair pass calling the hook at those two methods. Whether level 1's story path reaches them early enough before the cut at 1520 isn't checked.
+- **Not done here** (done since: "Scene cuts", below): the pages of a scene cut read ahead before it. After this branch those page reads are the largest engine-side cost left in a frame. The Vita port's way is scene keys: `level:<id>` at the start of `Game.loadScriptByLevelID` and `map:<id>` at `GameMap.loadFile` (its `tools/downgrade/atlas/scene_sets.py`, `docs/textures.md`), with the briefing prefetching its level. Here that would be a Radical hook that reads a named page group ahead, this repo's packer writing a group per scene key, and its repair pass calling the hook at those two methods. Whether level 1's story path reaches them early enough before the cut at 1520 isn't checked.
+
+### Scene cuts (2026-12-01)
+
+After radical#41, level 1's largest engine-side frames on .139 were page reads at scene cuts: frames 1520 (the opening's sprite cutscene, `DesertTownSpriteIntro`), 1663 (level sprites that cutscene draws later), 2425 (the mission briefing), 2670 (the controls tutorial, `LevelControls`) and 393, 36-98 ms of main-thread page loads each. Each is the first frame that draws from page groups no earlier frame drew from, so read-ahead at a group's first draw can't help. Radical's `render/scene-preload` adds a hook the game's code calls to name a group before it draws it (Radical's `docs/texture-pack.md`, "Groups the game names"), and this repo's side names T2D's scenes.
+
+**Where the game decides.** Traced on PC, whose fixed-step runs give the console's frames (`RADICAL_FIXED_DT=1`, `scripts/input/t2d-vita-level1.txt`: the same four cuts at the same frames):
+- `Game.loadScriptByLevelID` and `GameMap.loadFile` are too late on their own. `Transition.update` calls `getApp(nextApp)` and the new App's `start()` in the frame before the new screen's first draw, and `start()` is what loads the level script and the map.
+- The earlier signal is `Transition.start(nextApp, 1, style)`, the fade out: `getApp(nextApp)` runs once the fade covers the screen, 20 frames later for these cuts (Start pressed at 1500, the cut at 1520; the tutorial's fade at 2650, its cut at 2670). It is the game's own decision: nothing about the next App is guessed.
+- The tutorial's 20 frames were too few for its first pages. `MissionBriefing.start` already knows whether the tutorial follows: its `skip` and `controlDown` test `Game.showTutorials` and `forceControlsExplanation` before `Transition.start(33)`. So the briefing's start names the tutorial for later, 225 frames before the cut.
+
+**What T2D's code does now** (`recovered/passes/ScenePreload.cs`, a pass of the game pack after `Platform`; checked against the IL, or the build fails):
+- adds `Radical.TexturePack.Preload(string, int)`, an InternalCall Radical binds, and `Radical.ScenePreload`, whose hooks call it inside a try/catch (a Radical without it costs nothing after the first call);
+- `Transition.start`: when the fade goes out (`dir == 1`), `app:<Class>` of the App `getApp(nextApp)` makes, for now. The id-to-class table is pinned in the pass and checked against `getApp`'s switch at every build (27 ids; 7 is `getApp(15)`, the next level's briefing; Game's own ids are left to the level and map hooks);
+- `Game.loadScriptByLevelID`: `level:<id>`, for now while the App is Game, for later while it is the briefing or the tutorial, and not at all elsewhere (the menus load scripts for their previews);
+- `GameMap.loadFile`: `map:<id>`, for now;
+- `MissionBriefing.start`: `app:LevelControls`, for later, when the tutorial follows.
+
+The texture pack (format 8, `tools/atlas-repack/pack.py`, docs/atlas-repack.md) names a group for each of those keys: 84, the pages of every scene with the key, the scene's own pages first. Its `pages.bin` is byte-identical to the format 7 pack's; only the manifest is new. It is published to `texture-pack-f8` on green and on .139 (on the console: 2 files, 26.7 MiB at 2.05 MiB/s, hashed on the console in 5.5 s, 0 differ), and the game pack's `vita.texture_pack` names that folder. `texture-pack-f7` is left as it was, for the VPKs installed with it.
+
+**What wrong guesses cost.** Nothing that is drawn: a name only queues reads, and the draws decide what they use. A skip, a death, a restart or a quit to the title that makes a name wrong costs the loader's memory (at most its 32 MiB cap, as before) and the card's time until the pages are dropped. The pass names nothing on those paths that it doesn't name on the way forward: a restart or a continue goes through the same `Transition.start` and `loadScriptByLevelID` as the first time, and a quit to the title names `app:MainMenu`.
+
+**The A/B** (.139, 04:32-04:57, interleaved, each run in the console's lock alone; 444 MHz, `RADICAL_FIXED_DT=1`, the shader cache kept, untraced but the last). Main is Radical `c6dcd54` (radical#41) with this repo's main (`176788d`) and the format 7 pack in `texture-pack-f7`; the branch is Radical `render/scene-preload` (`23a18e9`) with this branch and the format 8 pack in `texture-pack-f8`. Every run passed (`RESULT exit 0` after every frame). Runs: level main `20261201-043256-console` and `-044139-`, branch `-043713-` and `-044529-`; title main `-044915-`, branch `-045312-`; the branch level with `RADICAL_TEXTURE_PACK_TRACE=1` `-045451-`.
+
+| | main | branch |
+|---|---|---|
+| Frame 393: work (main-thread page loads, their time) | 63.3 (3, 60.0), 59.6 (3, 56.4) | 16.5 (0), 16.6 (0) |
+| Frame 1520 | 101.7 (4, 90.5), 105.4 (4, 94.5) | 19.9 (0), 20.8 (0) |
+| Frame 1663 | 48.4 (4, 42.5), 56.9 (4, 51.2) | 16.4 (0), 17.5 (0) |
+| Frame 2425 | 65.4 (6, 57.7), 73.1 (6, 65.1) | 16.6 (0), 16.4 (0) |
+| Frame 2670 | 73.4 (4, 63.0), 78.8 (4, 68.3) | 27.3 (1, 6.9), 29.9 (1, 8.2) |
+| Frame 2939 (the game's level start, no page loads on either side) | 116.1, 96.5 | 124.0, 125.3 |
+| Level, frames 100-3999: p50 / p99 / max | 16.48 / 16.58 / 116.1; 16.48 / 16.57 / 105.4 | 16.47 / 16.57 / 124.0; 16.46 / 16.56 / 125.3 |
+| Level, frames over 25 / 50 ms | 9 / 5; 10 / 6 | 5 / 1; 5 / 1 |
+| Level, main-thread page loads after frame 100 | 36 (449 ms), 35 (482 ms) | 15 (143 ms), 15 (122 ms) |
+| Level, loads of pages prepared ahead | 145, 147 | 166, 166 |
+| Title, frames 100-2399: p99 / max; main-thread page loads | 19.72 / 73.8; 6 (98 ms) | 19.91 / 43.3; 0 |
+| Start-up, frame 0 / frame 100 | level 14.6 / 21.5, 18.4 / 25.2 s; title 14.7 / 21.7 s | level 15.2 / 22.4, 14.9 / 21.8 s; title 14.9 / 21.9 s |
+| C heap peak, used / taken (level) | 149.6 / 159.4, 149.6 / 159.4 MiB | 149.3 / 160.3, 149.3 / 160.1 MiB |
+| GC heap, CDRAM, LPDDR peaks (level); kernel user free, lowest | 28.7, 35.0-35.1, 10.0 MiB; 77 MiB | 28.7, 35.0, 10.0 MiB; 77 MiB |
+| The pack's resident pages, peak (level; title) | 31.2, 31.4 MiB; 16.6 MiB | 31.2, 31.2 MiB; 16.6 MiB |
+| The loader's buffers, peak (cap 32 MiB) | 31.9 MiB | 32.0 MiB |
+| The log's thread: longest write; callers that waited for room | 665, 1,998 ms; 0 | 654, 772 ms; 0 |
+
+- **Four of the five cuts read nothing on the main thread.** Their pages were prepared ahead (frame 1520: 6 loads, all from the loader). Frame 2670 keeps one read: page 79 (128 KiB), drawn by most levels' scenes, comes late in the tutorial group's read order (the group lists the scene's own pages first), and it wasn't read in the fade's 20 frames, for which the name queued 76 pages. The briefing's name for later found the CDRAM budget's headroom taken by the level's pages, which it named for later just before (112 pages past the headroom). The tutorial's other four pages at the cut, the 2 MiB page 1350 among them, were prepared.
+- **Frame 393** loses its page reads too (the attract sequence's first draws): `app:Attract` is named when its fade starts at frame 342, and its three pages there were prepared ahead.
+- **The heaps are the same**: the loader holds up to its cap as before (prepared pages wait for their draws, or are dropped), and the pages resident on the device are the same pages.
+- **The log's thread** waited for no caller on either side, and its longest write (a flushed write to `ux0:` while other reads ran) is as spread on both. Read-ahead adds card reads before the cuts, but they don't hold the writer back measurably here. The loader gives way only to the main thread's page reads, not to the writer.
+- **Wasted reads.** The branch reads more pages ahead than are drawn soon (the trace run: 659 queued by names, 252 past the lead, the rest within it). They take the loader's thread and the card's time, not the main thread's.
+- **Before the headroom fix and the rebase** (03:49-04:06, the same VPKs built on Radical `3aa8c46`, runs `20261201-034900-console` to `-040007-`): 1520, 1663 and 2425 already read nothing on the main thread, but 2670 kept 4 loads (frames 51.5 and 49.8 ms): pages pending for later (the briefing's level) were counted against the headroom of the tutorial named for now, and 444 pages were left out. Radical now leaves pages pending for later out of a now name's headroom.
+- **On Vita3K** (green, instance 44, the branch VPK, the level 1 run): `RESULT exit 0` after 4,000 frames, textured (Desert Town at 3350); frames 393, 1520, 1663, 2425 and 2670 have no main-thread page load; 8 main-thread loads after frame 100 (9 ms); p50 / p99 16.41 / 16.75 ms (`work/vita/emu/20261201-023219-i44`).
+- **On PC** (hidden, silent, `RADICAL_FIXED_DT=1`, the recovered x64 build with each side's pack): the title (shots at 300, 800, 1200, 2399), `t2d-level1-pause.txt` (1050 to 3050 every 200) and the title to a WAV (1,500 frames) give the same 30 PNGs and the same WAV, byte for byte, on main and the branch. Radical's full draw check passes 193 of 193 on the format 8 pack.
 
 ### Hardware-only failures
 
