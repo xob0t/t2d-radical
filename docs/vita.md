@@ -749,6 +749,25 @@ The texture pack (format 8, `tools/atlas-repack/pack.py`, docs/atlas-repack.md) 
 - **On Vita3K** (green, instance 44, the branch VPK, the level 1 run): `RESULT exit 0` after 4,000 frames, textured (Desert Town at 3350); frames 393, 1520, 1663, 2425 and 2670 have no main-thread page load; 8 main-thread loads after frame 100 (9 ms); p50 / p99 16.41 / 16.75 ms (`work/vita/emu/20261201-023219-i44`).
 - **On PC** (hidden, silent, `RADICAL_FIXED_DT=1`, the recovered x64 build with each side's pack): the title (shots at 300, 800, 1200, 2399), `t2d-level1-pause.txt` (1050 to 3050 every 200) and the title to a WAV (1,500 frames) give the same 30 PNGs and the same WAV, byte for byte, on main and the branch. Radical's full draw check passes 193 of 193 on the format 8 pack.
 
+**After the review fixes** (t2d-radical#17 and radical#43's reviews; .139, 06:11-06:33, interleaved, each run in the console's lock alone, as above). Main is the same as above (Radical `c6dcd54`, this repo's `176788d`, the format 7 pack: the same VPK). The branch is Radical `render/scene-preload` with its review fixes (the icall kept and applied on the main thread, pages taken over charged to the headroom, drops in band order, an exact-size pool) and this branch with its own (the App table checked by data flow, the hooks guarded whole), with the same format 8 pack. Every run passed. Runs: level main `20261201-061121-console` and `-061933-`, branch `-061519-` and `-062349-`; title main `-062600-`, branch `-062952-`.
+
+| | main | branch |
+|---|---|---|
+| frame 393 | 58, 60 ms (3) | 14, 14 ms (0) |
+| frame 1520 | 106, 101 ms (4) | 19, 20 ms (0) |
+| frame 1663 | 56, 47 ms (4, 3) | 16, 17 ms (0) |
+| frame 2425 | 66, 66 ms (6) | 16, 17 ms (0) |
+| frame 2670 | 72, 74 ms (4) | 32, 32 ms (1) |
+| main-thread page loads after frame 100 | 35 (463 ms), 35 (483 ms) | 20 (203 ms), 18 (191 ms) |
+| level, frames 100-3999: p50 / p99 / max | 16.48 / 16.58 / 106; 16.48 / 16.58 / 106 | 16.47 / 16.58 / 100; 16.47 / 16.61 / 109 |
+| frames over 50 ms | 6, 5 | 2, 1 |
+| title, frames 100-2399: p99 / max | 19.7 / 59.6 | 20.1 / 43.5 |
+| start-up frame 0 / 100 (level) | 15.2 / 22.0, 14.6 / 21.5 s | 14.9 / 22.4, 14.8 / 21.8 s |
+| C heap peak used / taken (level) | 149.6 / 158.0, 149.6 / 159.3 MiB | 149.7 / 159.5, 149.6 / 161.4 MiB |
+| GC heap, CDRAM, pages resident (level) | 28.7, 35.0, 31.2 MiB | 28.7, 35.0 and 34.8, 31.2 and 31.1 MiB |
+
+Figures are work time, with main-thread page loads in brackets. The cuts stay as before the fixes. The branch reads a few more pages on the main thread after frame 100 than before the fixes (18-20, against 15). Charging pages taken over to the headroom leaves more of a name's pages out (526 past the headroom in the level, against 253), and the extra reads are late in the level (frames 3106-3450, 2-19 ms each), where the branch before the fixes read too (frame 3267: 40 ms then, 49 ms in one run now, its frame 54 ms and over 50 ms). On Vita3K (instance 44, the same input): `RESULT exit 0` after 4,000 frames, textured, no main-thread page load at 393, 1520, 1663, 2425 or 2670.
+
 ### Hardware-only failures
 
 1. **The engine probe's texture-pack draw check fails on the console** (Radical `work/vita-console/probes/20261130-155908-console/log.txt`). In each of the 16 variants, 1 of 211-276 draws didn't go to a page, so 349 to 184,666 pixels differ. Every other probe check passed: SceShaccCg, the GXM device, the asset database on the staged data, the game's shaders, the synthetic texture-pack cases, the atlas decode, the frame, BlitCopy, CRT, RGBA4444, BC1, audio, and 600 frames at 59.9 fps (CPU work p50 6.48 ms). Diagnosis: the check opens T2D's pack with no budget and draws source 0. Its first frame needs page 834, 4096x4096, 32 MiB as RGBA 4444 and so a CDRAM block of its own. GXM couldn't get one (`out of CDRAM memory for 32768 KiB`) while the check's own targets held CDRAM: the console has 90 MiB for this against Vita3K's 106. The page's draws fall back to the source, whose 64 MiB decode doesn't fit either, so they get the default texture. This is the check harness, not the game: the game never decodes a source, its auto budget stays inside CDRAM, and its runs had 0 failed allocations. A fix belongs in Radical's check (a reference in LPDDR, or the check under a budget). Not done here.
