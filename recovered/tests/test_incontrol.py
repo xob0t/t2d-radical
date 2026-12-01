@@ -193,6 +193,28 @@ static class Driver
                "Detect MaxAllowedBindings should clear evicted BoundTo");
         Assert(bindings.Count == 1 && boundTo.GetValue(bindings[0], null) == action, "Detect MaxAllowedBindings should bind new");
 
+        // 5. Single ownership: a binding already owned by action cannot be stolen or cleared by action2
+        object action2 = Activator.CreateInstance(actionType, new object[] { "Shoot", set });
+        Array keysD = Array.CreateInstance(keyType, 1);
+        keysD.SetValue(Enum.ToObject(keyType, 49), 0);
+        object shared = Activator.CreateInstance(keySrcType, new object[] { keysD });
+        clear.Invoke(action, null);
+        Assert((bool)add.Invoke(action, new[] { shared }), "action.AddBinding(shared) should succeed");
+        Assert(boundTo.GetValue(shared, null) == action, "shared should be bound to action");
+        Assert(!(bool)add.Invoke(action2, new[] { shared }), "action2.AddBinding(shared) must refuse already-bound source");
+        var bindings2 = (IList)actionType.GetProperty("Bindings").GetValue(action2, null);
+        Assert(bindings2.Count == 0, "action2 must not hold a binding owned by action");
+        Assert(boundTo.GetValue(shared, null) == action, "failed AddBinding must preserve action's BoundTo");
+        addDefault.Invoke(action2, new[] { shared });
+        Assert(bindings2.Count == 0 && boundTo.GetValue(shared, null) == action,
+               "AddDefaultBinding must not steal a binding already owned by action");
+        remove.Invoke(action2, new[] { shared });
+        Assert(boundTo.GetValue(shared, null) == action, "action2.RemoveBinding must not clear action's BoundTo");
+        remove.Invoke(action, new[] { shared });
+        Assert(boundTo.GetValue(shared, null) == null, "action.RemoveBinding should clear BoundTo");
+        Assert((bool)add.Invoke(action2, new[] { shared }), "action2.AddBinding should succeed after action released it");
+        Assert(boundTo.GetValue(shared, null) == action2, "shared should now be bound to action2");
+
         setType.GetMethod("Destroy").Invoke(set, null);
         Console.WriteLine("boundto ok");
         return 0;

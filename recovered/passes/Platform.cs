@@ -23,6 +23,11 @@ using Mono.Cecil.Cil;
 //   shows its own banner.
 // - Forwards: Utils.systemLanguageSteam is Utils.systemLanguageStandalone (Application.systemLanguage), which it
 //   fell back to without Steam.
+// - Host target: adds Radical.Runtime.Target() (InternalCall, "pc" or "vita") and a guarded Utils.ApplyHostTarget()
+//   called before Utils.initUtils's ret: when Radical.Runtime.Target() returns "vita", sets Utils.FULL_SCREEN = false
+//   and Utils.NO_EXIT = true (hiding the PC-only "Full Screen" and "Exit Game" menu items on the Vita while keeping
+//   Application.platform = WindowsPlayer on both hosts). Wrapped in try/catch(object) so an older Radical without the
+//   icall leaves both flags unchanged.
 // - Prune: what still names Steamworks after that is dead metadata: SteamManager's callback and call-result fields,
 //   its callbacks (OnGameOverlayActivated, OnUserStatsReceived, the closures' b__0), LeaderboardState.Handle, the
 //   locals of the stubbed bodies, the three List<CallResult<T>> stores in SteamManager's static constructor, and
@@ -36,9 +41,11 @@ using Mono.Cecil.Cil;
 // STEAM_BUILD false is the port's choice, and the game's plain PC build: HighscoreTable shows local scores (with
 // true it asks SteamManager for leaderboards, which here would never answer), MainMenu.showOptions lists the
 // game's own achievements (it hides them on Steam), and Achievements.unlock shows the game's own banner (it leaves
-// that to Steam's overlay on Steam). STEAM_DECK false: no Steam Deck glyphs. The other switches (CONSOLE_BUILD and
-// the PS4/PS5/Xbox ones from Application.platform, FULL_SCREEN, NO_EXIT, VIBRATION_BUILD, CIRCLE_ENTER) keep the
-// game's own logic. Utils.setSteamBuild (STEAM_BUILD = true) has no caller and is left alone.
+// that to Steam's overlay on Steam). STEAM_DECK false: no Steam Deck glyphs. On the Vita host (decided at run time via
+// Radical.Runtime.Target() == "vita"), FULL_SCREEN is cleared and NO_EXIT is set while Application.platform stays
+// WindowsPlayer. The other switches (CONSOLE_BUILD and the PS4/PS5/Xbox ones from Application.platform,
+// VIBRATION_BUILD, CIRCLE_ENTER) keep the game's own logic. Utils.setSteamBuild (STEAM_BUILD = true) has no caller
+// and is left alone.
 //
 // It is one of the game pack's passes (game-pack.json: pass_sources, and "passes": ["Platform"] on Assembly-CSharp):
 // Radical's driver (tools/recovered/repairs/RecoveredRepairs.cs there) compiles it in and calls Run after the repair
@@ -140,6 +147,7 @@ static class Platform
         sites += RunDefaults(module, log, errors);
         sites += RunForwards(module, log, errors);
         sites += RunConstructorStores(module, log, errors);
+        sites += RunHostTarget(module, log, errors);
         // The engine's stack check (the port's Edit.cs): depths agree where paths meet, no underflow, ret right.
         foreach (MethodDefinition m in changed)
         {
@@ -369,6 +377,92 @@ static class Platform
             total += count;
         }
         return total;
+    }
+
+    // Declares Radical.Runtime.Target() (InternalCall) and hooks Utils.initUtils() so Vita runs clear FULL_SCREEN and
+    // set NO_EXIT at run time while Application.platform stays WindowsPlayer.
+    static int RunHostTarget(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition utils = module.GetType("com.twissgreen.engine.utils.Utils");
+        if (utils == null) { errors.Add("platform host target: NO MATCH (com.twissgreen.engine.utils.Utils)"); return 0; }
+        FieldDefinition fullScreen = utils.Fields.FirstOrDefault(f => f.Name == "FULL_SCREEN" && f.IsStatic && f.FieldType.MetadataType == MetadataType.Boolean);
+        FieldDefinition noExit = utils.Fields.FirstOrDefault(f => f.Name == "NO_EXIT" && f.IsStatic && f.FieldType.MetadataType == MetadataType.Boolean);
+        MethodDefinition initUtils = FindMethod(module, "com.twissgreen.engine.utils.Utils::initUtils", errors);
+        if (fullScreen == null || noExit == null || initUtils == null || !initUtils.IsStatic ||
+            initUtils.Parameters.Count != 0 || initUtils.ReturnType.MetadataType != MetadataType.Void)
+        {
+            errors.Add("platform host target: NO MATCH (Utils.FULL_SCREEN, Utils.NO_EXIT or static void Utils.initUtils())");
+            return 0;
+        }
+        Instruction[] rets = initUtils.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToArray();
+        if (rets.Length != 1 || initUtils.Body.ExceptionHandlers.Count > 0)
+        {
+            errors.Add("platform host target: Utils.initUtils has " + rets.Length + " rets, or exception handlers; not 1 and none");
+            return 0;
+        }
+        if (module.GetType("Radical.Runtime") != null)
+        {
+            errors.Add("platform host target: Radical.Runtime already exists");
+            return 0;
+        }
+
+        TypeReference str = module.TypeSystem.String, voidT = module.TypeSystem.Void;
+        var runtimeType = new TypeDefinition("Radical", "Runtime",
+            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, module.TypeSystem.Object);
+        var target = new MethodDefinition("Target", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, str);
+        target.ImplAttributes = MethodImplAttributes.InternalCall | MethodImplAttributes.Managed;
+        runtimeType.Methods.Add(target);
+        module.Types.Add(runtimeType);
+        if (target.FullName != "System.String Radical.Runtime::Target()")
+        {
+            errors.Add("platform host target: icall signature isn't Radical.Runtime::Target()");
+            return 0;
+        }
+
+        var strEq = new MethodReference("op_Equality", module.TypeSystem.Boolean, str) { HasThis = false };
+        strEq.Parameters.Add(new ParameterDefinition(str));
+        strEq.Parameters.Add(new ParameterDefinition(str));
+
+        // Guarded whole: try { if (Radical.Runtime.Target() == "vita") { FULL_SCREEN = false; NO_EXIT = true; } } catch (object) { }
+        var apply = new MethodDefinition("ApplyHostTarget", MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig, voidT);
+        utils.Methods.Add(apply);
+        ILProcessor il = apply.Body.GetILProcessor();
+        Instruction ret = il.Create(OpCodes.Ret);
+        Instruction exit = il.Create(OpCodes.Leave, ret);
+        Instruction tryStart = il.Create(OpCodes.Call, target);
+        Instruction handler = il.Create(OpCodes.Pop);
+        il.Append(tryStart);
+        il.Emit(OpCodes.Ldstr, "vita");
+        il.Emit(OpCodes.Call, strEq);
+        il.Emit(OpCodes.Brfalse, exit);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stsfld, fullScreen);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stsfld, noExit);
+        il.Append(exit);
+        il.Append(handler);
+        il.Emit(OpCodes.Leave, ret);
+        il.Append(ret);
+        apply.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            TryStart = tryStart, TryEnd = handler, HandlerStart = handler, HandlerEnd = ret, CatchType = module.TypeSystem.Object,
+        });
+
+        Repairs.Cleanup.LongBranches(initUtils.Body);
+        ILProcessor p = initUtils.Body.GetILProcessor();
+        Instruction call = p.Create(OpCodes.Call, apply);
+        foreach (Instruction ins in initUtils.Body.Instructions)
+        {
+            if (ins.Operand == rets[0]) ins.Operand = call;
+            var many = ins.Operand as Instruction[];
+            if (many != null) for (int k = 0; k < many.Length; k++) if (many[k] == rets[0]) many[k] = call;
+        }
+        p.InsertBefore(rets[0], call);
+        changed.Add(initUtils);
+        changed.Add(apply);
+        log.Add("PLATFORM host target " + Repairs.Engine.Name(initUtils) +
+                ": before ret, Utils.ApplyHostTarget() (Radical.Runtime::Target() == \"vita\" -> FULL_SCREEN=false, NO_EXIT=true)");
+        return 1;
     }
 
     // Dead metadata that names Steamworks: fields and methods no instruction names, attributes, unused locals.

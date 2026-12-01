@@ -29,7 +29,7 @@
     "title_id": "TNFR00001",
     "title": "T2D: NO FATE (Radical)",
     "data": "ux0:radical-data/t2d/Data",
-    "platform": "Android",
+    "platform": "WindowsPlayer",
     "texture_pack": "ux0:radical-data/t2d/texture-pack-f8/manifest.bin",
     "gc_time_slice_ms": 3
   },

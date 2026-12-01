@@ -56,7 +56,7 @@ def taps(lines, frame, key, n=1, gap=20, note=""):
 def script_a(achievements=False, full_screen=True):
     """achievements: the Options menu lists Achievements, one item more before its Back (the recovered build, which
     is the game's plain PC build, STEAM_BUILD false: docs/recovered.md). full_screen: the Options menu lists Full
-    Screen (true on PC, false on the Vita)."""
+    Screen (true on PC; cleared on the Vita by Platform.cs via Radical.Runtime.Target())."""
     s = ["# save test, run A: rebind Melee to K, lower the music, start a story on Hasta La Vista"]
     s.append("frame 600 tap Return 3   # skip the intro")
     f = taps(s, 900, "DownArrow", note="Options")

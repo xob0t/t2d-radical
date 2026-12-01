@@ -722,6 +722,92 @@ def console_args(a):
     return out
 
 
+def verify_schema(path, expected_version):
+    """Validate an RTTS v1 type-tree schema file (Radical's tools/typetrees/gen_schema.py and
+    runtime/serialize/schema.cpp Schema::load_memory): magic, version, expected Unity version, string table, common
+    string table, class table, node string indices, and exact EOF. Exits on any corruption."""
+    if not path.is_file():
+        sys.exit(f"no {path}; run Radical's tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        sys.exit(f"bad schema {path}: {e}")
+    n = len(data)
+    pos = 0
+
+    def fail(why):
+        sys.exit(f"bad schema {path}: {why}; regenerate with Radical's tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
+
+    def need(k):
+        if pos + k > n:
+            fail("truncated schema")
+
+    def u32():
+        nonlocal pos
+        need(4)
+        (v,) = struct.unpack_from("<I", data, pos)
+        pos += 4
+        return v
+
+    def read_str():
+        nonlocal pos
+        length = u32()
+        if length > n - pos:
+            fail("truncated string")
+        raw = data[pos:pos + length]
+        pos += length
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            fail("invalid UTF-8 string")
+
+    if n < 8 or data[:4] != b"RTTS":
+        fail("not an RTTS schema")
+    pos = 4
+    fmt_ver = u32()
+    if fmt_ver != 1:
+        fail(f"unsupported schema format version {fmt_ver}")
+    unity_ver = read_str()
+    if unity_ver != expected_version:
+        fail(f"schema Unity version is {unity_ver!r}, not {expected_version!r}")
+    read_str()  # source description
+
+    nstr = u32()
+    if nstr > (n - pos) // 4:
+        fail("bad string table")
+    for _ in range(nstr):
+        read_str()
+
+    ncommon = u32()
+    if ncommon > (n - pos) // 8:
+        fail("bad common string table")
+    for _ in range(ncommon):
+        _, sidx = struct.unpack_from("<II", data, pos)
+        pos += 8
+        if sidx >= nstr:
+            fail("bad common string index")
+
+    nclass = u32()
+    if nclass == 0 or nclass > (n - pos) // 28:
+        fail("bad class table")
+    for _ in range(nclass):
+        need(28)
+        _, name_idx, base_idx, _, _, node_count = struct.unpack_from("<iIIIQI", data, pos)
+        pos += 28
+        if name_idx >= nstr or base_idx >= nstr:
+            fail("bad class string index")
+        if node_count > (n - pos) // 20:
+            fail("bad node count")
+        for _ in range(node_count):
+            _, _, _, typ_idx, field_idx, _, _ = struct.unpack_from("<BBhIIiI", data, pos)
+            pos += 20
+            if typ_idx >= nstr or field_idx >= nstr:
+                fail("bad node string index")
+
+    if pos != n:
+        fail(f"{n - pos} trailing byte(s) after class table")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     ap.add_argument("--console", metavar="HOST",
@@ -786,9 +872,8 @@ def main(argv=None):
     print(f"{game} is {checked.build}, with Valve's steam_api64.dll ({checked.steam_api})")
     schemas = [a.schemas / f"{v}.bin" for v in SCHEMAS]
     if "schemas" in parts:
-        for s in schemas:
-            if not s.is_file():
-                sys.exit(f"no {s}; run Radical's tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
+        for v, s in zip(SCHEMAS, schemas):
+            verify_schema(s, v)
     # The pack is checked whole (its format, every page as the engine reads it) before anything is sent, to green or
     # to a console (console_send publishes it with Radical's device.publish, and --keep prunes with device.prune, per
     # folder: texture-pack-f8's versions are texture-pack-f8.v-..., apart from texture-pack's).

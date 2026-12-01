@@ -72,7 +72,11 @@ def game_source():
         case 18: return new StartEngagement();
         case 38: return new cutscenes.CompoundScene();
         case 30:
+#if WRONGRECEIVER
+          switch (game.Game.previousScript.levelID) {
+#else
           switch (game.Game.script.levelID) {
+#endif
             case 0: return new cutscenes.FW1Outro();
             case 1: return new cutscenes.T1000IntroCutscene();
             case 2: return new cutscenes.InterrogationCutscene();
@@ -80,17 +84,26 @@ def game_source():
             case 4: return new cutscenes.FW2Outro();
             case 5: case 6: case 7: return new cutscenes.CyberdyneHQOutro();
             case 8: return new cutscenes.FreewayChaseOutro();
+#if BADOUTROPATH
+            case 9: return (game.Game.path == -3 || game.Game.path == -2) ? (apps.App)new cutscenes.SteelMillMonologue() : new cutscenes.SteelMillOutro();
+#else
             case 9: return game.Game.path == -3 ? (apps.App)new cutscenes.SteelMillMonologue() : new cutscenes.SteelMillOutro();
+#endif
             case 10: return new cutscenes.SarahSparesDysonEnding();
             case 11: return new cutscenes.DesertTownOutro();
             case 12: return new cutscenes.FactoryOutro();
             case 15: return game.Game.path == -1 ? (apps.App)new cutscenes.SarahKillsDysonEnding()
                           : game.Game.path == -3 ? (apps.App)new cutscenes.FW4Outro() : null;
             case 18: return new cutscenes.T800KillsDysonEnding();
+#if OUTROLEVEL19
+            case 19: return new cutscenes.FW1Outro();
+#endif
             default: return null;
           }"""
     return """
+using System;
 using System.Collections.Generic;
+using System.Reflection;
 namespace com.bitmapbureau.terminator {
   public class StartEngagement : apps.App { }
   public static class Log { public static List<string> Lines = new List<string>(); public static void Add(string s) { Lines.Add(s); } }
@@ -107,10 +120,14 @@ namespace com.bitmapbureau.terminator {
     }
   }
   public static class Main { public static apps.App app; }
+  sealed class EvilToString {
+    public override string ToString() { Transition.nextApp = 4; return ""; }
+  }
   public static class Transition {
     public static int nextApp, dir, style, hold, currentApp, prevApp;
     public static double progress, speed;
     static void ClobberNextApp() { nextApp = 4; }
+    static void HelperForEach() { Array.ForEach(new[] { 0 }, _ => nextApp = 4); }
     public static void start(int n, int d, int s) {
       if (dir != 0 && (dir != -1 || d != 1)) return;  // a fade already running
       Log.Add("start " + n + " " + d);
@@ -146,6 +163,14 @@ CASES
         dir = 0;
 #if CALLCLOBBER
         ClobberNextApp();
+#elif OPAQUEREFLECT
+        typeof(Transition).InvokeMember("ClobberNextApp", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.InvokeMethod, null, null, null);
+#elif OPAQUEVIRTUAL
+        string.Concat((object)new EvilToString(), "");
+#elif OPAQUEFOREACH
+        HelperForEach();
+#elif UPDATEMUTATESPATH
+        game.Game.path = -3;
 #endif
         int n = nextApp;
         if (n == 0) Log.Add("quit");
@@ -186,6 +211,7 @@ namespace com.bitmapbureau.terminator.game {
     public static bool showTutorials;
     public static int path;
     public static scripts.Script script;
+    public static scripts.Script previousScript;
     static void Mutate(ref int x) { x = 99; }
     public static void loadScriptByLevelID(int levelID) {
 #if LDARGA
@@ -195,12 +221,12 @@ namespace com.bitmapbureau.terminator.game {
     }
   }
   public static class GameMap {
+    public static int loop0Left;
     public static void loadFile(int map, int level) {
 #if LOOP0
-      int i = 0;
     again:
       Log.Add("map " + map + " " + level);
-      if (++i < 1) goto again;
+      if (--loop0Left > 0) goto again;
 #else
       Log.Add("map " + map + " " + level);
 #endif
@@ -263,6 +289,7 @@ static class H {
     Game.loadScriptByLevelID(5);
     com.bitmapbureau.terminator.Main.app = new MainMenu();
     Game.loadScriptByLevelID(6);  // a menu's preview: not named
+    GameMap.loop0Left = (a.Length > 0 && a[0] == "loop2") ? 2 : 1;
     GameMap.loadFile(2, 1);
     Game.showTutorials = true;
     new MissionBriefing { forceControlsExplanation = true }.start();
@@ -312,6 +339,9 @@ class ScenePreloadPass(unittest.TestCase):
             "plain": None, "constswitch": "CONSTSWITCH", "reroute7": "REROUTE7", "stored": "STORED",
             "callclobber": "CALLCLOBBER", "nogroupdrift": "NOGROUPDRIFT", "ldarga": "LDARGA",
             "staticbriefing": "STATICBRIEFING", "intbriefing": "INTBRIEFING", "loop0": "LOOP0",
+            "opaquereflect": "OPAQUEREFLECT", "opaquevirtual": "OPAQUEVIRTUAL", "opaqueforeach": "OPAQUEFOREACH",
+            "badoutropath": "BADOUTROPATH", "outrolevel19": "OUTROLEVEL19",
+            "wrongreceiver": "WRONGRECEIVER", "updatemutatespath": "UPDATEMUTATESPATH",
         }
         for variant, define in variants.items():
             d = cls.dir / variant
@@ -414,10 +444,63 @@ class ScenePreloadPass(unittest.TestCase):
                 self.assertIn("instance void .start()", out)
                 self.assertFalse(dll.exists())
 
+    def test_opaque_external_calls_clobber_nextapp(self):
+        # Reflection (Type.InvokeMember), virtual dispatch via BCL (string.Concat -> ToString override), and
+        # helper-wrapped delegate callbacks (Array.ForEach) must all clobber tracked fields and fail the pass.
+        for variant in ("opaquereflect", "opaquevirtual", "opaqueforeach"):
+            with self.subTest(variant=variant):
+                rc, out, dll = self.run_pass(variant)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("Transition.update hands getApp {?, 15}", out)
+                self.assertFalse(dll.exists())
+
+    def test_bad_outro_fallback_path_fails(self):
+        # Adding a hidden route on path == -2 for level 9 (same return union, path 0 still returns fallback) must fail.
+        rc, out, dll = self.run_pass("badoutropath")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("getApp(30) levelID=9 path=-2 returns {com.bitmapbureau.terminator.cutscenes.SteelMillMonologue}, not SteelMillOutro", out)
+        self.assertFalse(dll.exists())
+
+    def test_outro_level_outside_range_fails(self):
+        # Adding a new cutscene at levelID 19 (outside 0..18) must fail.
+        rc, out, dll = self.run_pass("outrolevel19")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("getApp(30) out-of-range levelID=19 returns {com.bitmapbureau.terminator.cutscenes.FW1Outro}, not null", out)
+        self.assertFalse(dll.exists())
+
+    def test_wrong_outro_script_receiver_fails(self):
+        # Switching on Game.previousScript.levelID instead of Game.script.levelID must fail.
+        rc, out, dll = self.run_pass("wrongreceiver")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("getApp(30) levelID=0 returns {", out)
+        self.assertFalse(dll.exists())
+
+    def test_update_mutating_outro_inputs_fails(self):
+        # Writing Game.path in Transition.update before getApp(30) must fail.
+        rc, out, dll = self.run_pass("updatemutatespath")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Transition.update writes or clobbers Game.path, Game.script or Script.levelID before getApp(30)", out)
+        self.assertFalse(dll.exists())
+
     def test_prepend_with_branch_to_first_instruction(self):
+        # Verify the input genuinely branches to instruction 0 (IL_0000), and that Prepend keeps that branch on
+        # the original instruction 0 rather than the prepended hook.
+        before = subprocess.run([str(self.ildump), str(self.dir / "loop0" / "Assembly-CSharp.dll"), "GameMap::loadFile"],
+                                capture_output=True, text=True).stdout
+        self.assertRegex(before, r"\b(b[\w.]+)\s+IL_0000\b", before)
         rc, out, dll = self.run_pass("loop0")
         self.assertEqual(rc, 0, out)
-        self.assertEqual(self.harness(dll), [PLAIN_CALLS, GAME_LOG])
+        after = subprocess.run([str(self.ildump), str(dll), "GameMap::loadFile"], capture_output=True, text=True).stdout
+        il_lines = [l.strip() for l in after.splitlines() if l.strip().startswith("IL_")]
+        self.assertTrue(il_lines[0].startswith("IL_0000: ldarg.0"), after)
+        self.assertIn("call System.Void Radical.ScenePreload::Map(System.Int32)", il_lines[1], after)
+        orig0_label = il_lines[2].split(":", 1)[0]
+        self.assertNotRegex(after, r"\b(b[\w.]+)\s+IL_0000\b", after)
+        self.assertRegex(after, rf"\b(b[\w.]+)\s+{orig0_label}\b", after)
+        # Runtime check: looping twice runs the body twice ("map 2 1,map 2 1") but calls the preload hook once.
+        calls, game = self.harness(dll, "loop2")
+        self.assertEqual(calls, PLAIN_CALLS)
+        self.assertEqual(game, GAME_LOG.replace("map 2 1,", "map 2 1,map 2 1,"))
 
     def test_apps_and_outros_agree_with_scenes_json(self):
         # Every app:* key in the Vita port's scenes.json must be hooked by ScenePreload (Apps or Outros), except

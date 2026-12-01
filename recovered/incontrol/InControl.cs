@@ -745,7 +745,7 @@ namespace InControl
         // left out, so the controls menu shows only buttons there are (Pad.Offers).
         public void AddDefaultBinding(BindingSource binding)
         {
-            if (binding == null || defaultBindings.Exists(b => b.Equals(binding))) return;
+            if (binding == null || binding.BoundTo != null || defaultBindings.Exists(b => b.Equals(binding))) return;
             var device = binding as DeviceBindingSource;
             if (device != null && !Pad.Offers(device.Control)) return;
             defaultBindings.Add(binding);
@@ -764,7 +764,7 @@ namespace InControl
 
         public bool AddBinding(BindingSource binding)
         {
-            if (binding == null || HasBinding(binding)) return false;
+            if (binding == null || binding.BoundTo != null || HasBinding(binding)) return false;
             regularBindings.Add(binding);
             binding.BoundTo = this;
             return true;
@@ -781,14 +781,15 @@ namespace InControl
             for (int i = regularBindings.Count - 1; i >= 0; i--)
                 if (regularBindings[i].Equals(binding))
                 {
-                    regularBindings[i].BoundTo = null;
+                    if (regularBindings[i].BoundTo == this) regularBindings[i].BoundTo = null;
                     regularBindings.RemoveAt(i);
                 }
         }
 
         public void ClearBindings()
         {
-            foreach (BindingSource binding in regularBindings) binding.BoundTo = null;
+            foreach (BindingSource binding in regularBindings)
+                if (binding.BoundTo == this) binding.BoundTo = null;
             regularBindings.Clear();
         }
 
@@ -953,7 +954,7 @@ namespace InControl
             int at = replace == null ? -1 : regularBindings.FindIndex(b => b.Equals(replace));
             if (at >= 0)
             {
-                regularBindings[at].BoundTo = null;
+                if (regularBindings[at].BoundTo == this) regularBindings[at].BoundTo = null;
                 regularBindings[at] = found;
                 found.BoundTo = this;
             }
@@ -964,7 +965,7 @@ namespace InControl
                     while (regularBindings.FindAll(b => b.BindingSourceType == found.BindingSourceType).Count >= options.MaxAllowedBindingsPerType)
                     {
                         int drop = regularBindings.FindIndex(b => b.BindingSourceType == found.BindingSourceType);
-                        regularBindings[drop].BoundTo = null;
+                        if (regularBindings[drop].BoundTo == this) regularBindings[drop].BoundTo = null;
                         regularBindings.RemoveAt(drop);
                     }
                 }
@@ -972,7 +973,7 @@ namespace InControl
                 {
                     while (regularBindings.Count >= options.MaxAllowedBindings)
                     {
-                        regularBindings[0].BoundTo = null;
+                        if (regularBindings[0].BoundTo == this) regularBindings[0].BoundTo = null;
                         regularBindings.RemoveAt(0);
                     }
                 }

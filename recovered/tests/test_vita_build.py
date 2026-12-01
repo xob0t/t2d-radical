@@ -93,7 +93,7 @@ class Pack(unittest.TestCase):
         v = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))["vita"]
         self.assertRegex(v["title_id"], r"^[A-Z]{4}[0-9]{5}$")
         self.assertEqual(v["data"], "ux0:radical-data/t2d/Data")
-        self.assertEqual(v["platform"], "Android")
+        self.assertEqual(v["platform"], "WindowsPlayer")
 
     def test_texture_pack_folder_names_the_packers_format(self):
         """The VPK names a folder for the manifest format the packer writes, so a VPK built before a newer format
@@ -108,7 +108,7 @@ class Pack(unittest.TestCase):
 class VpkPack(unittest.TestCase):
     """build.py --run holds the texture pack the VPK names, not the one the game pack names now."""
 
-    def vpk(self, text):
+    def vpk(self, text, meta=None):
         import zipfile
         d = REPO / "work" / "tests" / "vita-build"
         d.mkdir(parents=True, exist_ok=True)
@@ -116,7 +116,20 @@ class VpkPack(unittest.TestCase):
         with zipfile.ZipFile(f, "w") as z:
             if text is not None:
                 z.writestr("radical-game.txt", text)
+            if meta is not None:
+                z.writestr("il2cpp_data/Metadata/global-metadata.dat", meta)
         return f
+
+    def test_vpk_has_full_screen(self):
+        spec = importlib.util.spec_from_file_location("t2d_vita_save_test", REPO / "coverage" / "vita_save_test.py")
+        vst = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vst)
+        old_vpk = self.vpk("platform WindowsPlayer\n", meta=b"\x00Utils\x00initUtils\x00")
+        self.assertTrue(vst.vpk_has_full_screen(old_vpk))
+        new_vpk = self.vpk("platform WindowsPlayer\n", meta=b"\x00Utils\x00ApplyHostTarget\x00")
+        self.assertFalse(vst.vpk_has_full_screen(new_vpk))
+        android_vpk = self.vpk("platform Android\n", meta=b"\x00Utils\x00initUtils\x00")
+        self.assertFalse(vst.vpk_has_full_screen(android_vpk))
 
     def test_reads_radical_game_txt(self):
         f = self.vpk("# config\ntitle_id TNFR00001\ntexture_pack ux0:radical-data/t2d/texture-pack/manifest.bin\n")

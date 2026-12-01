@@ -49,9 +49,15 @@ using Mono.Cecil.Cil;
 //     set up whatever start stores (the game's copies of start's set-up elsewhere aren't hooked: their cuts aren't
 //     named, and the log lists them);
 //   - Transition.update, run with nextApp = id, for each id 0 to 44: on every path, what it hands getApp. That must
-//     be exactly the table's id (15 for 7) on every path that calls getApp, and nothing for 0, 6, 10 and 24;
+//     be exactly the table's id (15 for 7) on every path that calls getApp, and nothing for 0, 6, 10 and 24. For
+//     id 30, Transition.update must also preserve Game.path, Game.script and Script.levelID on every path up to the
+//     getApp(30) call. (Game code running on other frames during the fade could still change them before the cut;
+//     as with any other late change, a wrong preload hint only costs read-ahead bandwidth, never correctness.)
 //   - Transition.getApp, run with that argument: on every path, what it returns. That must be exactly the table's
-//     class (newly made) or null, and for id 30 every levelID 0 to 18 (and Game.path branch) must match Outros.
+//     class (newly made) or null. For id 30, Flow tracks the Game.script -> Script.levelID receiver chain (another
+//     Script receiver fails the pass), enumerates every Game.path value distinguished by getApp plus a fallback, and
+//     checks both every levelID in 0..18 and out-of-range levelIDs (which must return null). At run time, when
+//     Game.script is null, ScenePreload.Next() simply skips the preload hint without dereferencing null.
 // A changed switch input, a rerouted id or an unlisted id fails the pass. Only Apps the texture pack has a group for
 // are preloaded (the scene data's app keys, tools/atlas-repack/pack.py's named groups; BBSplash is the initial App
 // created directly in Main.init and never goes through Transition.getApp); Game's scenes are named by Level and Map.
@@ -179,7 +185,7 @@ static class ScenePreload
                 errors.Add("scene preload: " + Repairs.Engine.Name(m) + " stores to or takes the address of its first argument");
 
         // The App table, checked against the game's data flow.
-        string[] names = CheckApps(module, transition, start, update, getApp, nextApp, gamePath, scriptLevelId, log, errors);
+        string[] names = CheckApps(module, transition, start, update, getApp, nextApp, gameScript, gamePath, scriptLevelId, log, errors);
         if (names == null || errors.Count > 0) return 0;
 
         // Radical.TexturePack.Preload and Radical.ScenePreload.
@@ -241,6 +247,7 @@ static class ScenePreload
                 n.Emit(OpCodes.Br, call);
             }
             // case OutroId (30): dispatch on Game.script.levelID (and Game.path for path-dependent endings).
+            // A null Game.script skips the hint safely without dereferencing null.
             n.Append(outroStart);
             n.Emit(OpCodes.Brfalse, exit);
             var outroByLevel = new List<object[]>[OutroLevels];
@@ -523,8 +530,53 @@ static class ScenePreload
                                                h.HandlerEnd == target || h.FilterStart == target);
     }
 
+    // External (non-Assembly-CSharp) calls known not to write Assembly-CSharp fields, invoke callbacks/delegates,
+    // reflect, or dispatch virtually into Assembly-CSharp overrides. Every other external call is treated as clobbering
+    // tracked fields (fail-closed). Kept strictly to the calls reached on Transition.update's path to getApp plus
+    // common pure BCL primitives.
+    static readonly HashSet<string> PureExternalCalls = new HashSet<string>(StringComparer.Ordinal)
+    {
+        // Pure BCL primitives (no callbacks, no reflection, no virtual dispatch into game types).
+        "System.Void System.Object::.ctor()",
+        "System.Int64 System.BitConverter::DoubleToInt64Bits(System.Double)",
+        "System.Int32 System.Array::get_Length()",
+        "System.Int32 System.Array::IndexOfImpl<System.Int32>(!!0[],!!0,System.Int32,System.Int32)",
+        "System.Type System.Type::GetTypeFromHandle(System.RuntimeTypeHandle)",
+        "System.Object System.Runtime.Serialization.FormatterServices::GetUninitializedObject(System.Type)",
+        "System.Void System.ArgumentNullException::.ctor(System.String)",
+        "System.Void System.NotSupportedException::.ctor(System.String)",
+        // Native UnityEngine value-type constructors, rendering/texture/mesh/GL state, and null helper (Menu.reset / ColorTransform).
+        "System.Void UnityEngine.Color::.ctor(System.Single,System.Single,System.Single,System.Single)",
+        "System.Void UnityEngine.Vector2::.ctor(System.Single,System.Single)",
+        "System.Void UnityEngine.Vector3::.ctor(System.Single,System.Single)",
+        "System.IntPtr UnityEngine.Object::GetCachedPtr()",
+        "System.Void UnityEngine.Bindings.ThrowHelper::ThrowNullReferenceException(System.Object)",
+        "System.Boolean UnityEngine.Material::SetPass(System.Int32)",
+        "System.Int32 UnityEngine.Texture::get_height()",
+        "System.Int32 UnityEngine.Texture::get_width()",
+        "System.Void UnityEngine.Texture::set_filterMode(UnityEngine.FilterMode)",
+        "System.Void UnityEngine.Texture::set_wrapMode(UnityEngine.TextureWrapMode)",
+        "System.Void UnityEngine.GL::Begin(System.Int32)",
+        "System.Void UnityEngine.GL::End()",
+        "System.Void UnityEngine.GL::GLClear_Injected(System.Boolean,System.Boolean,UnityEngine.Color&,System.Single)",
+        "System.Void UnityEngine.Mesh::.ctor()",
+        "System.Void UnityEngine.Mesh::MarkDynamic()",
+        "System.Void UnityEngine.Mesh::RecalculateNormals(UnityEngine.Rendering.MeshUpdateFlags)",
+        "System.Void UnityEngine.Mesh::set_triangles(System.Int32[])",
+        "System.Void UnityEngine.Mesh::set_uv(UnityEngine.Vector2[])",
+        "System.Void UnityEngine.Mesh::set_vertices(UnityEngine.Vector3[])",
+        "System.Void UnityEngine.RenderTexture::.ctor(System.Int32,System.Int32,System.Int32,UnityEngine.RenderTextureFormat)",
+        "UnityEngine.RenderTexture UnityEngine.RenderTexture::get_active()",
+        "System.Void UnityEngine.RenderTexture::set_active(UnityEngine.RenderTexture)",
+        "System.Void UnityEngine.RenderTexture::set_useMipMap_Injected(System.IntPtr,System.Boolean)",
+        // Replacement InControl vibration helper (Controls.vibrateController).
+        "InControl.InputDevice InControl.PlayerActionSet::get_Device()",
+        "System.Void InControl.InputDevice::Vibrate(System.Single,System.Single)",
+    };
+
     // Builds a field-write checker over `module`: returns true if calling `callee` (or any method it transitively
     // calls, including virtual overrides in `module`) may write to or take the address of `fieldFullName`.
+    // Unknown, unresolved, interface, bodyless, and non-allowlisted external calls fail closed (return true).
     static Func<MethodReference, string, bool> BuildMayWrite(ModuleDefinition module)
     {
         var allTypes = module.GetTypes().ToList();
@@ -570,22 +622,15 @@ static class ScenePreload
             string key = callee.FullName + "|" + fieldFullName;
             bool cached;
             if (cache.TryGetValue(key, out cached)) return cached;
-            bool result = false;
             if (callee.DeclaringType.Scope != module)
             {
-                // External (BCL / UnityEngine) call: cannot write a field of this module unless it invokes a delegate
-                // or reflection method.
-                string dt = callee.DeclaringType.FullName;
-                if (dt.StartsWith("System.Reflection.", StringComparison.Ordinal) || dt == "System.Delegate" ||
-                    dt == "System.MulticastDelegate" || callee.Name == "Invoke" ||
-                    callee.Parameters.Any(p => p.ParameterType.FullName.Contains("Action") || p.ParameterType.FullName.Contains("Func") ||
-                                               p.ParameterType.FullName.Contains("Delegate")))
-                    result = true;
-                cache[key] = result;
-                return result;
+                bool extClobber = !PureExternalCalls.Contains(callee.FullName);
+                cache[key] = extClobber;
+                return extClobber;
             }
             MethodDefinition root = callee.Resolve();
-            if (root == null) { cache[key] = true; return true; }
+            if (root == null || root.DeclaringType.IsInterface) { cache[key] = true; return true; }
+            bool result = false;
             var seen = new HashSet<MethodDefinition>();
             var queue = new Queue<MethodDefinition>();
             foreach (MethodDefinition target in getOverrides(root))
@@ -593,7 +638,7 @@ static class ScenePreload
             while (queue.Count > 0 && !result)
             {
                 MethodDefinition cur = queue.Dequeue();
-                if (!cur.HasBody) { if (cur.IsInternalCall || cur.IsPInvokeImpl) continue; result = true; break; }
+                if (!cur.HasBody) { result = true; break; }
                 foreach (Instruction ins in cur.Body.Instructions)
                 {
                     Code code = ins.OpCode.Code;
@@ -613,10 +658,7 @@ static class ScenePreload
                         if (mr == null) { result = true; break; }
                         if (mr.DeclaringType.Scope != module)
                         {
-                            string dt = mr.DeclaringType.FullName;
-                            if (dt.StartsWith("System.Reflection.", StringComparison.Ordinal) || dt == "System.Delegate" ||
-                                dt == "System.MulticastDelegate" || mr.Name == "Invoke")
-                            { result = true; break; }
+                            if (!PureExternalCalls.Contains(mr.FullName)) { result = true; break; }
                             continue;
                         }
                         MethodDefinition sub = mr.Resolve();
@@ -642,8 +684,8 @@ static class ScenePreload
 
     // The App table against the game's data flow (the file's header). Returns names[id] = "app:<Class>", or null.
     static string[] CheckApps(ModuleDefinition module, TypeDefinition transition, MethodDefinition start, MethodDefinition update,
-                              MethodDefinition getApp, FieldDefinition nextApp, FieldDefinition gamePath, FieldDefinition scriptLevelId,
-                              List<string> log, List<string> errors)
+                              MethodDefinition getApp, FieldDefinition nextApp, FieldDefinition gameScript, FieldDefinition gamePath,
+                              FieldDefinition scriptLevelId, List<string> log, List<string> errors)
     {
         // Other stores to Transition.nextApp: the game's copies of start's fade set-up (MainMenu's menu items, the
         // high score table, a demo's end). Their cuts aren't named; a later one only makes start's name wrong, which
@@ -694,22 +736,48 @@ static class ScenePreload
         if (errors.Count > 0) return null;
 
         Func<MethodReference, string, bool> mayWrite = BuildMayWrite(module);
+        string scriptKey = gameScript.FullName;
+        string levelKey = scriptKey + "->" + scriptLevelId.FullName;
         var names = new string[Ids];
         string why;
         for (int id = 0; id < Ids; id++)
         {
             // What update hands getApp, on every path, with nextApp = id.
+            // For OutroId (30), also verify Transition.update preserves Game.path, Game.script and Game.script.levelID
+            // on every path up to the getApp(30) call.
             var handed = new SortedSet<string>();
             var fields = new Dictionary<string, Flow.Val> { { nextApp.FullName, Flow.Val.Int(id) } };
-            bool ok = Flow.Explore(update, new Flow.Val[0], fields, (call, args) =>
+            bool outroInputClobbered = false;
+            if (id == OutroId)
+            {
+                fields[gamePath.FullName] = Flow.Val.Sym("path", 0);
+                fields[scriptKey] = Flow.Val.Ref(scriptKey);
+                fields[levelKey] = Flow.Val.Sym("levelID", 0);
+            }
+            bool ok = Flow.Explore(update, new Flow.Val[0], fields, (call, args, stateFields) =>
             {
                 MethodReference r = (MethodReference)call.Operand;
                 if (r.Name == "getApp" && r.DeclaringType.FullName == transition.FullName)
+                {
                     handed.Add(args[0].Kind == Flow.Kind.Int ? args[0].I.ToString() : "?");
+                    if (id == OutroId)
+                    {
+                        Flow.Val pv, sv, lv;
+                        if (!stateFields.TryGetValue(gamePath.FullName, out pv) || pv.Kind != Flow.Kind.Sym || pv.Type != "path" || pv.I != 0 ||
+                            !stateFields.TryGetValue(scriptKey, out sv) || sv.Kind != Flow.Kind.Ref || sv.Type != scriptKey ||
+                            !stateFields.TryGetValue(levelKey, out lv) || lv.Kind != Flow.Kind.Sym || lv.Type != "levelID" || lv.I != 0)
+                            outroInputClobbered = true;
+                    }
+                }
             }, null, out why, mayWrite);
             if (!ok)
             {
                 errors.Add(string.Format("scene preload: Transition.update with nextApp = {0}: {1}", id, why));
+                continue;
+            }
+            if (outroInputClobbered)
+            {
+                errors.Add(string.Format("scene preload: Transition.update writes or clobbers Game.path, Game.script or Script.levelID before getApp({0})", id));
                 continue;
             }
             if (notGetApp.Contains(id))
@@ -728,7 +796,8 @@ static class ScenePreload
             int asked = int.Parse(want);
             if (id == OutroId)
             {
-                // Verify getApp(30) for every levelID 0..OutroLevels-1 and Game.path branch.
+                // Verify getApp(30) for every levelID 0..OutroLevels-1 and every Game.path value distinguished by
+                // getApp (plus a fallback outside them), tracking the Game.script -> Script.levelID receiver chain.
                 for (int lv = 0; lv < OutroLevels; lv++)
                 {
                     List<object[]> rows = outroByLevel[lv];
@@ -745,11 +814,19 @@ static class ScenePreload
                             expectedAll.Add(full);
                         }
                     }
-                    // With Game.path unknown: union of all returns must match the declared set (no hidden path branches).
+                    // With Game.path symbolic: union of all returns must match the declared set, and collect every
+                    // Game.path value that getApp compares against or switches on.
                     var madeAll = new SortedSet<string>();
-                    var fAll = new Dictionary<string, Flow.Val> { { scriptLevelId.FullName, Flow.Val.Int(lv) } };
+                    var pathCandidates = new SortedSet<int>();
+                    var fAll = new Dictionary<string, Flow.Val>
+                    {
+                        { scriptKey, Flow.Val.Ref(scriptKey) },
+                        { levelKey, Flow.Val.Int(lv) },
+                        { gamePath.FullName, Flow.Val.Sym("path", 0) },
+                    };
                     ok = Flow.Explore(getApp, new[] { Flow.Val.Int(asked) }, fAll, null,
-                                      v => madeAll.Add(v.Kind == Flow.Kind.Obj ? v.Type : v.Kind == Flow.Kind.Null ? "null" : "?"), out why, mayWrite);
+                                      v => madeAll.Add(v.Kind == Flow.Kind.Obj ? v.Type : v.Kind == Flow.Kind.Null ? "null" : "?"),
+                                      out why, mayWrite, (sym, val) => { if (sym == "path") pathCandidates.Add(val); });
                     if (!ok) { errors.Add(string.Format("scene preload: Transition.getApp({0}) levelID={1}: {2}", asked, lv, why)); continue; }
                     if (!madeAll.SetEquals(expectedAll))
                     {
@@ -757,36 +834,64 @@ static class ScenePreload
                                                  asked, lv, string.Join(", ", madeAll), string.Join(", ", expectedAll)));
                         continue;
                     }
-                    // Each specific path value, plus a non-matching path value for the fallback.
-                    var specificPaths = new HashSet<int>(specific.Select(r => (int)r[1]));
-                    foreach (object[] r in specific)
+                    foreach (object[] r in specific) pathCandidates.Add((int)r[1]);
+                    int otherPath = 0;
+                    while (pathCandidates.Contains(otherPath)) otherPath++;
+                    pathCandidates.Add(otherPath);
+                    var specificMap = specific.ToDictionary(r => (int)r[1], r => (string)r[2]);
+                    foreach (int pv in pathCandidates)
                     {
-                        int pv = (int)r[1];
+                        string expectedCls;
+                        if (!specificMap.TryGetValue(pv, out expectedCls)) expectedCls = (string)fallback[2];
                         var madeP = new SortedSet<string>();
-                        var fP = new Dictionary<string, Flow.Val> { { scriptLevelId.FullName, Flow.Val.Int(lv) }, { gamePath.FullName, Flow.Val.Int(pv) } };
+                        var fP = new Dictionary<string, Flow.Val>
+                        {
+                            { scriptKey, Flow.Val.Ref(scriptKey) },
+                            { levelKey, Flow.Val.Int(lv) },
+                            { gamePath.FullName, Flow.Val.Int(pv) },
+                        };
                         ok = Flow.Explore(getApp, new[] { Flow.Val.Int(asked) }, fP, null,
                                           v => madeP.Add(v.Kind == Flow.Kind.Obj ? v.Type : v.Kind == Flow.Kind.Null ? "null" : "?"), out why, mayWrite);
-                        if (!ok || madeP.Count != 1 || !MatchesClass(module, madeP.First(), (string)r[2], errors))
+                        if (!ok || madeP.Count != 1 || !MatchesClass(module, madeP.First(), expectedCls, errors))
                             errors.Add(string.Format("scene preload: getApp({0}) levelID={1} path={2} returns {{{3}}}, not {4}",
-                                                     asked, lv, pv, string.Join(", ", madeP), r[2] ?? "null"));
+                                                     asked, lv, pv, string.Join(", ", madeP), expectedCls ?? "null"));
                     }
-                    if (specific.Count > 0)
+                }
+                // Verify levelID values outside 0..OutroLevels-1 (every distinguished out-of-range levelID, -1,
+                // OutroLevels, and values beyond both ends) all return null.
+                var levelCandidates = new SortedSet<int>();
+                var fSymLv = new Dictionary<string, Flow.Val>
+                {
+                    { scriptKey, Flow.Val.Ref(scriptKey) },
+                    { levelKey, Flow.Val.Sym("levelID", 0) },
+                    { gamePath.FullName, Flow.Val.Sym("path", 0) },
+                };
+                ok = Flow.Explore(getApp, new[] { Flow.Val.Int(asked) }, fSymLv, null, null, out why, mayWrite,
+                                  (sym, val) => { if (sym == "levelID") levelCandidates.Add(val); });
+                if (!ok) { errors.Add(string.Format("scene preload: Transition.getApp({0}) symbolic levelID: {1}", asked, why)); continue; }
+                levelCandidates.Add(-1);
+                levelCandidates.Add(OutroLevels);
+                int hiOut = OutroLevels;
+                while (levelCandidates.Contains(hiOut)) hiOut++;
+                levelCandidates.Add(hiOut);
+                int loOut = -1;
+                while (levelCandidates.Contains(loOut)) loOut--;
+                levelCandidates.Add(loOut);
+                foreach (int lv in levelCandidates)
+                {
+                    if (lv >= 0 && lv < OutroLevels) continue;
+                    var madeOut = new SortedSet<string>();
+                    var fOut = new Dictionary<string, Flow.Val>
                     {
-                        int otherPath = 0;
-                        while (specificPaths.Contains(otherPath)) otherPath++;
-                        var madeD = new SortedSet<string>();
-                        var fD = new Dictionary<string, Flow.Val> { { scriptLevelId.FullName, Flow.Val.Int(lv) }, { gamePath.FullName, Flow.Val.Int(otherPath) } };
-                        ok = Flow.Explore(getApp, new[] { Flow.Val.Int(asked) }, fD, null,
-                                          v => madeD.Add(v.Kind == Flow.Kind.Obj ? v.Type : v.Kind == Flow.Kind.Null ? "null" : "?"), out why, mayWrite);
-                        if (!ok || madeD.Count != 1 || !MatchesClass(module, madeD.First(), (string)fallback[2], errors))
-                            errors.Add(string.Format("scene preload: getApp({0}) levelID={1} default path={2} returns {{{3}}}, not {4}",
-                                                     asked, lv, otherPath, string.Join(", ", madeD), fallback[2] ?? "null"));
-                    }
-                    else if (fallback[2] != null && !MatchesClass(module, madeAll.First(), (string)fallback[2], errors))
-                    {
-                        errors.Add(string.Format("scene preload: getApp({0}) levelID={1} returns {{{2}}}, not {3}",
-                                                 asked, lv, string.Join(", ", madeAll), fallback[2]));
-                    }
+                        { scriptKey, Flow.Val.Ref(scriptKey) },
+                        { levelKey, Flow.Val.Int(lv) },
+                        { gamePath.FullName, Flow.Val.Sym("path", 0) },
+                    };
+                    ok = Flow.Explore(getApp, new[] { Flow.Val.Int(asked) }, fOut, null,
+                                      v => madeOut.Add(v.Kind == Flow.Kind.Obj ? v.Type : v.Kind == Flow.Kind.Null ? "null" : "?"), out why, mayWrite);
+                    if (!ok || madeOut.Count != 1 || madeOut.First() != "null")
+                        errors.Add(string.Format("scene preload: getApp({0}) out-of-range levelID={1} returns {{{2}}}, not null",
+                                                 asked, lv, string.Join(", ", madeOut)));
                 }
                 continue;
             }
@@ -830,7 +935,7 @@ static class ScenePreload
     // exception handler, or more states than its budget fail it: the pass then fails rather than guess.
     public static class Flow
     {
-        public enum Kind { Unknown, Int, Null, Obj }
+        public enum Kind { Unknown, Int, Null, Obj, Ref, Sym }
         public sealed class Val
         {
             public Kind Kind;
@@ -839,9 +944,12 @@ static class ScenePreload
             public static readonly Val U = new Val { Kind = Kind.Unknown }, NullV = new Val { Kind = Kind.Null };
             public static Val Int(int i) { return new Val { Kind = Kind.Int, I = i }; }
             public static Val Obj(string type) { return new Val { Kind = Kind.Obj, Type = type }; }
+            public static Val Ref(string tag) { return new Val { Kind = Kind.Ref, Type = tag }; }
+            public static Val Sym(string name, int delta = 0) { return new Val { Kind = Kind.Sym, Type = name, I = delta }; }
             public override string ToString()
             {
-                return Kind == Kind.Int ? "i" + I : Kind == Kind.Obj ? "o" + Type : Kind == Kind.Null ? "n" : "u";
+                return Kind == Kind.Int ? "i" + I : Kind == Kind.Obj ? "o" + Type : Kind == Kind.Null ? "n"
+                     : Kind == Kind.Ref ? "r" + Type : Kind == Kind.Sym ? "s" + Type + (I >= 0 ? "+" : "") + I : "u";
             }
         }
 
@@ -873,8 +981,10 @@ static class ScenePreload
 
         const int Budget = 200000;
 
-        public static bool Explore(MethodDefinition m, Val[] args, Dictionary<string, Val> fields, Action<Instruction, Val[]> onCall,
-                                   Action<Val> onRet, out string why, Func<MethodReference, string, bool> mayWrite = null)
+        public static bool Explore(MethodDefinition m, Val[] args, Dictionary<string, Val> fields,
+                                   Action<Instruction, Val[], Dictionary<string, Val>> onCall,
+                                   Action<Val> onRet, out string why, Func<MethodReference, string, bool> mayWrite = null,
+                                   Action<string, int> onCompare = null)
         {
             why = null;
             if (!m.HasBody || !m.IsStatic) { why = "not a static method with a body"; return false; }
@@ -895,11 +1005,30 @@ static class ScenePreload
                     if (++steps > Budget) { why = "more than " + Budget + " steps"; return false; }
                     if (s.At == null) { why = "a path runs off the end"; return false; }
                     if (!seen.Add(s.Key())) break;
-                    string bad = Step(m, s, work, onCall, onRet, mayWrite, out s);
+                    string bad = Step(m, s, work, onCall, onRet, mayWrite, onCompare, out s);
                     if (bad != null) { why = bad; return false; }
                 }
             }
             return true;
+        }
+
+        static void NoteCompare(Val a, Val b, Action<string, int> onCompare)
+        {
+            if (onCompare == null) return;
+            if (a.Kind == Kind.Sym && b.Kind == Kind.Int)
+            {
+                int v = unchecked(b.I - a.I);
+                onCompare(a.Type, unchecked(v - 1));
+                onCompare(a.Type, v);
+                onCompare(a.Type, unchecked(v + 1));
+            }
+            else if (b.Kind == Kind.Sym && a.Kind == Kind.Int)
+            {
+                int v = unchecked(a.I - b.I);
+                onCompare(b.Type, unchecked(v - 1));
+                onCompare(b.Type, v);
+                onCompare(b.Type, unchecked(v + 1));
+            }
         }
 
         // A short form's long one (branches), or the code itself.
@@ -969,8 +1098,9 @@ static class ScenePreload
         static void Push(State s, Val v) { s.Stack.Add(v); }
 
         // Runs s.At; `next` is the state to go on with (null: the path ends), and forks go on `work`. Null, or why not.
-        static string Step(MethodDefinition m, State s, Stack<State> work, Action<Instruction, Val[]> onCall, Action<Val> onRet,
-                           Func<MethodReference, string, bool> mayWrite, out State next)
+        static string Step(MethodDefinition m, State s, Stack<State> work,
+                           Action<Instruction, Val[], Dictionary<string, Val>> onCall, Action<Val> onRet,
+                           Func<MethodReference, string, bool> mayWrite, Action<string, int> onCompare, out State next)
         {
             Instruction i = s.At;
             next = s;
@@ -1002,24 +1132,29 @@ static class ScenePreload
                     case Code.Ldsflda: s.Fields[((FieldReference)i.Operand).FullName] = Val.U; Push(s, Val.U); return null;
                     case Code.Ldfld:
                     {
-                        Pop(s);
+                        Val recv = Pop(s);
                         Val v;
-                        Push(s, s.Fields.TryGetValue(((FieldReference)i.Operand).FullName, out v) ? v : Val.U);
+                        if (recv.Kind == Kind.Ref && s.Fields.TryGetValue(recv.Type + "->" + ((FieldReference)i.Operand).FullName, out v))
+                            Push(s, v);
+                        else
+                            Push(s, Val.U);
                         return null;
                     }
                     case Code.Ldflda:
                     {
                         Pop(s);
-                        string fname = ((FieldReference)i.Operand).FullName;
-                        if (s.Fields.ContainsKey(fname)) s.Fields[fname] = Val.U;
+                        string suffix = "->" + ((FieldReference)i.Operand).FullName;
+                        foreach (string fk in s.Fields.Keys.ToArray())
+                            if (fk.EndsWith(suffix, StringComparison.Ordinal)) s.Fields[fk] = Val.U;
                         Push(s, Val.U);
                         return null;
                     }
                     case Code.Stfld:
                     {
                         Pop(s); Pop(s);
-                        string fname = ((FieldReference)i.Operand).FullName;
-                        if (s.Fields.ContainsKey(fname)) s.Fields[fname] = Val.U;
+                        string suffix = "->" + ((FieldReference)i.Operand).FullName;
+                        foreach (string fk in s.Fields.Keys.ToArray())
+                            if (fk.EndsWith(suffix, StringComparison.Ordinal)) s.Fields[fk] = Val.U;
                         return null;
                     }
                     case Code.Dup: { Val v = Pop(s); Push(s, v); Push(s, v); return null; }
@@ -1029,6 +1164,16 @@ static class ScenePreload
                     case Code.Add_Ovf: case Code.Add_Ovf_Un: case Code.Sub_Ovf: case Code.Sub_Ovf_Un: case Code.Mul_Ovf: case Code.Mul_Ovf_Un:
                     {
                         Val b = Pop(s), a = Pop(s);
+                        if (a.Kind == Kind.Sym && b.Kind == Kind.Int && (i.OpCode.Code == Code.Add || i.OpCode.Code == Code.Sub))
+                        {
+                            Push(s, Val.Sym(a.Type, i.OpCode.Code == Code.Add ? unchecked(a.I + b.I) : unchecked(a.I - b.I)));
+                            return null;
+                        }
+                        if (a.Kind == Kind.Int && b.Kind == Kind.Sym && i.OpCode.Code == Code.Add)
+                        {
+                            Push(s, Val.Sym(b.Type, unchecked(b.I + a.I)));
+                            return null;
+                        }
                         if (a.Kind != Kind.Int || b.Kind != Kind.Int) { Push(s, Val.U); return null; }
                         switch (i.OpCode.Code)
                         {
@@ -1046,6 +1191,7 @@ static class ScenePreload
                     case Code.Ceq: case Code.Cgt: case Code.Cgt_Un: case Code.Clt: case Code.Clt_Un:
                     {
                         Val b = Pop(s), a = Pop(s);
+                        NoteCompare(a, b, onCompare);
                         Push(s, Compare(i.OpCode.Code, a, b));
                         return null;
                     }
@@ -1053,7 +1199,7 @@ static class ScenePreload
                     case Code.Conv_Ovf_I4_Un: case Code.Conv_Ovf_U4_Un:
                     {
                         Val a = Pop(s);
-                        Push(s, a.Kind == Kind.Int ? a : Val.U);
+                        Push(s, a.Kind == Kind.Int || a.Kind == Kind.Sym ? a : Val.U);
                         return null;
                     }
                     case Code.Conv_I1: case Code.Conv_I2: case Code.Conv_U1: case Code.Conv_U2: case Code.Conv_I8: case Code.Conv_U8:
@@ -1067,7 +1213,15 @@ static class ScenePreload
                     case Code.Brtrue: case Code.Brfalse:
                     {
                         Val a = Pop(s);
-                        int truth = a.Kind == Kind.Int ? (a.I != 0 ? 1 : 0) : a.Kind == Kind.Null ? 0 : a.Kind == Kind.Obj ? 1 : -1;
+                        if (a.Kind == Kind.Sym && onCompare != null)
+                        {
+                            int v = unchecked(0 - a.I);
+                            onCompare(a.Type, unchecked(v - 1));
+                            onCompare(a.Type, v);
+                            onCompare(a.Type, unchecked(v + 1));
+                        }
+                        int truth = a.Kind == Kind.Int ? (a.I != 0 ? 1 : 0) : a.Kind == Kind.Null ? 0
+                                  : (a.Kind == Kind.Obj || a.Kind == Kind.Ref) ? 1 : -1;
                         Branch(s, work, (Instruction)i.Operand, truth < 0 ? -1 : (truth == 1) == (Long(i.OpCode.Code) == Code.Brtrue) ? 1 : 0, ref next);
                         return null;
                     }
@@ -1075,6 +1229,7 @@ static class ScenePreload
                     case Code.Ble: case Code.Ble_Un: case Code.Blt: case Code.Blt_Un:
                     {
                         Val b = Pop(s), a = Pop(s);
+                        NoteCompare(a, b, onCompare);
                         int taken = -1;
                         if (a.Kind == Kind.Int && b.Kind == Kind.Int)
                         {
@@ -1106,6 +1261,8 @@ static class ScenePreload
                             if (a.I >= 0 && a.I < targets.Length) s.At = targets[a.I];
                             return null;
                         }
+                        if (a.Kind == Kind.Sym && onCompare != null)
+                            for (int k = -1; k <= targets.Length; k++) onCompare(a.Type, unchecked(k - a.I));
                         foreach (Instruction t in targets.Distinct()) work.Push(s.Fork(t));
                         return null;  // and on to the default
                     }
@@ -1127,10 +1284,16 @@ static class ScenePreload
                         var callArgs = new Val[n];
                         for (int k = n - 1; k >= 0; k--) callArgs[k] = Pop(s);
                         if (i.OpCode.Code != Code.Newobj && onCall != null)
-                            onCall(i, r.HasThis ? callArgs.Skip(1).ToArray() : callArgs);
+                            onCall(i, r.HasThis ? callArgs.Skip(1).ToArray() : callArgs, s.Fields);
                         foreach (string fk in s.Fields.Keys.ToArray())
-                            if (s.Fields[fk].Kind != Kind.Unknown && (mayWrite == null || mayWrite(r, fk)))
-                                s.Fields[fk] = Val.U;
+                        {
+                            if (s.Fields[fk].Kind == Kind.Unknown) continue;
+                            int arrow = fk.IndexOf("->", StringComparison.Ordinal);
+                            bool clobber = mayWrite == null ? true
+                                : arrow >= 0 ? (mayWrite(r, fk.Substring(0, arrow)) || mayWrite(r, fk.Substring(arrow + 2)))
+                                : mayWrite(r, fk);
+                            if (clobber) s.Fields[fk] = Val.U;
+                        }
                         if (i.OpCode.Code == Code.Newobj) { Push(s, Val.Obj(r.DeclaringType.FullName)); return null; }
                         if (r.ReturnType.MetadataType != MetadataType.Void) Push(s, Val.U);
                         return null;
@@ -1184,13 +1347,14 @@ static class ScenePreload
                 }
                 return Val.Int(r ? 1 : 0);
             }
-            bool aRef = a.Kind == Kind.Null || a.Kind == Kind.Obj, bRef = b.Kind == Kind.Null || b.Kind == Kind.Obj;
+            bool aRef = a.Kind == Kind.Null || a.Kind == Kind.Obj || a.Kind == Kind.Ref;
+            bool bRef = b.Kind == Kind.Null || b.Kind == Kind.Obj || b.Kind == Kind.Ref;
             if (aRef && bRef && (a.Kind == Kind.Null || b.Kind == Kind.Null))
             {
-                // A new object against null: never equal; `obj > null` (cgt.un) is the C# compiler's `obj != null`.
+                // A new object or tracked non-null ref against null: never equal; `obj > null` (cgt.un) is `obj != null`.
                 bool equal = a.Kind == b.Kind;
                 if (op == Code.Ceq) return Val.Int(equal ? 1 : 0);
-                if (op == Code.Cgt_Un) return Val.Int(a.Kind == Kind.Obj && b.Kind == Kind.Null ? 1 : 0);
+                if (op == Code.Cgt_Un) return Val.Int(a.Kind != Kind.Null && b.Kind == Kind.Null ? 1 : 0);
             }
             return Val.U;
         }

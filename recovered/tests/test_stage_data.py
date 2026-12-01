@@ -1006,6 +1006,25 @@ class ConsolePublishing(ConsoleCase):
         self.assertEqual(json.loads(c.files[f"{self.DEST}/{device.OWNER_FILE}"])["owner"], stage.CONSOLE_OWNER)
 
 
+def make_valid_schema(version):
+    """Minimal valid RTTS v1 schema (Radical's tools/typetrees/gen_schema.py) for `version`."""
+    def wstr(s):
+        b = s.encode("utf-8")
+        return struct.pack("<I", len(b)) + b
+
+    strings = ["", "Object", "int", "m_Data"]
+    out = bytearray(b"RTTS" + struct.pack("<I", 1))
+    out += wstr(version) + wstr("synthetic test schema")
+    out += struct.pack("<I", len(strings))
+    for s in strings:
+        out += wstr(s)
+    out += struct.pack("<I", 1) + struct.pack("<II", 0, 1)  # 1 common string
+    out += struct.pack("<I", 1)  # 1 class
+    out += struct.pack("<iIIIQI", 1, 1, 0, 0, 0, 1)  # class 1 ("Object"), 1 node
+    out += struct.pack("<BBhIIiI", 0, 0, 1, 2, 3, 4, 0)  # 20-byte node
+    return bytes(out)
+
+
 class ConsoleCommandLine(unittest.TestCase):
     """Review findings 1, 7 and 8: the host is checked and bound to its lock before the wrapper; paths go to it
     resolved; a dry run stays local."""
@@ -1026,7 +1045,7 @@ class ConsoleCommandLine(unittest.TestCase):
         rel = Path("work/tests/stage-data/rel-schemas")
         rel.mkdir(parents=True, exist_ok=True)
         for v in stage.SCHEMAS:
-            (rel / f"{v}.bin").write_bytes(b"schema")
+            (rel / f"{v}.bin").write_bytes(make_valid_schema(v))
 
         def fake_run(cmd, cwd=None, env=None):
             calls.append((cmd, env))
@@ -1055,7 +1074,7 @@ class ConsoleCommandLine(unittest.TestCase):
         # (so data and schemas aren't uploaded and published before the pack is checked).
         schemas = fresh("console-schemas-badpack")
         for v in stage.SCHEMAS:
-            (schemas / f"{v}.bin").write_bytes(b"schema")
+            (schemas / f"{v}.bin").write_bytes(make_valid_schema(v))
         with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran before validation")), \
                 mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
                 mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
@@ -1067,11 +1086,36 @@ class ConsoleCommandLine(unittest.TestCase):
                                      "--texture-pack", str(schemas / "missing-manifest.bin")))
         self.assertIn("no texture pack", str(e.exception.code))
 
+    def test_console_validates_corrupt_schema_before_taking_lock(self):
+        # Corrupt or mismatched schema files must be refused locally BEFORE taking any lock or uploading anything.
+        valid_first = make_valid_schema(stage.SCHEMAS[0])
+        cases = [
+            ("garbage", b"schema", "not an RTTS schema"),
+            ("wrong-version", make_valid_schema(stage.SCHEMAS[1]), "schema Unity version"),
+            ("truncated", valid_first[:-10], "bad node count"),
+            ("trailing", valid_first + b"\x00", "trailing byte"),
+        ]
+        for label, bad_bytes, want_msg in cases:
+            with self.subTest(case=label):
+                schemas = fresh(f"console-schemas-corrupt-{label}")
+                (schemas / f"{stage.SCHEMAS[0]}.bin").write_bytes(bad_bytes)
+                for v in stage.SCHEMAS[1:]:
+                    (schemas / f"{v}.bin").write_bytes(make_valid_schema(v))
+                with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran before schema validation")), \
+                        mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
+                        mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b", steam_api="ok")), \
+                        mock.patch.object(stage, "data_files", return_value=[]), \
+                        mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
+                        mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
+                    with self.assertRaises(SystemExit) as e:
+                        stage.main(self.args("--schemas", str(schemas), "--game", "C:/game/x", "--no-texture-pack"))
+                self.assertIn(want_msg, str(e.exception.code))
+
     def test_dry_run_stays_local(self):
         device = stage.console_device()
         schemas = fresh("console-schemas")
         for v in stage.SCHEMAS:
-            (schemas / f"{v}.bin").write_bytes(b"schema")
+            (schemas / f"{v}.bin").write_bytes(make_valid_schema(v))
         with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran")), \
                 mock.patch.object(device, "Console", side_effect=AssertionError("connected")), \
                 mock.patch.object(stage, "console_dry_run") as dry, \

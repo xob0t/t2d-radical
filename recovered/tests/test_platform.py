@@ -109,12 +109,14 @@ public class BoxAttribute : System.Attribute { public BoxAttribute(object o) {} 
 #endif
 namespace com.twissgreen.engine.utils {
   public static class Utils {
-    public static bool CONSOLE_BUILD, STEAM_BUILD, STEAM_DECK, VIBRATION_BUILD;
+    public static bool CONSOLE_BUILD, STEAM_BUILD, STEAM_DECK, VIBRATION_BUILD, FULL_SCREEN, NO_EXIT;
     public static int language = -2;
     public static void initUtils() {
       STEAM_BUILD = true;
       InteropHelp.TestIfAvailableClient();
       STEAM_DECK = NativeMethods.ISteamUtils_IsSteamRunningOnSteamDeck(CSteamAPIContext.GetSteamUtils());
+      FULL_SCREEN = true;
+      NO_EXIT = false;
       VIBRATION_BUILD = true;
     }
 #if SIGDRIFT
@@ -275,9 +277,36 @@ static class H {
     com.bitmapbureau.terminator.game.Game.storyModeCompleted();
     Platform.awardTrophy(1, 0);
     System.Console.WriteLine("started=" + com.bitmapbureau.terminator.Main.started + " steam_build=" + Utils.STEAM_BUILD + " steam_deck=" + Utils.STEAM_DECK +
+      " full_screen=" + Utils.FULL_SCREEN + " no_exit=" + Utils.NO_EXIT +
       " vibration=" + Utils.VIBRATION_BUILD + " unlocked=" + Achievements.unlocked[2] + " banners=" + Achievements.banners +
       " language=" + Utils.systemLanguageSteam() + " dlc=" + new UnityMain().dlcSteamFound(3) +
       " instance=" + (SteamManager.getInstance() == null ? "null" : "set"));
+    return 0;
+  }
+}
+"""
+
+# Makes Radical.Runtime::Target a managed method returning a given target string (or throwing), for testing without Radical.
+TARGET_SHAPER = """
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+static class T {
+  static int Main(string[] a) {
+    var m = ModuleDefinition.ReadModule(a[0]);
+    var target = m.GetType("Radical.Runtime").Methods.Single(x => x.Name == "Target");
+    target.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+    target.Body = new MethodBody(target);
+    var il = target.Body.GetILProcessor();
+    if (a[2] == "throw") {
+      var ctor = m.ImportReference(typeof(System.MissingMethodException).GetConstructor(System.Type.EmptyTypes));
+      il.Emit(OpCodes.Newobj, ctor);
+      il.Emit(OpCodes.Throw);
+    } else {
+      il.Emit(OpCodes.Ldstr, a[2]);
+      il.Emit(OpCodes.Ret);
+    }
+    m.Write(a[1]);
     return 0;
   }
 }
@@ -296,9 +325,11 @@ class PlatformPass(unittest.TestCase):
         (cls.dir / "Game.cs").write_text(GAME, encoding="utf-8")
         (cls.dir / "H.cs").write_text(HARNESS, encoding="utf-8")
         (cls.dir / "Shaper.cs").write_text(SHAPER, encoding="utf-8")
+        (cls.dir / "TargetShaper.cs").write_text(TARGET_SHAPER, encoding="utf-8")
         cls.csc(cls.dir / "Steamworks.dll", cls.dir / "Steamworks.cs")
         shutil.copy2(BIN / "Mono.Cecil.dll", cls.dir)
         cls.csc(cls.dir / "Shaper.exe", cls.dir / "Shaper.cs", f"-r:{cls.dir / 'Mono.Cecil.dll'}")
+        cls.csc(cls.dir / "TargetShaper.exe", cls.dir / "TargetShaper.cs", f"-r:{cls.dir / 'Mono.Cecil.dll'}")
         # variant: (define, the shape SHAPER gives UnityMain.Start; None keeps csc's)
         variants = {"plain": (None, "plain"), "drift": ("DRIFT", None), "extra": ("EXTRA", "plain"),
                     "reversed": (None, "reversed"), "swapped": (None, "swapped"), "overload": ("OVERLOAD", "plain"),
@@ -353,13 +384,32 @@ class PlatformPass(unittest.TestCase):
     def test_behaviour_without_steamworks(self):
         rc, out, dll = self.run_pass("plain")
         self.assertEqual(rc, 0, out)
-        harness = dll.parent / "H.exe"
-        self.csc(harness, self.dir / "H.cs", f"-r:{dll}")
-        self.assertFalse((dll.parent / "Steamworks.dll").exists())
-        r = subprocess.run([str(harness)], capture_output=True, text=True, cwd=dll.parent, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(r.stdout.strip(), "started=True steam_build=False steam_deck=False vibration=True unlocked=True "
-                                           "banners=1 language=7 dlc=False instance=null")
+        # Check PC, Vita, and missing/throwing icall runtime behavior.
+        cases = [
+            ("pc", "True", "False"),
+            ("vita", "False", "True"),
+            ("throw", "True", "False"),
+        ]
+        for mode, want_fs, want_ne in cases:
+            with self.subTest(mode=mode):
+                run_dir = dll.parent / f"run-{mode}"
+                if run_dir.exists():
+                    shutil.rmtree(run_dir)
+                run_dir.mkdir()
+                shaped = run_dir / "Assembly-CSharp.dll"
+                r = subprocess.run([str(self.dir / "TargetShaper.exe"), str(dll), str(shaped), mode],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                harness = run_dir / "H.exe"
+                self.csc(harness, self.dir / "H.cs", f"-r:{shaped}")
+                self.assertFalse((run_dir / "Steamworks.dll").exists())
+                r = subprocess.run([str(harness)], capture_output=True, text=True, cwd=run_dir, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(
+                    r.stdout.strip(),
+                    f"started=True steam_build=False steam_deck=False full_screen={want_fs} no_exit={want_ne} "
+                    f"vibration=True unlocked=True banners=1 language=7 dlc=False instance=null",
+                )
 
     def test_drifted_game_fails(self):
         rc, out, dll = self.run_pass("drift")
