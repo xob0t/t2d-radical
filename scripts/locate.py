@@ -37,8 +37,9 @@ WORK = REPO / "work"
 # and Checked.steam_api, keeping store-agnostic build identity by binary/metadata SHA-256; 3 added vita.gc_time_slice_ms).
 # vita_target 6 adds
 # Radical.Runtime.Target() ("pc" / "vita"), which recovered/passes/Platform.cs calls to clear FULL_SCREEN and set
-# NO_EXIT on the Vita while keeping Application.platform = WindowsPlayer.
-API = {"pipeline": 4, "run_harness": 1, "vita_target": 6, "texture_pack": 8}
+# NO_EXIT on the Vita while keeping Application.platform = WindowsPlayer. run_harness 2 adds optional steam_appid to
+# tools/coverage/common.py's run_radical().
+API = {"pipeline": 4, "run_harness": 2, "vita_target": 6, "texture_pack": 8}
 _reported = set()
 
 

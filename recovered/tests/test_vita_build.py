@@ -80,12 +80,23 @@ class PackCommand(unittest.TestCase):
             return type("R", (), {"returncode": 0})()
 
         a = vita_build.argparse.Namespace(game=None, stages=[], no_stage=False, no_texture_pack=False)
-        with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/radical-here")), \
+        with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/radical-here")) as loc, \
                 mock.patch.object(vita_build.subprocess, "run", run):
             vita_build.build(a, [])
+        loc.assert_called_once_with(needs=("pipeline", "vita_target", "texture_pack"), exe=True)
         packers = [c for c in calls if any("pack.py" in str(x) for x in c)]
         self.assertEqual(len(packers), 1)
         self.assertIn("--reuse", packers[0])
+
+    def test_build_no_exe_required_without_texture_pack(self):
+        for no_stage, no_texture_pack in ((True, False), (False, True), (True, True)):
+            with self.subTest(no_stage=no_stage, no_texture_pack=no_texture_pack):
+                a = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=no_stage,
+                                                  no_texture_pack=no_texture_pack)
+                with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/radical-here")) as loc, \
+                        mock.patch.object(vita_build.subprocess, "run", return_value=mock.Mock(returncode=0)):
+                    vita_build.build(a, [])
+                loc.assert_called_once_with(needs=("pipeline", "vita_target", "texture_pack"), exe=False)
 
 
 class Pack(unittest.TestCase):

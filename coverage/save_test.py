@@ -35,7 +35,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import locate  # noqa: E402
+import port  # noqa: E402
 
 RADICAL = locate.radical_tools("coverage", exe=False)  # Radical's run harness: tools/coverage/common.py, nrbf.py
 import common  # noqa: E402
@@ -111,8 +113,11 @@ def run(args, work, script, shots, frames):
     """A plain run (no harness): common.child_env drops every inherited RADICAL_* variable."""
     (work / "input.txt").write_text(script)
     env = common.child_env(RADICAL_INPUT_SCRIPT=work / "input.txt", RADICAL_RENDER_SHOT=",".join(map(str, shots)))
+    # The un-stubbed shipped binary still calls real Steam; the recovered build stubs Steamworks out.
+    steam_appid = port.STEAM_APP_ID if args.game_assembly is None else None
     return common.run_radical(args.exe, args.game, work, args.schemas, frames, env,
-                              game_assembly=args.game_assembly, il2cpp_data=args.il2cpp_data)
+                              game_assembly=args.game_assembly, il2cpp_data=args.il2cpp_data,
+                              steam_appid=steam_appid)
 
 
 # InControl's BindingSourceType, and what each saves after it (PlayerAction.Save): a device control (int); a key

@@ -30,6 +30,8 @@ PORT = Path(__file__).resolve().parents[1]
 WORK = PORT / 'work'
 DEFAULT_GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Terminator 2D NO FATE')
 GAME_DATA = 'Terminator 2D NO FATE_Data'
+# T2D's Steam App ID, passed via --steam-appid when running the un-stubbed shipped PC binary.
+STEAM_APP_ID = 1718460
 # Steam build 24040403 (depot 1718464, manifest 503866610356912072), Unity 6000.0.60f1: GameAssembly.dll and
 # global-metadata.dat. Additional store builds (e.g. GOG) can be listed here alongside their pack entries.
 KNOWN_BUILDS = {

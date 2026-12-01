@@ -14,7 +14,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import locate  # noqa: E402
+import port  # noqa: E402
 
 RADICAL = locate.radical_tools("coverage")  # Radical's run harness: tools/coverage/common.py, nrbf.py
 import common  # noqa: E402
@@ -50,7 +52,8 @@ def main():
         work.mkdir()
         (work / "calls.txt").write_text(text)
         rc = common.run_radical(args.exe.resolve(), args.game, work, args.schemas.resolve(), 40,
-                                common.child_env(RADICAL_TEST_CALLS=work / "calls.txt"))
+                                common.child_env(RADICAL_TEST_CALLS=work / "calls.txt"),
+                                steam_appid=port.STEAM_APP_ID)
         log = (work / "run" / "radical.log").read_text(errors="replace") if (work / "run" / "radical.log").exists() else ""
         why = next((ln[2:].strip() for ln in log.splitlines() if ln.startswith("E test-calls")), "")
         saved = any((work / "sandbox").rglob("Terminator_SaveStats.dat"))

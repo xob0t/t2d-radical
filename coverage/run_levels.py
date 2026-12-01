@@ -43,7 +43,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import locate  # noqa: E402
+import port  # noqa: E402
 
 RADICAL = locate.radical_tools("coverage")  # Radical's run harness: tools/coverage/common.py, nrbf.py
 import common  # noqa: E402
@@ -206,8 +208,11 @@ def level_script(pos, play_frames, achievements=False):
 
 def run_radical(args, work, frames, env):
     t0 = time.time()
+    # The un-stubbed shipped binary still calls real Steam; the recovered build stubs Steamworks out.
+    steam_appid = port.STEAM_APP_ID if args.game_assembly is None else None
     rc = common.run_radical(args.exe, args.game, work, args.schemas, frames, env,
-                            game_assembly=args.game_assembly, il2cpp_data=args.il2cpp_data)
+                            game_assembly=args.game_assembly, il2cpp_data=args.il2cpp_data,
+                            steam_appid=steam_appid)
     return rc, time.time() - t0
 
 

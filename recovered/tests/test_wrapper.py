@@ -106,11 +106,15 @@ class Locate(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             self.locate_in(self.fake_radical("no-api"), exe=False)
         self.assertIn("no tools/api.json", str(e.exception))
-        old = self.fake_radical("old-api", {"pipeline": 1, "run_harness": 1})
+        old = self.fake_radical("old-api", {"pipeline": 1, "run_harness": 2})
         with self.assertRaises(SystemExit) as e:
             self.locate_in(old, exe=False)
         self.assertIn("pipeline API 1", str(e.exception))
         self.assertEqual(self.locate_in(old, needs=("run_harness",), exe=False), old.resolve())
+        old_harness = self.fake_radical("old-harness", dict(locate.API, run_harness=1))
+        with self.assertRaises(SystemExit) as e:
+            self.locate_in(old_harness, needs=("run_harness",), exe=False)
+        self.assertIn("run_harness API 1; this repo is written for 2", str(e.exception))
         good = self.fake_radical("good-api", dict(locate.API))
         self.assertEqual(self.locate_in(good, needs=("pipeline", "run_harness"), exe=False), good.resolve())
 
@@ -154,6 +158,83 @@ class Locate(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"radical: {root} (git ", r.stderr)
         self.assertIn(f"pipeline API {locate.API['pipeline']}", r.stderr)
+
+
+class CoverageSteamAppId(unittest.TestCase):
+    """Shipped-binary coverage runs pass T2D's Steam App ID; recovered-build runs do not."""
+
+    def load_with_stub_common(self, rel_path, mod_name):
+        seen = []
+
+        class StubCommon:
+            EXE = Path("radical.exe")
+            SCHEMAS = Path("schemas")
+            WORK = locate.WORK
+            MARKER = ".radical-coverage-output"
+
+            @staticmethod
+            def set_work(_p):
+                pass
+
+            @staticmethod
+            def child_env(**extra):
+                return dict(RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", **{k: str(v) for k, v in extra.items()})
+
+            @staticmethod
+            def fresh_dir(p):
+                p = Path(p)
+                if p.exists():
+                    shutil.rmtree(p)
+                p.mkdir(parents=True)
+                return p
+
+            @staticmethod
+            def run_radical(exe, game, work, schemas, frames, env, timeout=1800,
+                            game_assembly=None, il2cpp_data=None, steam_appid=None):
+                seen.append({"game_assembly": game_assembly, "il2cpp_data": il2cpp_data, "steam_appid": steam_appid})
+                return 0
+
+        class StubNrbf:
+            pass
+
+        with mock.patch.object(locate, "radical_tools", return_value=REPO), \
+                mock.patch.dict(sys.modules, {"common": StubCommon, "nrbf": StubNrbf}):
+            spec = importlib.util.spec_from_file_location(mod_name, REPO / rel_path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        return mod, seen
+
+    def test_run_levels_steam_appid(self):
+        mod, seen = self.load_with_stub_common("coverage/run_levels.py", "t2d_cov_run_levels")
+        work = fresh("cov-run-levels")
+        shipped = mock.Mock(exe=Path("e"), game="g", schemas=Path("s"), game_assembly=None, il2cpp_data=None)
+        recovered = mock.Mock(exe=Path("e"), game="g", schemas=Path("s"),
+                              game_assembly=Path("GA.dll"), il2cpp_data=Path("data"))
+        mod.run_radical(shipped, work, 10, {})
+        mod.run_radical(recovered, work, 10, {})
+        self.assertEqual(seen[0]["steam_appid"], 1718460)
+        self.assertIsNone(seen[1]["steam_appid"])
+
+    def test_save_test_steam_appid(self):
+        mod, seen = self.load_with_stub_common("coverage/save_test.py", "t2d_cov_save_test")
+        work = fresh("cov-save-test")
+        shipped = mock.Mock(exe=Path("e"), game="g", schemas=Path("s"), game_assembly=None, il2cpp_data=None)
+        recovered = mock.Mock(exe=Path("e"), game="g", schemas=Path("s"),
+                              game_assembly=Path("GA.dll"), il2cpp_data=Path("data"))
+        mod.run(shipped, work, "# script\n", [10], 20)
+        mod.run(recovered, work, "# script\n", [10], 20)
+        self.assertEqual(seen[0]["steam_appid"], 1718460)
+        self.assertIsNone(seen[1]["steam_appid"])
+
+    def test_harness_cases_steam_appid(self):
+        mod, seen = self.load_with_stub_common("coverage/harness_cases.py", "t2d_cov_harness_cases")
+        out = fresh("cov-harness")
+        with mock.patch.object(mod, "CASES", {"allowed": "frame 30 call X Y\n"}), \
+                mock.patch.object(sys, "argv", ["harness_cases.py", "--out", str(out)]), \
+                mock.patch("sys.stdout"):
+            mod.main()
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["steam_appid"], 1718460)
 
 
 if __name__ == "__main__":
