@@ -648,6 +648,55 @@ The fix needs no change to T2D's assets: no re-encode, no list of clips. Its sou
 
 **radical#38's start-up** (radical#38 added a lock per wrapper bind, about 155,000 at T2D's start). The same session, one title run each, T2D at `3ffb592` with the format 6 pack: Radical `1cadab0` (before #38) frame 0 at 15.4 s and frame 100 at 22.8 s (`-004751-`); `9bfa482` (#38) 15.3 and 22.7 s (`-004930-`). No cost shows, within one run each.
 
+### Priming: preloadAudioData (2026-12-01)
+
+After radical#40 a first play could start up to 107 ms after its `Play` ("First plays", above). Radical's `audio/preload` (xob0t/radical#42) honours Unity's `preloadAudioData` on streaming clips. The mixer's loader reads their header and start ahead of any play, at low priority, from 1 s after the audio engine starts. A stream whose start is in memory opens at the next DSP block, not held for the streams that play. Radical's `docs/vita-game.md` ("Priming") has the design.
+
+**What T2D's clips have set** (radical-dump, typed, the three asset files): all 930 are streaming, none has `loadInBackground`, and 841 have `preloadAudioData`:
+
+| | clips | length p50 / max | banks |
+|---|---|---|---|
+| PCM16, `preloadAudioData` (the sound effects) | 835 | 0.69 / 14.9 s | 179.2 MiB |
+| Vorbis, `preloadAudioData` (ambiences) | 6 | 53.0 / 110.0 s | 11.8 MiB |
+| Vorbis, no `preloadAudioData` (music) | 89 | 53.9 / 287.2 s | 302.5 MiB |
+
+So the port adds nothing: the data marks the sound effects, and the engine honours the flag. The cache's cap decides what keeps its start: primes keep at most 4 of the read-ahead's 8 MiB, 16 KiB each, the shortest clips first. That is 257 clips, up to 0.45 s long, and the other 584 keep their header. Level 1's footsteps, shell casings and text prompts keep their start. Its gunshots (`sarah_connor_hand_gun_array_*`, 1.0 s, about 537th by length), cursors and robot sounds keep their header, so their first play is one read of the card. A port list putting those first would move them into the 257, but the measured delays below don't call for one.
+
+**The A/B** (.139, 04:28-04:53, interleaved, each run in the console's lock alone; 444 MHz, `RADICAL_FIXED_DT=1`, the shader cache kept, the format 7 pack in `texture-pack-f7`, no trace; `RADICAL_AUDIO_STARTS=1`, whose lines are written at shutdown). Both VPKs are this repo's main package (#15) built against Radical main `c6dcd54` (radical#41). "Main" adds only the start records (Radical `af489c1`); "change" is `7330e3b`. Every run passed (`RESULT exit 0` after every frame) with 0 underruns. Runs: level main `20261201-042836-console` and `-043504-`, change `-043044-` and `-043927-`; title main `-044351-`, change `-044736-`; level, the change with `RADICAL_AUDIO_PRIME=0`, `-045100-`.
+
+Delay from a `Play` (or its scheduled time) to the voice's first sample, p50 / p95 / max in ms. The DSP block is 21.3 ms, so the figures are whole blocks.
+
+| | main | change | change, priming off |
+|---|---|---|---|
+| Level 1, sound effects' first plays (37-38 a run) | 21 / 21 / 64; 21 / 64 / 64 | 0 / 43 / 64; 0 / 21 / 64 | 21 / 43 / 64 |
+| Of those, the ones whose start was primed (16 a run) | | 0 / 0 / 21; 0 / 0 / 0 | |
+| Level 1, music's first plays (8) | 43 / 107 / 107 (both) | 43 / 64 / 64 (both) | 43 / 85 / 85 |
+| Level 1, later plays (79-80) | 0 / 0 / 21; 0 / 21 / 21 | 0 / 21 / 21 (both) | 0 / 21 / 21 |
+| Title, sound effects' first plays (12) | 21 / 21 / 107 | 21 / 21 / 64 | |
+| Title, music's first plays (3) | 64 / 107 / 107 | 43 / 43 / 43 | |
+
+| | main | change |
+|---|---|---|
+| Level 1, frames 100-3999: work p50 / p99 / max | 16.47 / 16.57 / 101.8; 16.47 / 16.57 / 103.0 | 16.47 / 16.61 / 113.5; 16.47 / 16.66 / 112.8 |
+| Level 1, playing (3000-3699): p99 / max | 16.59 / 33.1; 16.58 / 33.0 | 16.63 / 31.9; 16.61 / 31.6 |
+| Level 1, frames over 50 ms | 5; 6 | 6; 6 |
+| Level 1, worst frames | 2939 102, 1520 100, 2670 70; 1520 103, 2939 95, 3700 72 | 2939 114, 1520 101, 2670 75; 1520 113, 2939 99, 2670 78 |
+| Frames 392 / 393 (level) | 17 / 58; 20 / 58 | 18 / 59; 19 / 64 |
+| Title, frames 100-2399: p99 / max | 19.38 / 147.5 (frame 393's pages, 144 ms) | 20.08 / 62.0 |
+| Start-up, frame 0 / frame 100 | level 15.0 / 22.0, 15.7 / 23.0; title 14.4 / 21.6 s | level 14.6 / 21.5, 14.4 / 21.3; title 14.5 / 21.5 s |
+| C heap peak used / taken (level) | 149.6 / 159.3, 149.6 / 159.6 MiB | 153.2 / 163.7, 153.2 / 164.0 MiB |
+| GC heap, CDRAM, LPDDR (level); kernel user free, lowest | 28.7, 34.8-35.1, 10.0 MiB; 77 MiB | the same |
+| Primes | | 840 queued, 835-836 read (257 keeping their start, 4.00 MiB), 4-5 read for a play first; the loader's reads 6.1-6.7 s, its waits 4.0 s |
+
+- **Sound effects start on time.** A primed one starts at the next block (0 ms, once 21). The rest start within one block (p50 0), or two when the card is busy (43 ms: `computer_shutdown`, `sarah_punch_array_*`). The 64 ms left is `metal_hit`, played with the attract sequence's first sound as the audio engine starts (frame 392), before anything can be primed; main has it too.
+- **The music** isn't primed (no `preloadAudioData`), but no longer waits for the streams that play to be half full: 107 → 64 ms.
+- **Priming off** (the cached-open change alone) leaves first plays as main's, since no first play's start is in memory then. Priming is what moves them.
+- **Frames.** Work p50 and p99 are main's, within the runs' spread. The worst frames are the same frames, the game's level start (2939) and page reads (1520, 2425, 2670), with the same spread on both sides. Start-up is the same: nothing is read at a clip's load.
+- **The heap**: 3.6 MiB more used (the 4 MiB of primed starts, and the 841 clips' data made at the start instead of at their first play), 4.4 MiB more taken.
+- **Before the fixes** (Radical `16a96b5`, an earlier session, 02:48-03:03): priming started with the engine in frame 392. The engine's start took 71-73 ms against 18-20, from making the 841 clips' data in one go, and frame 393's page reads were 8-20 ms slower. The clips' data is now made at the frames' ends (0.5 ms a frame), from 1 s after the engine's start, and primes wait for 50 ms of quiet after the main thread's page reads. A session after the first fix (03:20-03:32, before radical#41) still had frame 393 4-8 ms slower, which the 1 s delay addressed. The figures above are on main with radical#41.
+- **On Vita3K** (green, instance 44, the change, level 1, `work/vita/emu/20261201-022903-i44`): `RESULT exit 0` after 4,000 frames, 0 underruns, playing p50 16.41 / p99 17.88 ms; 837 clips primed. Sound effects' first plays 0 / 21 / 85 ms (85: the engine's start).
+- **On PC** (hidden, the recovered build, Radical main `c6dcd54` against the change): the title (1,500 frames) and `t2d-level1-pause.txt` (3,100 frames) to a WAV are byte-identical, and their 18 shots too. Frame-driven runs don't prime.
+
 ### Frame hitches (2026-12-01)
 
 After the format 7 pack and the first-play work (radical#40), the console's worst frames were log writes, frame 393, the attract sequence's frames every 72 frames, frame 2939 and the page reads at scene cuts. Radical's `vita/hitches` (radical#41) timed them (its `docs/vita-game.md`, "Frame hitches on a console") and fixed the engine's part:
