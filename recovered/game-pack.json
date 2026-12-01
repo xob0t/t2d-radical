@@ -30,7 +30,7 @@
     "title": "T2D: NO FATE (Radical)",
     "data": "ux0:radical-data/t2d/Data",
     "platform": "WindowsPlayer",
-    "texture_pack": "ux0:radical-data/t2d/texture-pack-f7/manifest.bin",
+    "texture_pack": "ux0:radical-data/t2d/texture-pack-f8/manifest.bin",
     "gc_time_slice_ms": 3
   },
   "gate": "gate.txt",
@@ -38,7 +38,7 @@
     {
       "name": "Assembly-CSharp",
       "rules": "*",
-      "passes": ["Platform"],
+      "passes": ["Platform", "ScenePreload"],
       "forbid": ["Steamworks"],
       "forbid_native": ["steam_api"]
     },

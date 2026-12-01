@@ -18,7 +18,7 @@ lists, and sends nothing.
 The texture pack (docs/atlas-repack.md; Radical's docs/texture-pack.md): the manifest tools/atlas-repack/pack.py
 wrote (work/texture-pack/rgba4444/manifest.bin by default) and the files it lists (format 7: its container, pages.bin;
 before: a file a page), and nothing else, go to the folder of the pack's vita.texture_pack
-(ux0:radical-data/t2d/texture-pack-f7), the manifest under that path's file name. The game host opens it from there
+(ux0:radical-data/t2d/texture-pack-f8), the manifest under that path's file name. The game host opens it from there
 (radical-game.txt's texture_pack). The manifest is read once: the files to send are the ones those bytes list, the
 SHA-256 of those bytes is what the manifest file must still have when it is sent (and on green), and the pack's
 report.json must record that SHA-256 (manifest_sha256) and name the build the ownership check just passed. The manifest
@@ -57,7 +57,7 @@ Nothing goes into a repository. The game folder is only read. green is shared: t
 no instance's run deletes.
 
 On a PS Vita console (--console HOST, the console's address, with no default): the same destinations
-(ux0:radical-data/t2d/Data, ux0:radical-data/typetrees, ux0:radical-data/t2d/texture-pack-f7), the same checks, over
+(ux0:radical-data/t2d/Data, ux0:radical-data/typetrees, ux0:radical-data/t2d/texture-pack-f8), the same checks, over
 vitacompanion's FTP, with Radical's console tools (tools/vita-console: device.py and its console agent).
 - The host and its lock: Radical's device.py drives only 192.168.1.139 and binds it to its own lock file
   (~/.t3/vita-device.lock); 192.168.1.151, or a typo, stops this before any lock is taken. Each part (the data, the

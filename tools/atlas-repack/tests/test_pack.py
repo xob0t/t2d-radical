@@ -76,9 +76,10 @@ PASSES = [(bytes([1]) * 32, bytes([2]) * 32, bytes([4]) * 32, bytes([5]) * 32, p
            programs.SAMPLES_UV0 | programs.ZERO_INDEPENDENT, 15, '_Color')]
 
 
-def write(out, decoded, rects, fmt, border=1, codec='lz4', how='groups'):
+def write(out, decoded, rects, fmt, border=1, codec='lz4', how='groups', scene_keys=None):
     pngs = {k: bytes([k]) * 100 for k in decoded}  # stand-ins for the PNG bytes: only their size and SHA-256 are written
-    pages, _stored = pack.write_pack(out, rects, decoded, pngs, fmt, PAGE, border, PASSES, codec=codec, how=how)
+    pages, _stored = pack.write_pack(out, rects, decoded, pngs, fmt, PAGE, border, PASSES, codec=codec, how=how,
+                                     scene_keys=scene_keys)
     return pages
 
 
@@ -206,8 +207,8 @@ class Manifest(unittest.TestCase):
         want = {}
         for r in rects:
             want.setdefault(r['key'], set()).add(r['page'])
-        self.assertEqual(sorted(tuple(ps) for _name, ps in got_groups), sorted(tuple(sorted(ps)) for ps in want.values()))
-        self.assertTrue(all(name.startswith('set-') for name, _ in got_groups))
+        self.assertEqual(sorted(tuple(ps) for _name, ps, _flags in got_groups), sorted(tuple(sorted(ps)) for ps in want.values()))
+        self.assertTrue(all(name.startswith('set-') for name, _, _ in got_groups))
 
     def test_source_identity(self):
         """report.json's source_identity (radical#37's review, finding 2): each source's size, SHA-256 and XXH3-128
@@ -242,12 +243,44 @@ class Manifest(unittest.TestCase):
         out = fresh('groups')
         write(out, decoded, rects, 'rgba8')
         groups = pack.read_manifest((out / pack.MANIFEST).read_bytes())[3]
-        self.assertEqual([name for name, _ in groups], ['shared', 'set-0', 'set-1', 'lang-JP'])
-        for (name, ps), r in zip(groups, rects):
+        self.assertEqual([name for name, _, _ in groups], ['shared', 'set-0', 'set-1', 'lang-JP'])
+        self.assertEqual({f for _, _, f in groups}, {0})
+        for (name, ps, _f), r in zip(groups, rects):
             self.assertIn(r['page'], ps, name)
         # The unreached frame's page is in a group only if it shares it with a reached frame.
         unreached = rects[4]['page']
-        self.assertEqual(any(unreached in ps for _, ps in groups), any(r['page'] == unreached for r in rects[:4]))
+        self.assertEqual(any(unreached in ps for _, ps, _ in groups), any(r['page'] == unreached for r in rects[:4]))
+
+    def test_named_groups(self):
+        # One named group per scene key (app:, level:, map:; not others), the pages of every scene with it, the
+        # pages fewer scenes draw first; after the draw groups, and the container laid out as without them.
+        decoded, _ = synthetic(seed=4, packs=1, rects=0)
+        scenes = [{0}, {0, 1}, {1}, {1, 2}, {2}]
+        rects = [{'k': 0, 'x': 10 + 90 * i, 'y': 10 + 120 * (i % 2), 'w': 8, 'h': 8, 'key': (1, tuple(sorted(sc))),
+                  'scenes': sc} for i, sc in enumerate(scenes)]
+        keys = [['app:Title', 'level:3'], ['map:7', 'other:1'], ['app:Title']]
+        out, plain = fresh('named'), fresh('named-plain')
+        mine = [dict(r) for r in rects]
+        written = write(out, decoded, mine, 'rgba8', scene_keys=keys)
+        write(plain, decoded, [dict(r) for r in rects], 'rgba8')
+        groups = pack.read_manifest((out / pack.MANIFEST).read_bytes())[3]
+        draw = [g for g in groups if g[2] == 0]
+        named = {g[0]: g[1] for g in groups if g[2] == pack.GROUP_NAMED}
+        self.assertEqual(draw, pack.read_manifest((plain / pack.MANIFEST).read_bytes())[3])
+        self.assertEqual(groups[: len(draw)], draw)
+        self.assertEqual(sorted(named), ['app:Title', 'level:3', 'map:7'])
+
+        def pages_of(ks):
+            return {mine[i]['page'] for i, sc in enumerate(scenes) if sc & ks}
+
+        self.assertEqual(set(named['app:Title']), pages_of({0, 2}))
+        self.assertEqual(set(named['level:3']), pages_of({0}))
+        self.assertEqual(set(named['map:7']), pages_of({1}))
+        nscenes = [len(set().union(*[r['scenes'] for r in pg.rects])) for pg in written]
+        for ps in named.values():
+            self.assertEqual(len(ps), len(set(ps)))
+            self.assertEqual([nscenes[p] for p in ps], sorted(nscenes[p] for p in ps))
+        self.assertEqual((out / pack.CONTAINER).read_bytes(), (plain / pack.CONTAINER).read_bytes())
 
     def test_check_catches_a_changed_texel_in_a_rect_and_in_a_border(self):
         decoded, _ = synthetic(seed=5, packs=1, rects=0)
@@ -274,7 +307,7 @@ class Manifest(unittest.TestCase):
         pages, _p, _s, groups, _c = pack.read_manifest((out / pack.MANIFEST).read_bytes())
         offset = {p: pages[p][1] for p in range(len(pages))}
         placed = set()
-        for _name, members in groups:
+        for _name, members, _flags in groups:
             new = [p for p in members if p not in placed]
             spans = [(offset[p], offset[p] + pages[p][8]) for p in new]
             self.assertEqual(spans, sorted(spans))

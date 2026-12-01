@@ -376,7 +376,7 @@ class Formats(unittest.TestCase):
         pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))["vita"]["texture_pack"]
         remote, _ = stage.texture_pack_remote(pack)
         self.assertEqual((stage.console_path(remote), stage.endpoint_format(remote)),
-                         ("ux0:radical-data/t2d/texture-pack-f7", 7))
+                         ("ux0:radical-data/t2d/texture-pack-f8", 8))
 
     def test_engine_checks(self):
         # A 3x1 page (6 bytes of RGBA 4444: 3 x 1 x 2), whose byte count is right but whose side isn't a power of
