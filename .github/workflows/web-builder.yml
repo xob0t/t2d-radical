@@ -1,0 +1,96 @@
+# Tests the T2D browser VPK builder against Radical's tools/web-builder and publishes the clean static UI
+# preview (no game data, recovered code, or Unity libil2cpp) to GitHub Pages on pushes to main or manual runs.
+name: Web builder
+
+on:
+  push:
+    branches: ['main']
+    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py', 'tools/atlas-repack/**',
+            'recovered/tests/test_web_builder.py', '.github/workflows/web-builder.yml']
+  pull_request:
+    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py', 'tools/atlas-repack/**',
+            'recovered/tests/test_web_builder.py', '.github/workflows/web-builder.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout t2d-radical
+        uses: actions/checkout@v4
+        with:
+          path: t2d-radical
+
+      - name: Checkout radical
+        uses: actions/checkout@v4
+        with:
+          repository: xob0t/radical
+          path: radical
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Python test dependencies
+        run: python -m pip install --upgrade pip -r t2d-radical/tools/atlas-repack/requirements.txt dnfile
+
+      - name: Run Radical web-builder tests
+        working-directory: radical
+        run: |
+          python -I -B -m unittest discover -v -s tools/web-builder/tests
+          node --check tools/web-builder/zip_stream.js
+          node --check tools/web-builder/worker_helpers.js
+
+      - name: Run T2D web-builder and atlas-repack tests
+        working-directory: t2d-radical
+        env:
+          RADICAL_ROOT: ${{ github.workspace }}/radical
+        run: |
+          python -I -B -m unittest discover -v -s recovered/tests -p test_web_builder.py
+          python -I -B -m unittest discover -s tools/atlas-repack/tests
+          node --check web/app.js
+          node --check web/worker.js
+
+      - name: Assemble clean static UI preview
+        run: |
+          mkdir -p site/web site/livearea site/recovered site/tools/atlas-repack site/tools/texture-pack site/tools/web-builder
+          cp -r t2d-radical/web/. site/web/
+          rm -rf site/web/base site/web/__pycache__
+          cp radical/tools/web-builder/zip_stream.js site/web/zip_stream.js
+          cp radical/tools/web-builder/worker_helpers.js site/web/worker_helpers.js
+          cp radical/tools/web-builder/livearea.py site/tools/web-builder/livearea.py
+          cp radical/tools/texture-pack/manifest.py site/tools/texture-pack/manifest.py
+          cp t2d-radical/recovered/game-pack.json site/recovered/game-pack.json
+          cp t2d-radical/tools/port.py site/tools/port.py
+          cp t2d-radical/tools/atlas-repack/packs.py t2d-radical/tools/atlas-repack/pack.py site/tools/atlas-repack/
+          python -I -c "import sys; sys.path.insert(0, 'radical/tools/web-builder'); import livearea; open('site/livearea/template.xml', 'w', encoding='utf-8').write(livearea.TEMPLATE_XML)"
+          printf '<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n' > site/index.html
+          touch site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}web/
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
