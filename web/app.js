@@ -18,15 +18,19 @@ const REQUIRED_DATA_FILES = [
 
 // Prebuilt base files staged by scripts/vita/stage_web.py (via Radical's tools/web-builder/export_base.py).
 // Every entry is a path inside web/base/ whose size and SHA-256 are verified against the pinned base-manifest.json.
-const BASE_VPK_ENTRIES = [
+// Clean-room dn2cpp builds ship zero Unity il2cpp_data/ files; legacy il2cpp builds include IL2CPP_BASE_VPK_ENTRIES.
+const CORE_BASE_VPK_ENTRIES = [
   ['eboot.bin', 'eboot.bin'],
   ['sce_sys/param.sfo', 'param.sfo'],
   ['sce_sys/livearea/contents/template.xml', 'template.xml'],
   ['radical-game.txt', 'radical-game.txt'],
-  ['il2cpp_data/Metadata/global-metadata.dat', 'il2cpp_data/Metadata/global-metadata.dat'],
-  ['il2cpp_data/Resources/mscorlib.dll-resources.dat', 'il2cpp_data/Resources/mscorlib.dll-resources.dat'],
   ['typetrees/6000.0.60f1.bin', 'typetrees/6000.0.60f1.bin'],
   ['typetrees/6000.0.51f1.bin', 'typetrees/6000.0.51f1.bin'],
+];
+
+const IL2CPP_BASE_VPK_ENTRIES = [
+  ['il2cpp_data/Metadata/global-metadata.dat', 'il2cpp_data/Metadata/global-metadata.dat'],
+  ['il2cpp_data/Resources/mscorlib.dll-resources.dat', 'il2cpp_data/Resources/mscorlib.dll-resources.dat'],
 ];
 
 const WORKER_BASE_FILES = ['frametable.json.gz', 'scenes.json', 'passes.json'];
@@ -327,13 +331,25 @@ async function loadPinnedBaseManifest() {
     }
     files[entry.path] = { size: entry.size, sha256: entry.sha256 };
   }
-  for (const [, rel] of BASE_VPK_ENTRIES) {
+  const aotBackend = manifest.aot_backend || (prov && prov.aot_backend) || 'il2cpp';
+  if (aotBackend !== 'il2cpp' && aotBackend !== 'dn2cpp') {
+    throw new Error(`base/base-manifest.json names unsupported AOT backend "${aotBackend}".`);
+  }
+  const vpkEntries = aotBackend === 'dn2cpp'
+    ? CORE_BASE_VPK_ENTRIES
+    : [...CORE_BASE_VPK_ENTRIES, ...IL2CPP_BASE_VPK_ENTRIES];
+  for (const [, rel] of vpkEntries) {
     if (!files[rel]) throw new Error(`base/base-manifest.json does not list ${rel}.`);
+  }
+  if (aotBackend === 'dn2cpp' && Object.keys(files).some((p) => p.startsWith('il2cpp_data/'))) {
+    throw new Error('base/base-manifest.json for dn2cpp must not contain Unity il2cpp_data/ files.');
   }
   for (const rel of WORKER_BASE_FILES) {
     if (!files[rel]) throw new Error(`base/base-manifest.json does not list ${rel}.`);
   }
   return {
+    aotBackend,
+    vpkEntries,
     build: manifest.build,
     titleId: manifest.title_id,
     vpkSha256: prov.vpk_sha256,
@@ -370,7 +386,10 @@ async function startFromEntries(rootName, fileEntries) {
   }
 
   const dataTotal = scanned.dataFiles.reduce((acc, f) => acc + f.file.size, 0);
-  ui.log.push(`Base manifest: ${pinnedBase.titleId} (VPK ${pinnedBase.vpkSha256.slice(0, 12)}..., Radical ${pinnedBase.radicalSources.slice(0, 12)}...)`);
+  const runtimeLabel = pinnedBase.aotBackend === 'dn2cpp'
+    ? 'dn2cpp (MIT clean-room, zero Unity libil2cpp)'
+    : 'il2cpp';
+  ui.log.push(`Base manifest: ${pinnedBase.titleId} · ${runtimeLabel} (VPK ${pinnedBase.vpkSha256.slice(0, 12)}..., Radical ${pinnedBase.radicalSources.slice(0, 12)}...)`);
   ui.log.push(`Folder "${rootName}": ${scanned.dataFiles.length} data files (${MB(dataTotal)})`);
   ui.note = ['', 'Verifying Steam build SHA-256...'];
   render();
@@ -424,7 +443,7 @@ async function startFromEntries(rootName, fileEntries) {
     }
     ui.artifacts = converted;
     ui.summary = summary;
-    const baseTotal = BASE_VPK_ENTRIES.reduce((acc, [, rel]) => acc + pinnedBase.files[rel].size, 0);
+    const baseTotal = pinnedBase.vpkEntries.reduce((acc, [, rel]) => acc + pinnedBase.files[rel].size, 0);
     const estBytes = dataTotal + summary.pages_bytes + summary.manifest_bytes + baseTotal;
     Object.assign(ui, {
       state: 'ready',
@@ -491,9 +510,10 @@ async function saveVpk() {
     const zip = new ZipStreamWriter(writable);
 
     // 1. Prebuilt base files, each size- and SHA-256-verified against the pinned baseManifest
-    for (let i = 0; i < BASE_VPK_ENTRIES.length; i++) {
-      const [dst, rel] = BASE_VPK_ENTRIES[i];
-      ui.step = [0.02 + 0.08 * (i / BASE_VPK_ENTRIES.length), `Adding ${dst}`];
+    const baseEntries = ui.baseManifest.vpkEntries;
+    for (let i = 0; i < baseEntries.length; i++) {
+      const [dst, rel] = baseEntries[i];
+      ui.step = [0.02 + 0.08 * (i / baseEntries.length), `Adding ${dst}`];
       render();
       const bytes = await fetchVerifiedBase(rel, ui.baseManifest);
       await zip.addBytes(dst, bytes);

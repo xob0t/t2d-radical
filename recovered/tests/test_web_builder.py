@@ -347,8 +347,8 @@ class WebBuilderTests(unittest.TestCase):
                 if has_trns:
                     self.assertIn('transparency', im.info, fname)
 
-    def _make_fake_repo_and_vpk(self, build_name='Steam build 24040403'):
-        fake_repo = self.tmp / 'repo'
+    def _make_fake_repo_and_vpk(self, build_name='Steam build 24040403', backend='il2cpp'):
+        fake_repo = self.tmp / f'repo-{backend}'
         (fake_repo / 'work').mkdir(parents=True)
         shutil.copytree(REPO / 'web', fake_repo / 'web', ignore=shutil.ignore_patterns('base', '__pycache__'))
         shutil.copytree(REPO / 'tools', fake_repo / 'tools', ignore=shutil.ignore_patterns('__pycache__'))
@@ -381,7 +381,8 @@ class WebBuilderTests(unittest.TestCase):
         rec_path.write_bytes(rec_bytes)
         rec_sha = _sha(rec_bytes)
 
-        pkg_dir = fake_repo / 'work' / 'recovered-build' / 'armv7'
+        pkg_name = 'armv7-dn2cpp' if backend == 'dn2cpp' else 'armv7'
+        pkg_dir = fake_repo / 'work' / 'recovered-build' / pkg_name
         vpk_dir = pkg_dir / 'vpk'
         vpk_dir.mkdir(parents=True)
         bi = {
@@ -390,6 +391,7 @@ class WebBuilderTests(unittest.TestCase):
             'game_build': build_name,
             'arch': 'armv7',
             'config': 'Release',
+            'backend': backend,
             'vita': {'title_id': 'TNFR00001', 'title': 'T2D: NO FATE (Radical)', 'platform': 'WindowsPlayer'},
             'provenance': {'recover': rec_sha},
         }
@@ -401,6 +403,7 @@ class WebBuilderTests(unittest.TestCase):
             'stage': 'package',
             'arch': 'armv7',
             'config': 'Release',
+            'backend': backend,
             'pack': {'name': loaded.name, 'digest': loaded.digest},
             'outputs': {'build-info.json': _sha(bi_bytes)},
         }
@@ -411,13 +414,15 @@ class WebBuilderTests(unittest.TestCase):
         with zipfile.ZipFile(vpk_path, 'w') as zf:
             zf.writestr('eboot.bin', b'EBOOT')
             zf.writestr('sce_sys/param.sfo', _make_sfo([('TITLE_ID', 'TNFR00001'), ('TITLE', 'T2D')]))
-            zf.writestr('il2cpp_data/Metadata/global-metadata.dat', b'META')
-            zf.writestr('il2cpp_data/Resources/mscorlib.dll-resources.dat', b'RES')
+            if backend == 'il2cpp':
+                zf.writestr('il2cpp_data/Metadata/global-metadata.dat', b'META')
+                zf.writestr('il2cpp_data/Resources/mscorlib.dll-resources.dat', b'RES')
         vpk_rec = {
             'format': 1,
             'stage': 'vpk',
             'arch': 'armv7',
             'config': 'Release',
+            'backend': backend,
             'pack': {'name': loaded.name, 'digest': loaded.digest},
             'after': _sha(pkg_rec_bytes),
             'toolchain': {'radical_sources': 'e' * 64},
@@ -426,11 +431,11 @@ class WebBuilderTests(unittest.TestCase):
         }
         (vpk_dir / 'provenance.json').write_text(json.dumps(vpk_rec), encoding='utf-8')
 
-        schemas = self.tmp / 'typetrees'
+        schemas = self.tmp / f'typetrees-{backend}'
         schemas.mkdir()
         (schemas / '6000.0.60f1.bin').write_bytes(b'SCHEMA60')
         (schemas / '6000.0.51f1.bin').write_bytes(b'SCHEMA51')
-        scenes = self.tmp / 'scenes.json'
+        scenes = self.tmp / f'scenes-{backend}.json'
         scenes.write_text('{"scenes": [], "images": {}}', encoding='utf-8')
         return fake_repo, vpk_path, rec_path, schemas, scenes
 
@@ -535,6 +540,39 @@ class WebBuilderTests(unittest.TestCase):
         # CLI-only modules must NOT be shipped into the browser site.
         for cli_only in ('tools/atlas-repack/il.py', 'tools/atlas-repack/frametable.py'):
             self.assertFalse((site / cli_only).exists(), f'CLI-only script should not be staged: {cli_only}')
+
+    def test_stage_site_dn2cpp_zero_unity(self):
+        build_name = 'Steam build 24040403'
+        fake_repo, vpk_path, rec_path, schemas, scenes = self._make_fake_repo_and_vpk(build_name, backend='dn2cpp')
+        passes = _pinned_passes(build_name)
+        rec_sha = _sha(rec_path.read_bytes())
+
+        orig_read = stage_web.frametable.read
+        stage_web.frametable.read = lambda _data, log=None: {
+            'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
+        }
+        try:
+            site = fake_repo / 'work' / 'web-site'
+            info = stage_web.stage_site(
+                site, vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                RADICAL, version='dn2cpp-1', repo=fake_repo, require_current_radical=False,
+                recover_record_sha256=rec_sha,
+            )
+        finally:
+            stage_web.frametable.read = orig_read
+
+        self.assertEqual(info['aot_backend'], 'dn2cpp')
+        self.assertFalse((site / 'web' / 'base' / 'il2cpp_data').exists())
+        manifest_doc = json.loads((site / 'web' / 'base' / 'base-manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest_doc['aot_backend'], 'dn2cpp')
+        by_path = {e['path']: e for e in manifest_doc['files']}
+        self.assertFalse(any(p.startswith('il2cpp_data/') for p in by_path))
+        for rel in (
+            'eboot.bin', 'param.sfo', 'template.xml', 'radical-game.txt',
+            'typetrees/6000.0.60f1.bin', 'typetrees/6000.0.51f1.bin',
+            'frametable.json.gz', 'scenes.json', 'passes.json',
+        ):
+            self.assertIn(rel, by_path, f'base-manifest.json missing {rel}')
 
 
 if __name__ == '__main__':

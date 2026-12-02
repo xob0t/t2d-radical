@@ -57,9 +57,16 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import locate  # noqa: E402
 
+AOT_BACKENDS = ("il2cpp", "dn2cpp")
 VPK = locate.WORK / "recovered-build" / "armv7" / "vpk" / "radical_vita_game.vpk"
 TEXTURE_PACK = locate.WORK / "texture-pack" / "rgba4444" / "manifest.bin"  # tools/atlas-repack/pack.py's default
-OWNED = ("arch", "game")  # this wrapper's options: never forwarded
+OWNED = ("arch", "game", "backend")  # this wrapper's options: never forwarded
+
+
+def vpk_path(backend="il2cpp"):
+    if backend == "dn2cpp":
+        return locate.WORK / "recovered-build" / "armv7-dn2cpp" / "vpk" / "radical_vita_game.vpk"
+    return VPK
 
 
 def owned(args):
@@ -83,7 +90,9 @@ def build(a, rest):
     radical = locate.radical(needs=("pipeline", "vita_target", "texture_pack"),
                              exe=not a.no_stage and not a.no_texture_pack)
     game = ["--game", a.game] if a.game else []
-    cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"] + game + list(a.stages) + rest
+    backend = getattr(a, "backend", "il2cpp") or "il2cpp"
+    backend_args = ["--backend", backend] if backend != "il2cpp" else []
+    cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"] + backend_args + game + list(a.stages) + rest
     rc = subprocess.run(cmd).returncode
     if rc != 0:
         sys.exit(rc)
@@ -105,13 +114,14 @@ def pack_command(radical, game):
             "--radical", str(radical), "--out", str(TEXTURE_PACK.parent)] + game
 
 
-def run_console(a, radical):
+def run_console(a, radical, vpk=None):
     """--run --console HOST: Radical's tools/vita-console/run.py on the console, inside its lock (rubinite-vita's
     lock.py run vita-device). The host pins the texture pack staged there by its manifest's SHA-256."""
     tool = radical / "tools" / "vita-console" / "run.py"
     if not tool.is_file():
         sys.exit(f"{radical} has no tools/vita-console/run.py: running on a console needs Radical's console tools")
-    cmd = [sys.executable, "-I", str(tool), "--host", a.console, "game", "--vpk", str(VPK),
+    vpk_file = vpk if vpk is not None else vpk_path(getattr(a, "backend", "il2cpp") or "il2cpp")
+    cmd = [sys.executable, "-I", str(tool), "--host", a.console, "game", "--vpk", str(vpk_file),
            "--out", str(locate.WORK / "vita" / "console"), "--seconds", str(a.seconds)]
     if a.frames is not None:
         cmd += ["--frames", str(a.frames)]
@@ -130,14 +140,17 @@ def run_console(a, radical):
 
 def run(a):
     radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)
-    if not VPK.is_file():
-        sys.exit(f"no {VPK}: build it first (python -I scripts/vita/build.py)")
+    backend = getattr(a, "backend", "il2cpp") or "il2cpp"
+    vpk_file = vpk_path(backend)
+    if not vpk_file.is_file():
+        hint = f" --backend {backend}" if backend != "il2cpp" else ""
+        sys.exit(f"no {vpk_file}: build it first (python -I scripts/vita/build.py{hint})")
     if a.console:
-        return run_console(a, radical)
+        return run_console(a, radical, vpk=vpk_file)
     bash = shutil.which("bash")
     if not bash:
         sys.exit("no bash on PATH (Git Bash runs Radical's tools/recovered/vita_emu.sh)")
-    cmd = [bash, str(radical / "tools" / "recovered" / "vita_emu.sh"), "--vpk", str(VPK),
+    cmd = [bash, str(radical / "tools" / "recovered" / "vita_emu.sh"), "--vpk", str(vpk_file),
            "--out", str(locate.WORK / "vita" / "emu"), "--instance", str(a.instance), "--seconds", str(a.seconds)]
     if a.frames is not None:
         cmd += ["--frames", str(a.frames)]
@@ -152,7 +165,7 @@ def run(a):
         cmd.append("--clear-saves")
     stage = stage_data()
     # The pack the VPK itself names: a VPK built before a newer manifest format still holds the folder of its own.
-    hold = contextlib.nullcontext(None) if own_pack else stage.hold_texture_pack(vita_path=vpk_texture_pack(VPK))
+    hold = contextlib.nullcontext(None) if own_pack else stage.hold_texture_pack(vita_path=vpk_texture_pack(vpk_file))
     with hold as held:
         if held:
             cmd += ["--env", f"RADICAL_TEXTURE_PACK={held.manifest}", "--env", f"RADICAL_TEXTURE_PACK_SHA256={held.sha256}"]
@@ -192,6 +205,8 @@ def main(argv=None):
         args, rest = args[:i], args[i + 1:]
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     ap.add_argument("stages", nargs="*", help="recovered/build.py's stages (default: all, vpk included)")
+    ap.add_argument("--backend", choices=AOT_BACKENDS, default="il2cpp",
+                    help="AOT backend: il2cpp (default) or dn2cpp (clean-room MIT IL-to-C++17 + bdwgc)")
     ap.add_argument("--game", help="the T2D install (default: the pack's game.install)")
     ap.add_argument("--no-stage", action="store_true", help="don't build the texture pack or stage anything on green")
     ap.add_argument("--no-texture-pack", action="store_true",

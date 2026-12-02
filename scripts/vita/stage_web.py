@@ -225,6 +225,7 @@ def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, pa
         'frametable_rows': table['rows'],
         'passes': len(passes),
         'title_id': base_manifest['title_id'],
+        'aot_backend': base_manifest.get('aot_backend', 'il2cpp'),
         'version': ver,
     }
 
@@ -250,7 +251,9 @@ def _serve(site_dir, host='127.0.0.1', port_num=8080):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--out', default=str(DEFAULT_OUT), help='output subfolder under work/ (default work/web-site)')
-    ap.add_argument('--vpk', help='prebuilt radical_vita_game.vpk (default work/recovered-build/armv7/vpk/radical_vita_game.vpk)')
+    ap.add_argument('--backend', choices=('il2cpp', 'dn2cpp'), default='il2cpp',
+                    help='default VPK backend when --vpk is omitted (il2cpp or dn2cpp)')
+    ap.add_argument('--vpk', help='prebuilt radical_vita_game.vpk (default work/recovered-build/armv7[-dn2cpp]/vpk/radical_vita_game.vpk)')
     ap.add_argument('--asm', help='recover stage Assembly-CSharp.dll (default work/recovered/rewind/assemblies/Assembly-CSharp.dll)')
     ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install for build identity and shader probe checks')
     ap.add_argument('--radical', help='Radical checkout (validated via scripts/locate.py)')
@@ -269,7 +272,8 @@ def main():
     )
     export_base, _ = _load_radical_web_builder(radical)
 
-    vpk = Path(a.vpk) if a.vpk else REPO / 'work' / 'recovered-build' / 'armv7' / 'vpk' / 'radical_vita_game.vpk'
+    default_pkg = 'armv7-dn2cpp' if a.backend == 'dn2cpp' else 'armv7'
+    vpk = Path(a.vpk) if a.vpk else REPO / 'work' / 'recovered-build' / default_pkg / 'vpk' / 'radical_vita_game.vpk'
     schemas = Path(a.schemas) if a.schemas else radical / 'work' / 'typetrees'
     vita_port_dir = port.vita_port(a.vita_port)
     scenes = Path(a.scenes) if a.scenes else vita_port_dir / 'tools' / 'downgrade' / 'atlas' / 'scenes.json'
@@ -286,7 +290,8 @@ def main():
 
     print(f'Verified {build}; Assembly-CSharp.dll from {record_path}; {info["passes"]} probed shader passes', flush=True)
     print(f'Staged {info["files"]} files ({info["bytes"] / 1048576:.1f} MiB) into {info["out"]} '
-          f'(title {info["title_id"]}, version {info["version"]}, {info["frametable_rows"]} image rows)', flush=True)
+          f'(title {info["title_id"]}, backend {info["aot_backend"]}, version {info["version"]}, '
+          f'{info["frametable_rows"]} image rows)', flush=True)
 
     if a.serve is not None:
         _serve(info['out'], port_num=a.serve)
