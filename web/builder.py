@@ -105,7 +105,7 @@ def inspect(binary_path, metadata_path, game_pack_path=None):
     return {'ok': True, 'build': name, 'binary_sha256': bin_hash, 'metadata_sha256': meta_hash}
 
 
-def _load_passes(base_dir, build_name):
+def _load_passes(base_dir, build_name, expected_radical_sources=None):
     """Loads verified shader pass declarations exported by stage_web.py (from programs.read())."""
     path = Path(base_dir) / 'passes.json'
     if not path.is_file():
@@ -113,6 +113,15 @@ def _load_passes(base_dir, build_name):
     doc = json.loads(path.read_text(encoding='utf-8'))
     if doc.get('build') != build_name:
         raise ValueError(f'passes.json was probed for {doc.get("build")!r}, not {build_name!r}')
+    if expected_radical_sources is not None:
+        got_sources = doc.get('radical_sources')
+        if not isinstance(got_sources, str) or not HEX64_RE.fullmatch(got_sources):
+            raise ValueError('passes.json is missing a valid radical_sources digest')
+        if got_sources != expected_radical_sources:
+            raise ValueError(
+                f'passes.json radical_sources {got_sources[:12]}... does not match base-manifest '
+                f'{expected_radical_sources[:12]}...; reload the page and try again'
+            )
     items = doc.get('passes')
     if not isinstance(items, list) or not items:
         raise ValueError('passes.json contains no shader pass declarations')
@@ -425,7 +434,7 @@ def _load_pngs_from_resources(resources_assets_path):
 
 def build(resources_assets_path, base_dir, out_dir, build_name,
           log=print, progress=lambda value, label: None, page=256, border=1, open_pages=8,
-          global_frac=0.5, codec='lz4', how='groups'):
+          global_frac=0.5, codec='lz4', how='groups', expected_radical_sources=None):
     """Builds texture-pack-f8 (manifest.bin + pages.bin) and LiveArea PNGs into `out_dir`."""
     if log is print:
         stdout = sys.stdout
@@ -444,7 +453,7 @@ def build(resources_assets_path, base_dir, out_dir, build_name,
     table = _load_frametable(base_dir)
     scenes_path = Path(base_dir) / 'scenes.json'
     scenes_json = json.loads(scenes_path.read_text(encoding='utf-8'))
-    passes = _load_passes(base_dir, build_name)
+    passes = _load_passes(base_dir, build_name, expected_radical_sources=expected_radical_sources)
     log(f'Build: {build_name}; {table["rows"]} image rows, {len(scenes_json["scenes"])} scenes, {len(passes)} verified shader passes')
 
     progress(0.05, 'Extracting texture atlases')

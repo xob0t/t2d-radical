@@ -1,7 +1,7 @@
 // T2D Pyodide Web Worker. Generic Pyodide boot, WORKERFS mounting and RPC dispatch come from
 // Radical's tools/web-builder/worker_helpers.js (staged alongside this file).
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
-import { bindWorkerApi, createPyodideRunner, mountFilesByRole } from './worker_helpers.js';
+import { bindWorkerApi, createPyodideRunner, downloadBytes, mountFilesByRole } from './worker_helpers.js';
 
 const OUT_DIR = '/out';
 const GENERATED_FILES = [
@@ -12,6 +12,8 @@ const GENERATED_FILES = [
   'startup.png',
   'pic0.png',
 ];
+const VERIFIED_BASE_FILES = ['frametable.json.gz', 'scenes.json', 'passes.json'];
+const MISSING_HINT = 'Run python -I scripts/vita/stage_web.py first.';
 
 const pythonReady = createPyodideRunner({
   loadPyodide,
@@ -26,14 +28,37 @@ const pythonReady = createPyodideRunner({
   ],
   baseFiles: {
     'game-pack.json': '../recovered/game-pack.json',
-    'frametable.json.gz': 'base/frametable.json.gz',
-    'scenes.json': 'base/scenes.json',
-    'passes.json': 'base/passes.json',
   },
   dirs: ['/py', '/base', OUT_DIR],
   initCode: 'import sys\nsys.path.insert(0, "/py")\nimport builder',
-  missingHint: 'Run python -I scripts/vita/stage_web.py first.',
+  missingHint: MISSING_HINT,
 });
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function fetchVerifiedBaseFiles(py, expectedBase) {
+  if (!expectedBase || !expectedBase.files || !expectedBase.radicalSources) {
+    throw new Error('Missing pinned base-manifest identity; reload the page and try again.');
+  }
+  for (const rel of VERIFIED_BASE_FILES) {
+    const spec = expectedBase.files[rel];
+    if (!spec || typeof spec.size !== 'number' || typeof spec.sha256 !== 'string') {
+      throw new Error(`base-manifest.json is missing ${rel}; re-stage the site.`);
+    }
+    const bytes = await downloadBytes(`base/${rel}`, MISSING_HINT);
+    if (bytes.byteLength !== spec.size) {
+      throw new Error(`base/${rel} changed size (${bytes.byteLength} != ${spec.size}); reload the page and retry.`);
+    }
+    const got = await sha256Hex(bytes);
+    if (got !== spec.sha256) {
+      throw new Error(`base/${rel} SHA-256 changed (${got.slice(0, 12)}... != ${spec.sha256.slice(0, 12)}...); reload the page and retry.`);
+    }
+    py.FS.writeFile(`/base/${rel}`, bytes);
+  }
+}
 
 let verifiedBuild = null;
 let mountedPaths = null;
@@ -56,11 +81,13 @@ bindWorkerApi({
     return verdict;
   },
 
-  async build() {
+  async build(expectedBase) {
     if (!verifiedBuild || !mountedPaths) {
       throw new Error('Select and verify the game folder first.');
     }
     const py = await pythonReady();
+    // Always fetch and verify T2D metadata against the pinned base-manifest snapshot for this build.
+    await fetchVerifiedBaseFiles(py, expectedBase);
     const summary = py.globals.get('builder')
       .build(
         mountedPaths.resourcesAssets,
@@ -69,6 +96,13 @@ bindWorkerApi({
         verifiedBuild,
         (text) => self.postMessage({ event: 'line', text }),
         (fraction, text) => self.postMessage({ event: 'step', fraction, text }),
+        256,
+        1,
+        8,
+        0.5,
+        'lz4',
+        'groups',
+        expectedBase.radicalSources,
       )
       .toJs({ dict_converter: Object.fromEntries });
 
@@ -83,6 +117,14 @@ bindWorkerApi({
       artifacts[name] = copy.buffer;
       transfer.push(copy.buffer);
     }
-    return { summary, artifacts, transfer };
+    return {
+      summary,
+      artifacts,
+      baseIdentity: {
+        vpkSha256: expectedBase.vpkSha256,
+        radicalSources: expectedBase.radicalSources,
+      },
+      transfer,
+    };
   },
 });

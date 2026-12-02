@@ -105,7 +105,8 @@ def serialize_passes(build_name, passes, radical_sources=None):
 
 
 def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, passes, scenes_path, schemas_dir,
-               radical_root, version=None, repo=REPO, require_current_radical=True, pack_env=None, pack_dir=None):
+               radical_root, version=None, repo=REPO, require_current_radical=True, pack_env=None, pack_dir=None,
+               recover_record_sha256=None):
     """Validates all inputs and atomically stages the complete browser builder site into `out_dir`."""
     export_base, radical_livearea = _load_radical_web_builder(radical_root)
     radical_root = Path(radical_root).resolve()
@@ -122,12 +123,17 @@ def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, pa
         forbidden.extend([rec_p, rec_p.parent])
     out = export_base.strict_inside_work(out_dir, work_root, forbidden_roots=forbidden)
 
+    # Require the recover provenance SHA-256 captured atomically when Assembly-CSharp.dll was verified.
+    if recover_record_sha256 is None:
+        raise export_base.ExportError('missing recover_record_sha256 from assembly verification')
+    if not isinstance(recover_record_sha256, str) or len(recover_record_sha256) != 64:
+        raise export_base.ExportError(f'invalid recover_record_sha256: {recover_record_sha256!r}')
+
     # Read and validate frame table before staging.
     table = frametable.read(asm_bytes, log=lambda *_a: None)
     if table['problems']:
         raise ValueError(f'Frame table has {len(table["problems"])} problems (first: {table["problems"][0]})')
     ft_json = json.dumps(table, separators=(',', ':')).encode('utf-8')
-    recover_sha = _sha256_file(recover_record_path) if recover_record_path is not None else None
     ver = version if version is not None else git_version(repo)
 
     def populate(tmp_dir):
@@ -145,8 +151,9 @@ def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, pa
         _copy_file(wb_root / 'zip_stream.js', web_dst / 'zip_stream.js')
         _copy_file(wb_root / 'worker_helpers.js', web_dst / 'worker_helpers.js')
         _copy_file(wb_root / 'livearea.py', tmp_dir / 'tools' / 'web-builder' / 'livearea.py')
+        template_bytes = radical_livearea.TEMPLATE_XML.encode('utf-8')
         (tmp_dir / 'livearea').mkdir(parents=True, exist_ok=True)
-        (tmp_dir / 'livearea' / 'template.xml').write_text(radical_livearea.TEMPLATE_XML, encoding='utf-8')
+        (tmp_dir / 'livearea' / 'template.xml').write_bytes(template_bytes)
 
         # Port + engine Python modules imported by web/worker.js
         _copy_file(Path(repo) / 'recovered' / 'game-pack.json', tmp_dir / 'recovered' / 'game-pack.json')
@@ -175,19 +182,33 @@ def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, pa
 
         # Bind the recovered Assembly-CSharp.dll frame table to the exact same recover stage as the VPK.
         vpk_recover = base_manifest['provenance'].get('recover_provenance_sha256')
-        if recover_sha is not None and vpk_recover and vpk_recover != recover_sha:
+        if not isinstance(vpk_recover, str) or len(vpk_recover) != 64:
+            raise export_base.ExportError('VPK provenance is missing recover_provenance_sha256')
+        if vpk_recover != recover_record_sha256:
             raise export_base.ExportError(
                 f'recover provenance mismatch: VPK was built from recover {vpk_recover[:12]}..., '
-                f'but Assembly-CSharp.dll came from {recover_sha[:12]}...'
+                f'but Assembly-CSharp.dll came from {recover_record_sha256[:12]}...'
             )
 
-        # Write T2D-specific staged metadata: frametable.json.gz, scenes.json, verified passes.json
-        with open(base_dir / 'frametable.json.gz', 'wb') as raw_fh:
-            with gzip.GzipFile(filename='frametable.json', mode='wb', fileobj=raw_fh, mtime=0) as gz:
-                gz.write(ft_json)
-        _copy_file(scenes_path, base_dir / 'scenes.json')
+        # Write T2D-specific staged metadata + LiveArea template under base/ and include all of them
+        # in base-manifest.json so the browser verifies every downloaded file against one pinned snapshot.
+        def record_base_file(rel_path, data):
+            dst = base_dir / rel_path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+            base_manifest['files'].append({
+                'path': rel_path,
+                'size': len(data),
+                'sha256': hashlib.sha256(data).hexdigest(),
+            })
+
+        gz_buf = gzip.compress(ft_json, mtime=0)
+        record_base_file('frametable.json.gz', gz_buf)
+        record_base_file('scenes.json', scenes_path.read_bytes())
         passes_doc = serialize_passes(build_name, passes, base_manifest['provenance'].get('radical_sources'))
-        (base_dir / 'passes.json').write_text(json.dumps(passes_doc, indent=2) + '\n', encoding='utf-8')
+        record_base_file('passes.json', (json.dumps(passes_doc, indent=2) + '\n').encode('utf-8'))
+        record_base_file('template.xml', template_bytes)
+        (base_dir / 'base-manifest.json').write_text(json.dumps(base_manifest, indent=2) + '\n', encoding='utf-8')
 
         (tmp_dir / 'index.html').write_text(
             '<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n', encoding='utf-8'
@@ -251,10 +272,10 @@ def main():
 
     try:
         build = port.check_game(a.game, str(radical))
-        asm_bytes, record_path = provenance.assembly_bytes(a.asm, build)
+        asm_bytes, record_path, record_sha = provenance.assembly_bytes_with_record_sha256(a.asm, build)
         passes = programs_mod.read(a.game, build, str(radical), str(schemas))
         info = stage_site(a.out, vpk, asm_bytes, record_path, build, passes, scenes, schemas, radical,
-                          pack_env=pack_env)
+                          pack_env=pack_env, recover_record_sha256=record_sha)
     except (port.Refused, provenance.Refused, programs_mod.Mismatch, export_base.ExportError, OSError, ValueError) as exc:
         sys.exit(f'refusing to stage web builder: {exc}')
 

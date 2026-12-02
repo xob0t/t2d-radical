@@ -43,8 +43,8 @@ def _regular(path):
     return st
 
 
-def assembly_bytes(asm, build):
-    """The verified bytes of the recover stage's Assembly-CSharp.dll for `build` (the name check_game returned)."""
+def assembly_bytes_with_record_sha256(asm, build):
+    """Like assembly_bytes(), also returning the SHA-256 of the exact provenance.json bytes that verified the assembly."""
     asm = Path(asm) if asm else default_assembly()
     hashes = [h for h, name in port.KNOWN_BUILDS.items() if name == build]
     if len(hashes) != 1:
@@ -58,11 +58,19 @@ def assembly_bytes(asm, build):
         st = os.lstat(d)
         if stat.S_ISLNK(st.st_mode) or getattr(st, 'st_file_attributes', 0) & 0x400:
             raise Refused(f'{d}: a link or reparse point')
-    _regular(record_path)
+    rec_before = _regular(record_path)
     try:
-        record = json.loads(record_path.read_text(encoding='utf-8'))
-    except (OSError, ValueError) as e:
+        record_bytes = record_path.read_bytes()
+    except OSError as e:
         raise Refused(f'{record_path}: unreadable ({e})') from None
+    rec_after = _regular(record_path)
+    if (rec_before.st_size, rec_before.st_mtime_ns) != (rec_after.st_size, rec_after.st_mtime_ns) or len(record_bytes) != rec_before.st_size:
+        raise Refused(f'{record_path}: changed while it was read')
+    try:
+        record = json.loads(record_bytes.decode('utf-8'))
+    except ValueError as e:
+        raise Refused(f'{record_path}: unreadable ({e})') from None
+    record_sha = hashlib.sha256(record_bytes).hexdigest()
     want = {
         'format': 1,
         'stage': 'recover',
@@ -87,4 +95,10 @@ def assembly_bytes(asm, build):
     digest = hashlib.sha256(data).hexdigest()
     if digest != listed:
         raise Refused(f'{asm}: SHA-256 {digest}, but the recover stage wrote {listed}')
+    return data, record_path, record_sha
+
+
+def assembly_bytes(asm, build):
+    """The verified bytes of the recover stage's Assembly-CSharp.dll for `build` (the name check_game returned)."""
+    data, record_path, _record_sha = assembly_bytes_with_record_sha256(asm, build)
     return data, record_path

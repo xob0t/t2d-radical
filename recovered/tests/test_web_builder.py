@@ -281,8 +281,19 @@ class WebBuilderTests(unittest.TestCase):
             gz.write(json.dumps(table).encode('utf-8'))
         (base_dir / 'scenes.json').write_text(json.dumps(scenes_json), encoding='utf-8')
         (base_dir / 'passes.json').write_text(
-            json.dumps(stage_web.serialize_passes(build_name, passes)), encoding='utf-8'
+            json.dumps(stage_web.serialize_passes(build_name, passes, radical_sources='f' * 64)), encoding='utf-8'
         )
+
+        # Mismatched expected_radical_sources must be rejected by builder.build().
+        with self.assertRaises(ValueError):
+            builder.build(
+                str(res_assets),
+                str(base_dir),
+                str(self.tmp / 'bad-rs'),
+                build_name,
+                log=lambda *_a: None,
+                expected_radical_sources='0' * 64,
+            )
 
         web_out = self.tmp / 'web-out'
         summary = builder.build(
@@ -297,6 +308,7 @@ class WebBuilderTests(unittest.TestCase):
             global_frac=0.5,
             codec='lz4',
             how='groups',
+            expected_radical_sources='f' * 64,
         )
         self.assertGreater(summary['pages'], 0)
         self.assertEqual(summary['rects'], 6)
@@ -426,6 +438,7 @@ class WebBuilderTests(unittest.TestCase):
         build_name = 'Steam build 24040403'
         fake_repo, vpk_path, rec_path, schemas, scenes = self._make_fake_repo_and_vpk(build_name)
         passes = _pinned_passes(build_name)
+        rec_sha = _sha(rec_path.read_bytes())
 
         orig_read = stage_web.frametable.read
         stage_web.frametable.read = lambda _data, log=None: {
@@ -437,23 +450,32 @@ class WebBuilderTests(unittest.TestCase):
                 stage_web.stage_site(
                     fake_repo / 'work', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
                     RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
+                    recover_record_sha256=rec_sha,
                 )
             self.assertTrue(vpk_path.is_file())
 
-            # 2. Recover provenance mismatch must be refused (Codex finding #3).
-            other_rec = self.tmp / 'other-recover.json'
-            other_rec.write_bytes(b'{"stage":"recover","other":true}')
+            # 2. Missing recover_record_sha256 must be refused.
             with self.assertRaises(export_base.ExportError):
                 stage_web.stage_site(
-                    fake_repo / 'work' / 'web-site', vpk_path, b'ASM', other_rec, build_name, passes, scenes, schemas,
+                    fake_repo / 'work' / 'web-site', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
                     RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
+                    recover_record_sha256=None,
                 )
 
-            # 3. Clean staging succeeds and populates every URL worker.js + app.js fetch.
+            # 3. Recover provenance mismatch must be refused even if rec_path on disk matches VPK (TOCTOU fix).
+            with self.assertRaises(export_base.ExportError):
+                stage_web.stage_site(
+                    fake_repo / 'work' / 'web-site', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                    RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
+                    recover_record_sha256='0' * 64,
+                )
+
+            # 4. Clean staging succeeds and populates every URL worker.js + app.js fetch.
             site = fake_repo / 'work' / 'web-site'
             info = stage_web.stage_site(
                 site, vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
                 RADICAL, version='test-1', repo=fake_repo, require_current_radical=False,
+                recover_record_sha256=rec_sha,
             )
         finally:
             stage_web.frametable.read = orig_read
@@ -481,6 +503,7 @@ class WebBuilderTests(unittest.TestCase):
             'tools/web-builder/livearea.py',
             'web/base/eboot.bin',
             'web/base/param.sfo',
+            'web/base/template.xml',
             'web/base/radical-game.txt',
             'web/base/base-manifest.json',
             'web/base/passes.json',
@@ -494,6 +517,21 @@ class WebBuilderTests(unittest.TestCase):
         ]
         for rel in must_exist:
             self.assertTrue((site / rel).is_file(), f'missing staged file: {rel}')
+
+        # Verify base-manifest.json covers every base file (including T2D metadata & template.xml) with accurate hashes.
+        manifest_doc = json.loads((site / 'web' / 'base' / 'base-manifest.json').read_text(encoding='utf-8'))
+        by_path = {e['path']: e for e in manifest_doc['files']}
+        for rel in (
+            'eboot.bin', 'param.sfo', 'template.xml', 'radical-game.txt',
+            'il2cpp_data/Metadata/global-metadata.dat', 'il2cpp_data/Resources/mscorlib.dll-resources.dat',
+            'typetrees/6000.0.60f1.bin', 'typetrees/6000.0.51f1.bin',
+            'frametable.json.gz', 'scenes.json', 'passes.json',
+        ):
+            self.assertIn(rel, by_path, f'base-manifest.json missing {rel}')
+            raw = (site / 'web' / 'base' / rel).read_bytes()
+            self.assertEqual(by_path[rel]['size'], len(raw), rel)
+            self.assertEqual(by_path[rel]['sha256'], _sha(raw), rel)
+
         # CLI-only modules must NOT be shipped into the browser site.
         for cli_only in ('tools/atlas-repack/il.py', 'tools/atlas-repack/frametable.py'):
             self.assertFalse((site / cli_only).exists(), f'CLI-only script should not be staged: {cli_only}')
