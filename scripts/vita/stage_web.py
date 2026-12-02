@@ -230,7 +230,12 @@ def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, pa
 
 
 def _serve(site_dir, host='127.0.0.1', port_num=8080):
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(site_dir))
+    class _NoCacheHandler(http.server.SimpleHTTPRequestHandler):
+        def end_headers(self):
+            self.send_header('Cache-Control', 'no-store')
+            super().end_headers()
+
+    handler = functools.partial(_NoCacheHandler, directory=str(site_dir))
     server = http.server.ThreadingHTTPServer((host, port_num), handler)
     url = f'http://{host}:{port_num}/web/'
     print(f'Serving {site_dir} at {url} (Ctrl+C to stop)', flush=True)

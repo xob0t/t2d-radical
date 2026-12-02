@@ -1,7 +1,5 @@
-// Terminator 2D: NO FATE PS Vita browser builder.
-// Uses <input webkitdirectory> + webkitGetAsEntry() so Chrome can read Steam folders under
-// C:\Program Files (x86)\ without hitting showDirectoryPicker()'s system-folder block, and
-// showSaveFilePicker() + ZipStreamWriter to stream the ~600 MB VPK directly to disk.
+// Terminator 2D: NO FATE PS Vita browser builder (Chrome / Chromium File System Access API).
+// Architecture adapted from the Katana ZERO Vita web builder (xob0t/katana-zero-vita, MIT).
 import { ZipStreamWriter } from './zip_stream.js';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((node) => [node.id, node]));
@@ -42,12 +40,12 @@ const GENERATED_VPK_ENTRIES = [
   ['texture-pack-f8/pages.bin', 'pages.bin'],
 ];
 
-const SAVE_API_SUPPORTED = typeof window.showSaveFilePicker === 'function';
+const CHROMIUM_SUPPORTED = typeof window.showSaveFilePicker === 'function';
 
-// state: unsupported | idle -> scanning -> (rejected | building -> (ready -> saving -> saved | failed))
+// state: idle -> scanning -> (rejected | building -> (ready -> saving -> saved | failed))
 const ui = {
-  state: SAVE_API_SUPPORTED ? 'idle' : 'unsupported',
-  note: SAVE_API_SUPPORTED
+  state: CHROMIUM_SUPPORTED ? 'idle' : 'unsupported',
+  note: CHROMIUM_SUPPORTED
     ? null
     : ['err', 'This builder needs desktop Chrome, Edge, or another Chromium browser to stream the 600 MB VPK to disk.'],
   step: [0, ''],
@@ -62,56 +60,76 @@ const ui = {
 
 const MB = (bytes) => `${(bytes / 1048576).toFixed(bytes >= 100 * 1048576 ? 0 : 1)} MB`;
 
-function formatElapsed(ms) {
+function clock(ms) {
   const t = Math.max(0, Math.floor(ms / 1000));
-  const mm = Math.floor(t / 60);
+  const mm = String(Math.floor(t / 60) % 60).padStart(2, '0');
   const ss = String(t % 60).padStart(2, '0');
-  return `${mm}:${ss}`;
+  return `${Math.floor(t / 3600)}:${mm}:${ss}`;
+}
+
+function osdFor(state) {
+  const elapsed = clock((ui.stopped || Date.now()) - ui.started);
+  return {
+    unsupported: ['✕ UNSUPPORTED', null],
+    idle: ['◈ STANDBY', null],
+    scanning: ['◈ SCANNING', null],
+    rejected: ['✕ REJECTED', null],
+    building: ['● COMPILING', elapsed],
+    ready: ['■ READY', elapsed],
+    saving: ['● WRITING VPK', elapsed],
+    saved: ['▶ COMPLETE', elapsed],
+    failed: ['✕ ABORTED', null],
+  }[state];
+}
+
+function wallClock() {
+  const now = new Date();
+  const time = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return now.getSeconds() % 2 ? time.replace(':', ' ') : time;
 }
 
 function accepting() {
-  return ['idle', 'rejected', 'failed', 'ready', 'saved'].includes(ui.state);
+  return ['idle', 'rejected', 'failed', 'saved'].includes(ui.state);
 }
 
 function setNote(node, value) {
   node.hidden = !value;
   if (value) {
-    node.className = value[0] ? `alert ${value[0]}` : 'alert';
+    node.className = 'msg ' + value[0];
     node.textContent = value[1];
   }
 }
 
 function render() {
   const { state } = ui;
+  const [mode, counter] = osdFor(state);
   const working = state === 'building' || state === 'saving';
+  el['osd-mode'].textContent = mode;
+  el['osd-mode'].classList.toggle('working', working);
+  el['osd-counter'].textContent = counter ?? wallClock();
 
   setNote(el.status, ui.note);
 
-  el.dropzone.dataset.state = state;
   el.drop.disabled = !accepting();
-  el.drop.textContent = {
-    unsupported: 'Chromium browser required',
-    scanning: 'Scanning folder...',
-    building: 'Building texture pack...',
-    ready: 'Select another folder',
-    saving: 'Writing VPK...',
+  el.drop.dataset.state = state;
+  const icon = working ? 'favicon-rec.svg' : 'favicon.svg';
+  if (!el.favicon.href.endsWith(icon)) el.favicon.href = icon;
+  el.hint.hidden = !accepting();
+  el['drop-label'].textContent = {
+    unsupported: 'Chrome required',
+    scanning: 'Scanning folder',
+    building: 'Building pack',
+    ready: 'Pack ready',
+    saving: 'Writing VPK',
     saved: 'Select another folder',
   }[state] ?? 'Select game folder';
 
-  const icon = working ? 'favicon-rec.svg' : 'favicon.svg';
-  if (!el.favicon.href.endsWith(icon)) el.favicon.href = icon;
-
-  const showProgress = ['building', 'ready', 'saving', 'saved', 'failed'].includes(state);
-  el.progress.hidden = !showProgress;
-  const pct = Math.max(0, Math.min(100, Math.round(ui.step[0] * 100)));
-  el['progress-fill'].style.width = `${pct}%`;
-  el['progress-bar-wrap'].setAttribute('aria-valuenow', String(pct));
-  el['progress-pct'].textContent = `${pct}%`;
+  el.progress.hidden = !['building', 'ready', 'saving', 'saved', 'failed'].includes(state);
+  const filled = Math.max(0, Math.min(20, Math.round(ui.step[0] * 20)));
+  el['progress-fill'].textContent = '█'.repeat(filled) + '░'.repeat(20 - filled);
   el['progress-text'].textContent = ui.step[1];
-  el.elapsed.textContent = ui.started ? formatElapsed((ui.stopped || Date.now()) - ui.started) : '0:00';
 
-  const showSave = ['ready', 'saving', 'saved'].includes(state);
-  el.actions.hidden = !showSave;
+  el.save.hidden = !['ready', 'saving', 'saved'].includes(state);
   el.save.disabled = state === 'saving';
   el.save.textContent = state === 'saving'
     ? 'Writing Terminator2D.vpk...'
@@ -170,7 +188,6 @@ function call(fn, ...args) {
 // Both APIs work on C:\Program Files (x86)\Steam\... without hitting showDirectoryPicker()'s system-files block.
 
 function scanFileEntries(rootName, fileEntries) {
-  // fileEntries: [{ relPath, file }] relative to the selected root folder (forward slashes).
   const byLower = new Map();
   for (const entry of fileEntries) {
     byLower.set(entry.relPath.toLowerCase(), entry);
@@ -184,8 +201,7 @@ function scanFileEntries(rootName, fileEntries) {
     throw new Error('GameAssembly.dll not found. Select your Steam "Terminator 2D NO FATE" folder.');
   }
 
-  // Locate the *_Data folder (preferring Terminator 2D NO FATE_Data).
-  const dataDirs = new Map(); // lower -> original casing
+  const dataDirs = new Map();
   for (const { relPath } of fileEntries) {
     const slash = relPath.indexOf('/');
     if (slash <= 0) continue;
@@ -227,7 +243,6 @@ function scanFileEntries(rootName, fileEntries) {
   }
 
   return {
-    rootName,
     binary: binaryEntry.file,
     metadata: metaEntry.file,
     resourcesAssets: dataByLower.get('resources.assets').file,
@@ -330,9 +345,7 @@ async function loadPinnedBaseManifest() {
 // --- build & save actions ----------------------------------------------------------------------------------------
 
 async function startFromEntries(rootName, fileEntries) {
-  if (!fileEntries || !fileEntries.length) return;
-  if (!['idle', 'rejected', 'failed', 'ready', 'saved'].includes(ui.state)) return;
-
+  if (!fileEntries || !fileEntries.length || !accepting()) return;
   Object.assign(ui, {
     state: 'scanning',
     note: ['', `Scanning "${rootName}". The first build also loads Pyodide (~25 MB).`],
@@ -392,7 +405,7 @@ async function startFromEntries(rootName, fileEntries) {
 
   Object.assign(ui, {
     state: 'building',
-    note: ['', `${verdict.build} verified. Repacking textures in your browser...`],
+    note: ['ok', `${verdict.build} verified. Repacking textures in your browser...`],
     step: [0.02, 'Starting Pyodide'],
     started: Date.now(),
     stopped: 0,
@@ -415,8 +428,8 @@ async function startFromEntries(rootName, fileEntries) {
     const estBytes = dataTotal + summary.pages_bytes + summary.manifest_bytes + baseTotal;
     Object.assign(ui, {
       state: 'ready',
-      step: [1, 'Texture pack verified'],
-      note: ['ok', `Ready: ${summary.pages} pages, ${summary.rects} frames verified. Click below to save Terminator2D.vpk (~${MB(estBytes)}).`],
+      step: [1, 'Pack ready'],
+      note: ['ok', `Texture pack verified (${summary.pages} pages, ${summary.rects} frames). Click below to save Terminator2D.vpk (~${MB(estBytes)}).`],
     });
   } catch (e) {
     Object.assign(ui, {
@@ -465,7 +478,7 @@ async function saveVpk() {
   Object.assign(ui, {
     state: 'saving',
     step: [0, 'Verifying base files'],
-    note: ['', 'Verifying base files and streaming Terminator2D.vpk directly to disk...'],
+    note: ['', 'Verifying base files and streaming self-contained Terminator2D.vpk to disk...'],
     started: Date.now(),
     stopped: 0,
   });
@@ -486,7 +499,7 @@ async function saveVpk() {
       await zip.addBytes(dst, bytes);
     }
 
-    // 2. Generated texture pack & LiveArea art
+    // 2. Generated texture pack, LiveArea art, radical-game.txt
     for (let i = 0; i < GENERATED_VPK_ENTRIES.length; i++) {
       const [dst, key] = GENERATED_VPK_ENTRIES[i];
       ui.step = [0.10 + 0.08 * (i / GENERATED_VPK_ENTRIES.length), `Adding ${dst}`];
@@ -494,8 +507,9 @@ async function saveVpk() {
       await zip.addBytes(dst, ui.artifacts[key]);
     }
 
-    // 3. Game data files streamed directly from disk in 4 MiB chunks
+    // 3. Game data files streamed directly from the user's disk in 4 MiB chunks
     const totalDataBytes = ui.dataFiles.reduce((acc, f) => acc + f.file.size, 0);
+    // Each file is read once for CRC-32 and once for writing (total 2 * totalDataBytes)
     let processed = 0;
     let lastRender = 0;
     for (const { relPath, file } of ui.dataFiles) {
@@ -541,7 +555,7 @@ async function saveVpk() {
 // --- event wiring ------------------------------------------------------------------------------------------------
 
 el.drop.addEventListener('click', () => {
-  if (!SAVE_API_SUPPORTED || ui.state === 'scanning' || ui.state === 'building' || ui.state === 'saving') return;
+  if (!accepting()) return;
   el['dir-input'].click();
 });
 
@@ -559,8 +573,7 @@ function setDragging(on) {
 }
 
 document.addEventListener('dragenter', (e) => {
-  if (!SAVE_API_SUPPORTED || ['scanning', 'building', 'saving'].includes(ui.state)) return;
-  if (![...e.dataTransfer.types].includes('Files')) return;
+  if (!accepting() || ![...e.dataTransfer.types].includes('Files')) return;
   dragDepth += 1;
   setDragging(true);
 });
@@ -576,14 +589,11 @@ document.addEventListener('drop', async (e) => {
   e.preventDefault();
   dragDepth = 0;
   setDragging(false);
-  if (!SAVE_API_SUPPORTED || ['scanning', 'building', 'saving'].includes(ui.state)) return;
+  if (!accepting()) return;
   const item = [...(e.dataTransfer.items || [])].find((it) => it.kind === 'file');
   const entry = item && typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
   if (!entry || !entry.isDirectory) {
-    Object.assign(ui, {
-      state: 'rejected',
-      note: ['err', 'Drop the "Terminator 2D NO FATE" folder itself, or click Select game folder.'],
-    });
+    Object.assign(ui, { state: 'rejected', note: ['err', 'Drop the "Terminator 2D NO FATE" folder itself, or click Select game folder.'] });
     render();
     return;
   }
@@ -597,15 +607,10 @@ document.addEventListener('drop', async (e) => {
   }
 });
 
+setInterval(render, 1000);
 render();
 
 fetch('base/version.txt', { cache: 'no-cache' })
   .then((r) => (r.ok ? r.text() : ''))
-  .then((v) => {
-    const trimmed = v.trim();
-    if (trimmed) {
-      el.version.textContent = `build ${trimmed}`;
-      el.version.hidden = false;
-    }
-  })
+  .then((v) => { if (v.trim()) el.version.textContent = ` · build ${v.trim()}`; })
   .catch(() => {});
