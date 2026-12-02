@@ -1,5 +1,7 @@
-// Terminator 2D: NO FATE PS Vita browser builder (Chrome / Chromium File System Access API).
-// Architecture adapted from the Katana ZERO Vita web builder (xob0t/katana-zero-vita, MIT).
+// Terminator 2D: NO FATE PS Vita browser builder.
+// Uses <input webkitdirectory> + webkitGetAsEntry() so Chrome can read Steam folders under
+// C:\Program Files (x86)\ without hitting showDirectoryPicker()'s system-folder block, and
+// showSaveFilePicker() + ZipStreamWriter to stream the ~600 MB VPK directly to disk.
 import { ZipStreamWriter } from './zip_stream.js';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((node) => [node.id, node]));
@@ -40,15 +42,14 @@ const GENERATED_VPK_ENTRIES = [
   ['texture-pack-f8/pages.bin', 'pages.bin'],
 ];
 
-const CHROMIUM_SUPPORTED = typeof window.showDirectoryPicker === 'function'
-  && typeof window.showSaveFilePicker === 'function';
+const SAVE_API_SUPPORTED = typeof window.showSaveFilePicker === 'function';
 
-// state: idle -> scanning -> (rejected | building -> (ready -> saving -> saved | failed))
+// state: unsupported | idle -> scanning -> (rejected | building -> (ready -> saving -> saved | failed))
 const ui = {
-  state: CHROMIUM_SUPPORTED ? 'idle' : 'unsupported',
-  note: CHROMIUM_SUPPORTED
+  state: SAVE_API_SUPPORTED ? 'idle' : 'unsupported',
+  note: SAVE_API_SUPPORTED
     ? null
-    : ['err', 'This builder needs desktop Chrome, Edge, or another Chromium browser (File System Access API).'],
+    : ['err', 'This builder needs desktop Chrome, Edge, or another Chromium browser to stream the 600 MB VPK to disk.'],
   step: [0, ''],
   started: 0,
   stopped: 0,
@@ -61,76 +62,56 @@ const ui = {
 
 const MB = (bytes) => `${(bytes / 1048576).toFixed(bytes >= 100 * 1048576 ? 0 : 1)} MB`;
 
-function clock(ms) {
+function formatElapsed(ms) {
   const t = Math.max(0, Math.floor(ms / 1000));
-  const mm = String(Math.floor(t / 60) % 60).padStart(2, '0');
+  const mm = Math.floor(t / 60);
   const ss = String(t % 60).padStart(2, '0');
-  return `${Math.floor(t / 3600)}:${mm}:${ss}`;
-}
-
-function osdFor(state) {
-  const elapsed = clock((ui.stopped || Date.now()) - ui.started);
-  return {
-    unsupported: ['✕ UNSUPPORTED', null],
-    idle: ['◈ STANDBY', null],
-    scanning: ['◈ SCANNING', null],
-    rejected: ['✕ REJECTED', null],
-    building: ['● COMPILING', elapsed],
-    ready: ['■ READY', elapsed],
-    saving: ['● WRITING VPK', elapsed],
-    saved: ['▶ COMPLETE', elapsed],
-    failed: ['✕ ABORTED', null],
-  }[state];
-}
-
-function wallClock() {
-  const now = new Date();
-  const time = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return now.getSeconds() % 2 ? time.replace(':', ' ') : time;
+  return `${mm}:${ss}`;
 }
 
 function accepting() {
-  return ['idle', 'rejected', 'failed', 'saved'].includes(ui.state);
+  return ['idle', 'rejected', 'failed', 'ready', 'saved'].includes(ui.state);
 }
 
 function setNote(node, value) {
   node.hidden = !value;
   if (value) {
-    node.className = 'msg ' + value[0];
+    node.className = value[0] ? `alert ${value[0]}` : 'alert';
     node.textContent = value[1];
   }
 }
 
 function render() {
   const { state } = ui;
-  const [mode, counter] = osdFor(state);
   const working = state === 'building' || state === 'saving';
-  el['osd-mode'].textContent = mode;
-  el['osd-mode'].classList.toggle('working', working);
-  el['osd-counter'].textContent = counter ?? wallClock();
 
   setNote(el.status, ui.note);
 
+  el.dropzone.dataset.state = state;
   el.drop.disabled = !accepting();
-  el.drop.dataset.state = state;
-  const icon = working ? 'favicon-rec.svg' : 'favicon.svg';
-  if (!el.favicon.href.endsWith(icon)) el.favicon.href = icon;
-  el.hint.hidden = !accepting();
-  el['drop-label'].textContent = {
-    unsupported: 'Chrome required',
-    scanning: 'Scanning folder',
-    building: 'Building pack',
-    ready: 'Pack ready',
-    saving: 'Writing VPK',
+  el.drop.textContent = {
+    unsupported: 'Chromium browser required',
+    scanning: 'Scanning folder...',
+    building: 'Building texture pack...',
+    ready: 'Select another folder',
+    saving: 'Writing VPK...',
     saved: 'Select another folder',
   }[state] ?? 'Select game folder';
 
-  el.progress.hidden = !['building', 'ready', 'saving', 'saved', 'failed'].includes(state);
-  const filled = Math.max(0, Math.min(20, Math.round(ui.step[0] * 20)));
-  el['progress-fill'].textContent = '█'.repeat(filled) + '░'.repeat(20 - filled);
-  el['progress-text'].textContent = ui.step[1];
+  const icon = working ? 'favicon-rec.svg' : 'favicon.svg';
+  if (!el.favicon.href.endsWith(icon)) el.favicon.href = icon;
 
-  el.save.hidden = !['ready', 'saving', 'saved'].includes(state);
+  const showProgress = ['building', 'ready', 'saving', 'saved', 'failed'].includes(state);
+  el.progress.hidden = !showProgress;
+  const pct = Math.max(0, Math.min(100, Math.round(ui.step[0] * 100)));
+  el['progress-fill'].style.width = `${pct}%`;
+  el['progress-bar-wrap'].setAttribute('aria-valuenow', String(pct));
+  el['progress-pct'].textContent = `${pct}%`;
+  el['progress-text'].textContent = ui.step[1];
+  el.elapsed.textContent = ui.started ? formatElapsed((ui.stopped || Date.now()) - ui.started) : '0:00';
+
+  const showSave = ['ready', 'saving', 'saved'].includes(state);
+  el.actions.hidden = !showSave;
   el.save.disabled = state === 'saving';
   el.save.textContent = state === 'saving'
     ? 'Writing Terminator2D.vpk...'
@@ -185,78 +166,120 @@ function call(fn, ...args) {
   });
 }
 
-// --- folder scanning (File System Access API) --------------------------------------------------------------------
+// --- folder scanning (webkitdirectory FileList + drag-and-drop FileSystemEntry) ----------------------------------
+// Both APIs work on C:\Program Files (x86)\Steam\... without hitting showDirectoryPicker()'s system-files block.
 
-async function findChild(dirHandle, targetName, kind) {
-  const want = targetName.toLowerCase();
-  for await (const [name, handle] of dirHandle.entries()) {
-    if (name.toLowerCase() === want && handle.kind === kind) return handle;
+function scanFileEntries(rootName, fileEntries) {
+  // fileEntries: [{ relPath, file }] relative to the selected root folder (forward slashes).
+  const byLower = new Map();
+  for (const entry of fileEntries) {
+    byLower.set(entry.relPath.toLowerCase(), entry);
   }
-  return null;
-}
 
-async function walkDataDir(dirHandle, prefix, out) {
-  const entries = [];
-  for await (const [name, handle] of dirHandle.entries()) {
-    entries.push([name, handle]);
-  }
-  entries.sort((a, b) => a[0].localeCompare(b[0]));
-  for (const [name, handle] of entries) {
-    if (!prefix && handle.kind === 'directory' && EXCLUDED_DATA_DIRS.has(name.toLowerCase())) {
-      continue;
-    }
-    const rel = prefix ? `${prefix}/${name}` : name;
-    if (handle.kind === 'directory') {
-      await walkDataDir(handle, rel, out);
-    } else if (handle.kind === 'file') {
-      out.push({ relPath: rel, file: await handle.getFile() });
-    }
-  }
-}
-
-async function scanGameFolder(rootHandle) {
-  const binaryHandle = await findChild(rootHandle, 'GameAssembly.dll', 'file');
-  if (!binaryHandle) {
-    if (await findChild(rootHandle, 'globalgamemanagers', 'file')) {
+  const binaryEntry = byLower.get('gameassembly.dll');
+  if (!binaryEntry) {
+    if (byLower.has('globalgamemanagers')) {
       throw new Error('You selected the inner "_Data" folder. Please select the parent "Terminator 2D NO FATE" folder instead.');
     }
     throw new Error('GameAssembly.dll not found. Select your Steam "Terminator 2D NO FATE" folder.');
   }
 
-  let dataDirHandle = await findChild(rootHandle, DATA_DIR_NAME, 'directory');
-  if (!dataDirHandle) {
-    // Fallback: look for a single *_Data directory
-    const candidates = [];
-    for await (const [name, handle] of rootHandle.entries()) {
-      if (handle.kind === 'directory' && name.endsWith('_Data')) candidates.push(handle);
+  // Locate the *_Data folder (preferring Terminator 2D NO FATE_Data).
+  const dataDirs = new Map(); // lower -> original casing
+  for (const { relPath } of fileEntries) {
+    const slash = relPath.indexOf('/');
+    if (slash <= 0) continue;
+    const top = relPath.slice(0, slash);
+    if (top.toLowerCase().endsWith('_data')) {
+      dataDirs.set(top.toLowerCase(), top);
     }
-    if (candidates.length === 1) dataDirHandle = candidates[0];
   }
-  if (!dataDirHandle) {
-    throw new Error(`Could not find "${DATA_DIR_NAME}" inside "${rootHandle.name}".`);
+  let dataDir = dataDirs.get(DATA_DIR_NAME.toLowerCase());
+  if (!dataDir && dataDirs.size === 1) {
+    dataDir = [...dataDirs.values()][0];
+  }
+  if (!dataDir) {
+    throw new Error(`Could not find "${DATA_DIR_NAME}" inside "${rootName}".`);
   }
 
-  const il2cppDir = await findChild(dataDirHandle, 'il2cpp_data', 'directory');
-  const metaDir = il2cppDir && await findChild(il2cppDir, 'Metadata', 'directory');
-  const metaHandle = metaDir && await findChild(metaDir, 'global-metadata.dat', 'file');
-  if (!metaHandle) {
-    throw new Error(`Missing ${DATA_DIR_NAME}/il2cpp_data/Metadata/global-metadata.dat.`);
+  const dataPrefixLower = `${dataDir.toLowerCase()}/`;
+  const metaEntry = byLower.get(`${dataPrefixLower}il2cpp_data/metadata/global-metadata.dat`);
+  if (!metaEntry) {
+    throw new Error(`Missing ${dataDir}/il2cpp_data/Metadata/global-metadata.dat.`);
   }
 
   const dataFiles = [];
-  await walkDataDir(dataDirHandle, '', dataFiles);
-  const byLower = new Map(dataFiles.map((f) => [f.relPath.toLowerCase(), f]));
-  const missing = REQUIRED_DATA_FILES.filter((p) => !byLower.has(p.toLowerCase()));
+  const dataByLower = new Map();
+  for (const { relPath, file } of fileEntries) {
+    if (!relPath.toLowerCase().startsWith(dataPrefixLower)) continue;
+    const inner = relPath.slice(dataDir.length + 1);
+    const firstSeg = inner.split('/', 1)[0].toLowerCase();
+    if (EXCLUDED_DATA_DIRS.has(firstSeg)) continue;
+    const item = { relPath: inner, file };
+    dataFiles.push(item);
+    dataByLower.set(inner.toLowerCase(), item);
+  }
+  dataFiles.sort((a, b) => a.relPath.localeCompare(b.relPath));
+
+  const missing = REQUIRED_DATA_FILES.filter((p) => !dataByLower.has(p.toLowerCase()));
   if (missing.length) {
     throw new Error(`Incomplete game data folder (missing ${missing.slice(0, 3).join(', ')}).`);
   }
 
   return {
-    binary: await binaryHandle.getFile(),
-    metadata: await metaHandle.getFile(),
-    resourcesAssets: byLower.get('resources.assets').file,
+    rootName,
+    binary: binaryEntry.file,
+    metadata: metaEntry.file,
+    resourcesAssets: dataByLower.get('resources.assets').file,
     dataFiles,
   };
+}
+
+function entriesFromFileList(fileList) {
+  const files = [...fileList];
+  if (!files.length) return null;
+  const firstRel = (files[0].webkitRelativePath || files[0].name).replace(/\\/g, '/');
+  const rootName = firstRel.includes('/') ? firstRel.split('/', 1)[0] : 'selected folder';
+  const entries = [];
+  for (const file of files) {
+    const raw = (file.webkitRelativePath || file.name).replace(/\\/g, '/');
+    const slash = raw.indexOf('/');
+    const relPath = slash >= 0 ? raw.slice(slash + 1) : raw;
+    if (relPath) entries.push({ relPath, file });
+  }
+  return { rootName, entries };
+}
+
+function readAllDirEntries(dirReader) {
+  return new Promise((resolve, reject) => {
+    const out = [];
+    function next() {
+      dirReader.readEntries((batch) => {
+        if (!batch.length) resolve(out);
+        else {
+          out.push(...batch);
+          next();
+        }
+      }, reject);
+    }
+    next();
+  });
+}
+
+function entryToFile(fileEntry) {
+  return new Promise((resolve, reject) => fileEntry.file(resolve, reject));
+}
+
+async function walkDroppedDir(dirEntry, prefix, out) {
+  const children = await readAllDirEntries(dirEntry.createReader());
+  for (const child of children) {
+    const relPath = prefix ? `${prefix}/${child.name}` : child.name;
+    if (child.isDirectory) {
+      await walkDroppedDir(child, relPath, out);
+    } else if (child.isFile) {
+      out.push({ relPath, file: await entryToFile(child) });
+    }
+  }
 }
 
 async function sha256Hex(bytes) {
@@ -306,11 +329,13 @@ async function loadPinnedBaseManifest() {
 
 // --- build & save actions ----------------------------------------------------------------------------------------
 
-async function startFromDirectory(dirHandle) {
-  if (!dirHandle || !accepting()) return;
+async function startFromEntries(rootName, fileEntries) {
+  if (!fileEntries || !fileEntries.length) return;
+  if (!['idle', 'rejected', 'failed', 'ready', 'saved'].includes(ui.state)) return;
+
   Object.assign(ui, {
     state: 'scanning',
-    note: ['', `Scanning "${dirHandle.name}". The first build also loads Pyodide (~25 MB).`],
+    note: ['', `Scanning "${rootName}". The first build also loads Pyodide (~25 MB).`],
     step: [0, ''],
     dataFiles: null,
     baseManifest: null,
@@ -324,7 +349,7 @@ async function startFromDirectory(dirHandle) {
   let pinnedBase;
   try {
     pinnedBase = await loadPinnedBaseManifest();
-    scanned = await scanGameFolder(dirHandle);
+    scanned = scanFileEntries(rootName, fileEntries);
   } catch (e) {
     Object.assign(ui, { state: 'rejected', note: ['err', e.message] });
     render();
@@ -333,7 +358,7 @@ async function startFromDirectory(dirHandle) {
 
   const dataTotal = scanned.dataFiles.reduce((acc, f) => acc + f.file.size, 0);
   ui.log.push(`Base manifest: ${pinnedBase.titleId} (VPK ${pinnedBase.vpkSha256.slice(0, 12)}..., Radical ${pinnedBase.radicalSources.slice(0, 12)}...)`);
-  ui.log.push(`Folder "${dirHandle.name}": ${scanned.dataFiles.length} data files (${MB(dataTotal)})`);
+  ui.log.push(`Folder "${rootName}": ${scanned.dataFiles.length} data files (${MB(dataTotal)})`);
   ui.note = ['', 'Verifying Steam build SHA-256...'];
   render();
 
@@ -367,7 +392,7 @@ async function startFromDirectory(dirHandle) {
 
   Object.assign(ui, {
     state: 'building',
-    note: ['ok', `${verdict.build} verified. Repacking textures in your browser...`],
+    note: ['', `${verdict.build} verified. Repacking textures in your browser...`],
     step: [0.02, 'Starting Pyodide'],
     started: Date.now(),
     stopped: 0,
@@ -390,8 +415,8 @@ async function startFromDirectory(dirHandle) {
     const estBytes = dataTotal + summary.pages_bytes + summary.manifest_bytes + baseTotal;
     Object.assign(ui, {
       state: 'ready',
-      step: [1, 'Pack ready'],
-      note: ['ok', `Texture pack verified (${summary.pages} pages, ${summary.rects} frames). Click below to save Terminator2D.vpk (~${MB(estBytes)}).`],
+      step: [1, 'Texture pack verified'],
+      note: ['ok', `Ready: ${summary.pages} pages, ${summary.rects} frames verified. Click below to save Terminator2D.vpk (~${MB(estBytes)}).`],
     });
   } catch (e) {
     Object.assign(ui, {
@@ -440,7 +465,7 @@ async function saveVpk() {
   Object.assign(ui, {
     state: 'saving',
     step: [0, 'Verifying base files'],
-    note: ['', 'Verifying base files and streaming self-contained Terminator2D.vpk to disk...'],
+    note: ['', 'Verifying base files and streaming Terminator2D.vpk directly to disk...'],
     started: Date.now(),
     stopped: 0,
   });
@@ -461,7 +486,7 @@ async function saveVpk() {
       await zip.addBytes(dst, bytes);
     }
 
-    // 2. Generated texture pack, LiveArea art, radical-game.txt
+    // 2. Generated texture pack & LiveArea art
     for (let i = 0; i < GENERATED_VPK_ENTRIES.length; i++) {
       const [dst, key] = GENERATED_VPK_ENTRIES[i];
       ui.step = [0.10 + 0.08 * (i / GENERATED_VPK_ENTRIES.length), `Adding ${dst}`];
@@ -469,9 +494,8 @@ async function saveVpk() {
       await zip.addBytes(dst, ui.artifacts[key]);
     }
 
-    // 3. Game data files streamed directly from the user's disk in 4 MiB chunks
+    // 3. Game data files streamed directly from disk in 4 MiB chunks
     const totalDataBytes = ui.dataFiles.reduce((acc, f) => acc + f.file.size, 0);
-    // Each file is read once for CRC-32 and once for writing (total 2 * totalDataBytes)
     let processed = 0;
     let lastRender = 0;
     for (const { relPath, file } of ui.dataFiles) {
@@ -516,16 +540,15 @@ async function saveVpk() {
 
 // --- event wiring ------------------------------------------------------------------------------------------------
 
-el.drop.addEventListener('click', async () => {
-  if (!accepting()) return;
-  try {
-    const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
-    await startFromDirectory(dirHandle);
-  } catch (e) {
-    if (e && e.name === 'AbortError') return;
-    Object.assign(ui, { state: 'rejected', note: ['err', e.message] });
-    render();
-  }
+el.drop.addEventListener('click', () => {
+  if (!SAVE_API_SUPPORTED || ui.state === 'scanning' || ui.state === 'building' || ui.state === 'saving') return;
+  el['dir-input'].click();
+});
+
+el['dir-input'].addEventListener('change', async () => {
+  const picked = entriesFromFileList(el['dir-input'].files);
+  el['dir-input'].value = '';
+  if (picked) await startFromEntries(picked.rootName, picked.entries);
 });
 
 el.save.addEventListener('click', () => { saveVpk(); });
@@ -536,7 +559,8 @@ function setDragging(on) {
 }
 
 document.addEventListener('dragenter', (e) => {
-  if (!accepting() || ![...e.dataTransfer.types].includes('Files')) return;
+  if (!SAVE_API_SUPPORTED || ['scanning', 'building', 'saving'].includes(ui.state)) return;
+  if (![...e.dataTransfer.types].includes('Files')) return;
   dragDepth += 1;
   setDragging(true);
 });
@@ -552,29 +576,36 @@ document.addEventListener('drop', async (e) => {
   e.preventDefault();
   dragDepth = 0;
   setDragging(false);
-  if (!accepting()) return;
+  if (!SAVE_API_SUPPORTED || ['scanning', 'building', 'saving'].includes(ui.state)) return;
   const item = [...(e.dataTransfer.items || [])].find((it) => it.kind === 'file');
-  if (!item || typeof item.getAsFileSystemHandle !== 'function') {
-    Object.assign(ui, { state: 'rejected', note: ['err', 'Drop the game folder (not an archive), or click Select game folder.'] });
+  const entry = item && typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+  if (!entry || !entry.isDirectory) {
+    Object.assign(ui, {
+      state: 'rejected',
+      note: ['err', 'Drop the "Terminator 2D NO FATE" folder itself, or click Select game folder.'],
+    });
     render();
     return;
   }
   try {
-    const handle = await item.getAsFileSystemHandle();
-    if (!handle || handle.kind !== 'directory') {
-      throw new Error('Drop the "Terminator 2D NO FATE" folder itself, not a single file.');
-    }
-    await startFromDirectory(handle);
+    const collected = [];
+    await walkDroppedDir(entry, '', collected);
+    await startFromEntries(entry.name, collected);
   } catch (err) {
     Object.assign(ui, { state: 'rejected', note: ['err', err.message] });
     render();
   }
 });
 
-setInterval(render, 1000);
 render();
 
 fetch('base/version.txt', { cache: 'no-cache' })
   .then((r) => (r.ok ? r.text() : ''))
-  .then((v) => { if (v.trim()) el.version.textContent = ` · build ${v.trim()}`; })
+  .then((v) => {
+    const trimmed = v.trim();
+    if (trimmed) {
+      el.version.textContent = `build ${trimmed}`;
+      el.version.hidden = false;
+    }
+  })
   .catch(() => {});
