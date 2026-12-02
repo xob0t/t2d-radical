@@ -94,11 +94,7 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
-import frametable  # noqa: E402
-import packs as packs_mod  # noqa: E402
 import port  # noqa: E402
-import programs as programs_mod  # noqa: E402
-import provenance  # noqa: E402
 
 WORK = port.WORK
 
@@ -373,6 +369,8 @@ def pack(rects, srcs, page, border, open_pages=8):
     A rect tries the pages of its scene set first. Then, as the port lets frames of the next scene set fill the last
     page of the one before, it tries the last `open_pages` --page pages opened for scene sets (not language fonts or
     frames no scene reaches, which get pages of their own) that are under nine tenths full. Then a new page."""
+    if open_pages < 0:
+        raise ValueError(f'open_pages must be >= 0, got {open_pages}')
     pages = []
     by_key = collections.defaultdict(list)
     recent = []  # shareable --page pages, newest last
@@ -380,7 +378,7 @@ def pack(rects, srcs, page, border, open_pages=8):
         src = srcs[r['k']]
         S = src.shape[0]
         cands = list(by_key[r['key']])
-        if r['key'][0] < 2:
+        if r['key'][0] < 2 and open_pages > 0:
             cands += [pg for pg in reversed(recent[-open_pages:]) if pg not in cands and pg.fill() < 0.9]
         placed = None
         for pg in cands:
@@ -744,6 +742,11 @@ def write_pack(out, rects, decoded, pngs, fmt, page, border, passes, open_pages=
 
 
 def main():
+    import frametable
+    import packs as packs_mod
+    import programs as programs_mod
+    import provenance
+
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install (read only, after the build identity check)')
     ap.add_argument('--radical', help='Radical checkout, for radical.exe (default: tools/port.py)')

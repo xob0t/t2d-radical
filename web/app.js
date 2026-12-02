@@ -16,11 +16,12 @@ const REQUIRED_DATA_FILES = [
   'Resources/unity_builtin_extra',
 ];
 
-// Prebuilt base files staged by scripts/vita/stage_web.py into web/base/ and livearea/
+// Prebuilt base files staged by scripts/vita/stage_web.py (via Radical's tools/web-builder/export_base.py)
 const BASE_VPK_ENTRIES = [
   ['eboot.bin', 'base/eboot.bin'],
   ['sce_sys/param.sfo', 'base/param.sfo'],
   ['sce_sys/livearea/contents/template.xml', '../livearea/template.xml'],
+  ['radical-game.txt', 'base/radical-game.txt'],
   ['il2cpp_data/Metadata/global-metadata.dat', 'base/il2cpp_data/Metadata/global-metadata.dat'],
   ['il2cpp_data/Resources/mscorlib.dll-resources.dat', 'base/il2cpp_data/Resources/mscorlib.dll-resources.dat'],
   ['typetrees/6000.0.60f1.bin', 'base/typetrees/6000.0.60f1.bin'],
@@ -32,7 +33,6 @@ const GENERATED_VPK_ENTRIES = [
   ['sce_sys/pic0.png', 'pic0.png'],
   ['sce_sys/livearea/contents/bg0.png', 'bg0.png'],
   ['sce_sys/livearea/contents/startup.png', 'startup.png'],
-  ['radical-game.txt', 'radical-game.txt'],
   ['texture-pack-f8/manifest.bin', 'manifest.bin'],
   ['texture-pack-f8/pages.bin', 'pages.bin'],
 ];
@@ -256,12 +256,14 @@ async function scanGameFolder(rootHandle) {
 }
 
 async function checkBaseReady() {
-  const res = await fetch('base/eboot.bin', { method: 'HEAD', cache: 'no-cache' });
-  if (!res.ok) {
-    throw new Error(
-      `Prebuilt Vita base files are missing (base/eboot.bin HTTP ${res.status}). `
-      + 'Stage the site with: python -I scripts/vita/stage_web.py',
-    );
+  for (const url of ['base/base-manifest.json', 'base/passes.json', 'base/eboot.bin']) {
+    const res = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
+    if (!res.ok) {
+      throw new Error(
+        `Prebuilt Vita base files are missing (${url} HTTP ${res.status}). `
+        + 'Stage the site with: python -I scripts/vita/stage_web.py',
+      );
+    }
   }
 }
 

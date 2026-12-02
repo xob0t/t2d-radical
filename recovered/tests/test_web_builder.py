@@ -1,7 +1,7 @@
-"""Tests for the T2D browser VPK builder (web/builder.py, web/zip_stream.js, scripts/vita/stage_web.py).
+"""Tests for the T2D browser VPK builder (web/builder.py, scripts/vita/stage_web.py).
 
-No game files are needed: synthetic SerializedFile texture packs, synthetic frame tables, and synthetic
-VPKs test every stage, including byte-for-byte identity between builder.build() and tools/atlas-repack/pack.py.
+No game files are needed: synthetic SerializedFile texture packs, synthetic frame tables, synthetic
+verified VPKs, and clean-import checks test every stage, including byte-for-byte identity with pack.py.
 """
 
 import gzip
@@ -27,16 +27,48 @@ sys.path.insert(0, str(REPO / 'tools'))
 sys.path.insert(0, str(REPO / 'tools' / 'atlas-repack'))
 
 import locate  # noqa: E402
-RADICAL = locate.radical(exe=False, needs=('texture_pack',))
+RADICAL = locate.radical(exe=False, needs=('pipeline', 'vita_target', 'texture_pack', 'web_builder'))
 sys.path.insert(0, str(RADICAL / 'tools' / 'texture-pack'))
+sys.path.insert(0, str(RADICAL / 'tools' / 'web-builder'))
 sys.path.insert(0, str(REPO / 'web'))
 sys.path.insert(0, str(REPO / 'scripts' / 'vita'))
 
 import builder  # noqa: E402
+import export_base  # noqa: E402
 import manifest as tp_manifest  # noqa: E402
 import pack as pack_mod  # noqa: E402
 import programs as programs_mod  # noqa: E402
 import stage_web  # noqa: E402
+
+# Radical's tools/recovered/pack.py under a distinct handle (pack_mod is tools/atlas-repack/pack.py)
+import importlib.util  # noqa: E402
+_rp_spec = importlib.util.spec_from_file_location('radical_recovered_pack', RADICAL / 'tools' / 'recovered' / 'pack.py')
+_rp_mod = importlib.util.module_from_spec(_rp_spec)
+_rp_spec.loader.exec_module(_rp_mod)
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _make_sfo(entries):
+    keys = bytearray()
+    datas = bytearray()
+    index = bytearray()
+    for key, val in entries:
+        k_off = len(keys)
+        keys += key.encode('ascii') + b'\x00'
+        raw = val.encode('utf-8') + b'\x00'
+        max_len = (len(raw) + 3) & ~3
+        d_off = len(datas)
+        datas += raw.ljust(max_len, b'\x00')
+        index += struct.pack('<HHIII', k_off, 0x0204, len(raw), max_len, d_off)
+    while len(keys) & 3:
+        keys += b'\x00'
+    key_off = 20 + len(index)
+    data_off = key_off + len(keys)
+    head = struct.pack('<4sIIII', b'\x00PSF', 0x00000101, key_off, data_off, len(entries))
+    return bytes(head + index + keys + datas)
 
 
 def _make_serialized_text_assets(assets):
@@ -51,9 +83,9 @@ def _make_serialized_text_assets(assets):
 
     meta = bytearray()
     meta += b'6000.0.60f1\0'
-    meta += struct.pack('<i', 19)  # target platform (Windows64)
-    meta += b'\0'                  # enableTypeTree = False
-    meta += struct.pack('<i', 1)   # ntypes = 1 (TextAsset = 49)
+    meta += struct.pack('<i', 19)
+    meta += b'\0'
+    meta += struct.pack('<i', 1)
     meta += struct.pack('<i', 49) + b'\0' + struct.pack('<H', 0xFFFF) + b'\0' * 16
     meta += struct.pack('<i', len(obj_blobs))
     offset = 0
@@ -67,8 +99,8 @@ def _make_serialized_text_assets(assets):
     data = b''.join(obj_blobs)
     file_size = data_offset + len(data)
     head = bytearray(48)
-    struct.pack_into('>I', head, 8, 22)  # version 22
-    head[16] = 0                         # little-endian
+    struct.pack_into('>I', head, 8, 22)
+    head[16] = 0
     struct.pack_into('>IQQ', head, 20, len(meta), file_size, data_offset)
     return bytes(head) + bytes(meta) + data
 
@@ -76,11 +108,20 @@ def _make_serialized_text_assets(assets):
 def _make_png(w, h, seed):
     rng = np.random.default_rng(seed)
     arr = rng.integers(0, 256, size=(h, w, 4), dtype=np.uint8)
-    # Put solid opaque content in several blocks so LiveArea crop finds opaque pixels.
     arr[4:h - 4, 4:w - 4, 3] = 255
     buf = io.BytesIO()
     Image.fromarray(arr, 'RGBA').save(buf, format='PNG')
     return buf.getvalue(), arr
+
+
+def _pinned_passes(build_name='Steam build 24040403'):
+    pinned = programs_mod.PINNED[build_name]
+    pinned_cg = programs_mod.PINNED_CG[build_name]
+    return [
+        (bytes.fromhex(pinned[n][0]), bytes.fromhex(pinned[n][1]),
+         bytes.fromhex(pinned_cg[n][0]), bytes.fromhex(pinned_cg[n][1]), kind, mask, prop)
+        for n, kind, mask, prop in programs_mod.DECLARED
+    ]
 
 
 class WebBuilderTests(unittest.TestCase):
@@ -89,6 +130,19 @@ class WebBuilderTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_builder_imports_without_dnfile_or_cli_modules(self):
+        """Reproduces Pyodide's package environment (no dnfile, no frametable/il/provenance/programs)."""
+        code = (
+            'import sys\n'
+            'for blocked in ("dnfile", "frametable", "il", "provenance", "programs"):\n'
+            '    sys.modules[blocked] = None\n'
+            f'sys.path[:0] = {[str(REPO / "web"), str(REPO / "tools"), str(REPO / "tools" / "atlas-repack"), str(RADICAL / "tools" / "texture-pack"), str(RADICAL / "tools" / "web-builder")]!r}\n'
+            'import builder\n'
+            'assert hasattr(builder, "inspect") and hasattr(builder, "build")\n'
+        )
+        r = subprocess.run([sys.executable, '-I', '-B', '-c', code], capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_inspect_accepts_and_rejects(self):
         bin_path = self.tmp / 'GameAssembly.dll'
@@ -103,8 +157,8 @@ class WebBuilderTests(unittest.TestCase):
             'game': {
                 'builds': [{
                     'name': 'Synthetic build 1',
-                    'binary': hashlib.sha256(bin_bytes).hexdigest(),
-                    'metadata': hashlib.sha256(meta_bytes).hexdigest(),
+                    'binary': _sha(bin_bytes),
+                    'metadata': _sha(meta_bytes),
                 }]
             }
         }), encoding='utf-8')
@@ -113,17 +167,38 @@ class WebBuilderTests(unittest.TestCase):
         self.assertTrue(ok['ok'])
         self.assertEqual(ok['build'], 'Synthetic build 1')
 
-        # Wrong binary bytes -> rejected
         bin_path.write_bytes(b'WRONG-BINARY')
         bad = builder.inspect(str(bin_path), str(meta_path), str(gp))
         self.assertFalse(bad['ok'])
         self.assertIn('not a supported build', bad['error'])
 
-        # Missing file -> rejected cleanly
         bin_path.unlink()
         missing = builder.inspect(str(bin_path), str(meta_path), str(gp))
         self.assertFalse(missing['ok'])
         self.assertIn('GameAssembly.dll', missing['error'])
+
+    def test_open_pages_zero_and_negative(self):
+        """Regression test for Codex finding #5: open_pages=0 must not self-evict or crash."""
+        rng = np.random.default_rng(7)
+        arr = rng.integers(0, 256, size=(32, 32, 4), dtype=np.uint8)
+        src_u16 = builder._quantize4_u16_bottom_first(arr)
+        src_ref = pack_mod.page_values(arr, 'rgba4444')
+        rects_lean = [
+            {'k': 0, 'x': 0, 'y': 0, 'w': 14, 'h': 14, 'key': (1, (0,)), 'scenes': {0}},
+            {'k': 0, 'x': 16, 'y': 0, 'w': 14, 'h': 14, 'key': (1, (0,)), 'scenes': {0}},
+            {'k': 0, 'x': 0, 'y': 16, 'w': 14, 'h': 14, 'key': (1, (1,)), 'scenes': {1}},
+        ]
+        rects_ref = [dict(r) for r in rects_lean]
+
+        pages_lean = builder.pack_rgba4444_lean(rects_lean, {0: src_u16}, page=16, border=1, open_pages=0, codec='none')
+        pages_ref = pack_mod.pack(rects_ref, {0: src_ref}, page=16, border=1, open_pages=0)
+        self.assertEqual(len(pages_lean), len(pages_ref))
+        for pl, pr in zip(pages_lean, pages_ref):
+            self.assertEqual((pl.w, pl.h), (pr.w, pr.h))
+            self.assertEqual(pl.stored, pack_mod.encode_values(pr.vals, 'rgba4444'))
+
+        with self.assertRaises(ValueError):
+            builder.pack_rgba4444_lean(rects_lean, {0: src_u16}, page=16, border=1, open_pages=-1)
 
     def test_build_matches_pack_py_byte_for_byte_and_makes_livearea(self):
         pack_size = 128
@@ -137,7 +212,6 @@ class WebBuilderTests(unittest.TestCase):
             ('unrelated', b'hello'),
         ]))
 
-        # Frame table covering shared, per-scene, language font, unreached, oversize, and LiveArea sprites.
         table = {
             'rows': 6,
             'pack_size': pack_size,
@@ -191,30 +265,32 @@ class WebBuilderTests(unittest.TestCase):
                 {'name': 'Level2', 'keys': ['level:12']},
             ],
             'images': {
-                'IMAGE_HIGH_T800_ARRAY_3': [0, 1, 2],      # shared (>= 50%)
-                'IMAGE_TITLE_BACKGROUND_TOP': [0],         # Title only
-                'IMAGE_TITLE_BACKGROUND_BOTTOM': [0, 1],   # shared
-                'IMAGE_TITLE_FIRE': [1],                   # Level1 only
-                'IMAGE_T2D_NO_FATE_LOGO': [2],             # Level2 only
+                'IMAGE_HIGH_T800_ARRAY_3': [0, 1, 2],
+                'IMAGE_TITLE_BACKGROUND_TOP': [0],
+                'IMAGE_TITLE_BACKGROUND_BOTTOM': [0, 1],
+                'IMAGE_TITLE_FIRE': [1],
+                'IMAGE_T2D_NO_FATE_LOGO': [2],
             },
         }
+        build_name = 'Steam build 24040403'
+        passes = _pinned_passes(build_name)
 
         base_dir = self.tmp / 'base'
         base_dir.mkdir()
         with gzip.open(base_dir / 'frametable.json.gz', 'wb') as gz:
             gz.write(json.dumps(table).encode('utf-8'))
         (base_dir / 'scenes.json').write_text(json.dumps(scenes_json), encoding='utf-8')
+        (base_dir / 'passes.json').write_text(
+            json.dumps(stage_web.serialize_passes(build_name, passes)), encoding='utf-8'
+        )
 
         web_out = self.tmp / 'web-out'
-        build_name = 'Steam build 24040403'
-        logs = []
         summary = builder.build(
             str(res_assets),
             str(base_dir),
             str(web_out),
             build_name,
-            game_pack_path=str(REPO / 'recovered' / 'game-pack.json'),
-            log=logs.append,
+            log=lambda *_a: None,
             page=64,
             border=1,
             open_pages=2,
@@ -225,7 +301,6 @@ class WebBuilderTests(unittest.TestCase):
         self.assertGreater(summary['pages'], 0)
         self.assertEqual(summary['rects'], 6)
 
-        # Build the exact same pack with tools/atlas-repack/pack.py's write_pack() and compare byte-for-byte.
         ref_out = self.tmp / 'ref-out'
         ref_out.mkdir()
         decoded = {0: arr0, 1: arr1}
@@ -238,7 +313,6 @@ class WebBuilderTests(unittest.TestCase):
                      'scenes': set(use.get(im['row'], ())), 'names': {im['name']}}
                 r['key'] = pack_mod.group_key(r['scenes'], im['name'], len(scenes_json['scenes']), 0.5)
                 rects.append(r)
-        passes = builder._passes_for_build(build_name)
         scene_keys = [sc['keys'] for sc in scenes_json['scenes']]
         pack_mod.write_pack(ref_out, rects, decoded, pngs, 'rgba4444', 64, 1, passes, open_pages=2,
                             codec='lz4', how='groups', scene_keys=scene_keys)
@@ -246,60 +320,146 @@ class WebBuilderTests(unittest.TestCase):
         self.assertEqual((web_out / 'pages.bin').read_bytes(), (ref_out / 'pages.bin').read_bytes())
         self.assertEqual((web_out / 'manifest.bin').read_bytes(), (ref_out / 'manifest.bin').read_bytes())
 
-        # Radical's manifest verifier accepts the browser-built pack.
         bad = tp_manifest.verify_pack(web_out, (web_out / 'manifest.bin').read_bytes(), tp_manifest.lz4_decoder())
         self.assertEqual(bad, [])
 
-        # LiveArea images exist with PS Vita dimensions and 8-bit indexed palette mode.
-        expected_art = {
+        for fname, (w, h, has_trns) in {
             'icon0.png': (128, 128, False),
             'bg0.png': (840, 500, False),
             'startup.png': (280, 158, True),
             'pic0.png': (960, 544, False),
-        }
-        for fname, (w, h, has_trns) in expected_art.items():
+        }.items():
             with Image.open(web_out / fname) as im:
                 self.assertEqual(im.size, (w, h), fname)
                 self.assertEqual(im.mode, 'P', fname)
                 if has_trns:
                     self.assertIn('transparency', im.info, fname)
 
-        # Self-contained app0: radical-game.txt
-        cfg = (web_out / 'radical-game.txt').read_text(encoding='utf-8')
-        self.assertIn('title_id TNFR00001', cfg)
-        self.assertIn('data app0:/data', cfg)
-        self.assertIn('schemas app0:/typetrees', cfg)
-        self.assertIn('texture_pack app0:/texture-pack-f8/manifest.bin', cfg)
+    def _make_fake_repo_and_vpk(self, build_name='Steam build 24040403'):
+        fake_repo = self.tmp / 'repo'
+        (fake_repo / 'work').mkdir(parents=True)
+        shutil.copytree(REPO / 'web', fake_repo / 'web', ignore=shutil.ignore_patterns('base', '__pycache__'))
+        shutil.copytree(REPO / 'tools', fake_repo / 'tools', ignore=shutil.ignore_patterns('__pycache__'))
+        pack_dir = fake_repo / 'recovered'
+        pack_dir.mkdir()
+        gp = {
+            'format': 1,
+            'name': 't2d',
+            'game': {
+                'binary': 'GameAssembly.dll',
+                'metadata': 'Terminator 2D NO FATE_Data/il2cpp_data/Metadata/global-metadata.dat',
+                'builds': [{'name': build_name, 'binary': 'a' * 64, 'metadata': 'b' * 64}],
+            },
+            'vita': {
+                'title_id': 'TNFR00001',
+                'title': 'T2D: NO FATE (Radical)',
+                'data': 'ux0:radical-data/t2d/Data',
+                'platform': 'WindowsPlayer',
+                'texture_pack': 'ux0:radical-data/t2d/texture-pack-f8/manifest.bin',
+            },
+            'assemblies': [{'name': 'Assembly-CSharp'}],
+        }
+        (pack_dir / 'game-pack.json').write_text(json.dumps(gp), encoding='utf-8')
+        loaded = _rp_mod.load(str(pack_dir))
 
-    def test_stage_site_populates_every_url_web_fetches(self):
-        vpk = self.tmp / 'radical_vita_game.vpk'
-        with zipfile.ZipFile(vpk, 'w') as zf:
+        rec_dir = fake_repo / 'work' / 'recovered' / 'rewind'
+        rec_dir.mkdir(parents=True)
+        rec_path = rec_dir / 'provenance.json'
+        rec_bytes = b'{"stage":"recover"}'
+        rec_path.write_bytes(rec_bytes)
+        rec_sha = _sha(rec_bytes)
+
+        pkg_dir = fake_repo / 'work' / 'recovered-build' / 'armv7'
+        vpk_dir = pkg_dir / 'vpk'
+        vpk_dir.mkdir(parents=True)
+        bi = {
+            'pack': loaded.name,
+            'pack_digest': loaded.digest,
+            'game_build': build_name,
+            'arch': 'armv7',
+            'config': 'Release',
+            'vita': {'title_id': 'TNFR00001', 'title': 'T2D: NO FATE (Radical)', 'platform': 'WindowsPlayer'},
+            'provenance': {'recover': rec_sha},
+        }
+        bi_bytes = json.dumps(bi).encode('utf-8')
+        (pkg_dir / 'build-info.json').write_bytes(bi_bytes)
+
+        pkg_rec = {
+            'format': 1,
+            'stage': 'package',
+            'arch': 'armv7',
+            'config': 'Release',
+            'pack': {'name': loaded.name, 'digest': loaded.digest},
+            'outputs': {'build-info.json': _sha(bi_bytes)},
+        }
+        pkg_rec_bytes = json.dumps(pkg_rec).encode('utf-8')
+        (pkg_dir / 'provenance.json').write_bytes(pkg_rec_bytes)
+
+        vpk_path = vpk_dir / 'radical_vita_game.vpk'
+        with zipfile.ZipFile(vpk_path, 'w') as zf:
             zf.writestr('eboot.bin', b'EBOOT')
-            zf.writestr('sce_sys/param.sfo', b'SFO')
+            zf.writestr('sce_sys/param.sfo', _make_sfo([('TITLE_ID', 'TNFR00001'), ('TITLE', 'T2D')]))
             zf.writestr('il2cpp_data/Metadata/global-metadata.dat', b'META')
             zf.writestr('il2cpp_data/Resources/mscorlib.dll-resources.dat', b'RES')
+        vpk_rec = {
+            'format': 1,
+            'stage': 'vpk',
+            'arch': 'armv7',
+            'config': 'Release',
+            'pack': {'name': loaded.name, 'digest': loaded.digest},
+            'after': _sha(pkg_rec_bytes),
+            'toolchain': {'radical_sources': 'e' * 64},
+            'outputs': {'radical_vita_game.vpk': _sha(vpk_path.read_bytes())},
+            'vita_build': {'title_id': 'TNFR00001'},
+        }
+        (vpk_dir / 'provenance.json').write_text(json.dumps(vpk_rec), encoding='utf-8')
 
         schemas = self.tmp / 'typetrees'
         schemas.mkdir()
         (schemas / '6000.0.60f1.bin').write_bytes(b'SCHEMA60')
         (schemas / '6000.0.51f1.bin').write_bytes(b'SCHEMA51')
-
         scenes = self.tmp / 'scenes.json'
         scenes.write_text('{"scenes": [], "images": {}}', encoding='utf-8')
+        return fake_repo, vpk_path, rec_path, schemas, scenes
 
-        # Stub frametable.read so stage_site needs no real Assembly-CSharp.dll.
+    def test_stage_site_safety_provenance_and_manifest(self):
+        build_name = 'Steam build 24040403'
+        fake_repo, vpk_path, rec_path, schemas, scenes = self._make_fake_repo_and_vpk(build_name)
+        passes = _pinned_passes(build_name)
+
         orig_read = stage_web.frametable.read
         stage_web.frametable.read = lambda _data, log=None: {
             'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
         }
         try:
-            site = self.tmp / 'site'
-            info = stage_web.stage_site(site, vpk, b'FAKEASM', scenes, schemas, RADICAL, version='test-1', repo=REPO)
+            # 1. --out work must be refused WITHOUT deleting work/ (Codex finding #2).
+            with self.assertRaises(export_base.ExportError):
+                stage_web.stage_site(
+                    fake_repo / 'work', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                    RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
+                )
+            self.assertTrue(vpk_path.is_file())
+
+            # 2. Recover provenance mismatch must be refused (Codex finding #3).
+            other_rec = self.tmp / 'other-recover.json'
+            other_rec.write_bytes(b'{"stage":"recover","other":true}')
+            with self.assertRaises(export_base.ExportError):
+                stage_web.stage_site(
+                    fake_repo / 'work' / 'web-site', vpk_path, b'ASM', other_rec, build_name, passes, scenes, schemas,
+                    RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
+                )
+
+            # 3. Clean staging succeeds and populates every URL worker.js + app.js fetch.
+            site = fake_repo / 'work' / 'web-site'
+            info = stage_web.stage_site(
+                site, vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                RADICAL, version='test-1', repo=fake_repo, require_current_radical=False,
+            )
         finally:
             stage_web.frametable.read = orig_read
 
-        self.assertEqual(info['version'], 'test-1')
-        # Every file worker.js and app.js fetches relative to site/web/ must exist.
+        self.assertEqual(info['title_id'], 'TNFR00001')
+        self.assertEqual(info['passes'], len(passes))
         must_exist = [
             'index.html',
             '.nojekyll',
@@ -307,6 +467,7 @@ class WebBuilderTests(unittest.TestCase):
             'web/style.css',
             'web/app.js',
             'web/worker.js',
+            'web/worker_helpers.js',
             'web/zip_stream.js',
             'web/builder.py',
             'web/favicon.svg',
@@ -314,15 +475,15 @@ class WebBuilderTests(unittest.TestCase):
             'livearea/template.xml',
             'recovered/game-pack.json',
             'tools/port.py',
-            'tools/atlas-repack/il.py',
-            'tools/atlas-repack/frametable.py',
             'tools/atlas-repack/packs.py',
-            'tools/atlas-repack/programs.py',
-            'tools/atlas-repack/provenance.py',
             'tools/atlas-repack/pack.py',
             'tools/texture-pack/manifest.py',
+            'tools/web-builder/livearea.py',
             'web/base/eboot.bin',
             'web/base/param.sfo',
+            'web/base/radical-game.txt',
+            'web/base/base-manifest.json',
+            'web/base/passes.json',
             'web/base/il2cpp_data/Metadata/global-metadata.dat',
             'web/base/il2cpp_data/Resources/mscorlib.dll-resources.dat',
             'web/base/frametable.json.gz',
@@ -333,40 +494,9 @@ class WebBuilderTests(unittest.TestCase):
         ]
         for rel in must_exist:
             self.assertTrue((site / rel).is_file(), f'missing staged file: {rel}')
-
-    def test_zip_stream_js_produces_valid_zip(self):
-        node = shutil.which('node')
-        if not node:
-            self.skipTest('node not available')
-        out_zip = self.tmp / 'out.vpk'
-        script = f"""
-import fs from 'node:fs';
-import {{ pathToFileURL }} from 'node:url';
-const {{ ZipStreamWriter }} = await import({json.dumps((REPO / 'web' / 'zip_stream.js').as_uri())});
-const chunks = [];
-const writable = {{
-  async write(data) {{ chunks.push(Buffer.from(data)); }},
-  async close() {{ fs.writeFileSync({json.dumps(str(out_zip))}, Buffer.concat(chunks)); }},
-}};
-const zip = new ZipStreamWriter(writable);
-await zip.addBytes('eboot.bin', new Uint8Array([1, 2, 3, 4, 5]));
-const big = new Uint8Array(100000);
-for (let i = 0; i < big.length; i++) big[i] = (i * 31) & 0xff;
-await zip.addBlob('data/resources.resource', new Blob([big]));
-await zip.addBytes('data/empty.bin', new Uint8Array(0));
-const total = await zip.finish();
-if (total !== fs.statSync({json.dumps(str(out_zip))}).size) throw new Error('size mismatch');
-"""
-        r = subprocess.run([node, '--input-type=module', '-e', script], capture_output=True, text=True, check=False)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        with zipfile.ZipFile(out_zip, 'r') as zf:
-            self.assertIsNone(zf.testzip())
-            self.assertEqual(zf.namelist(), ['eboot.bin', 'data/resources.resource', 'data/empty.bin'])
-            self.assertEqual(zf.read('eboot.bin'), b'\x01\x02\x03\x04\x05')
-            self.assertEqual(zf.read('data/empty.bin'), b'')
-            big_got = zf.read('data/resources.resource')
-            self.assertEqual(len(big_got), 100000)
-            self.assertEqual(big_got[:4], bytes([0, 31, 62, 93]))
+        # CLI-only modules must NOT be shipped into the browser site.
+        for cli_only in ('tools/atlas-repack/il.py', 'tools/atlas-repack/frametable.py'):
+            self.assertFalse((site / cli_only).exists(), f'CLI-only script should not be staged: {cli_only}')
 
 
 if __name__ == '__main__':

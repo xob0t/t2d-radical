@@ -38,8 +38,9 @@ WORK = REPO / "work"
 # vita_target 6 adds
 # Radical.Runtime.Target() ("pc" / "vita"), which recovered/passes/Platform.cs calls to clear FULL_SCREEN and set
 # NO_EXIT on the Vita while keeping Application.platform = WindowsPlayer. run_harness 2 adds optional steam_appid to
-# tools/coverage/common.py's run_radical().
-API = {"pipeline": 4, "run_harness": 2, "vita_target": 6, "texture_pack": 8}
+# tools/coverage/common.py's run_radical(). web_builder 1 adds Radical's tools/web-builder (verified Vita VPK
+# web-base exporter, app0:/ radical-game.txt generator, streaming zip_stream.js, worker_helpers.js, livearea.py).
+API = {"pipeline": 4, "run_harness": 2, "vita_target": 6, "texture_pack": 8, "web_builder": 1}
 _reported = set()
 
 

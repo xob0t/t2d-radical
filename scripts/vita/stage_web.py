@@ -1,33 +1,29 @@
-"""Stages the T2D browser VPK builder (web/) with the local prebuilt Vita base files into work/web-site/.
+"""Stages the T2D browser VPK builder (web/) with provenance-verified Vita base files into work/web-site/.
 
-The browser builder needs static repo files (web/, livearea/template.xml, recovered/game-pack.json, tools/)
-plus the locally built Vita base artifacts (which stay out of git):
-  web/base/eboot.bin
-  web/base/param.sfo
-  web/base/il2cpp_data/Metadata/global-metadata.dat
-  web/base/il2cpp_data/Resources/mscorlib.dll-resources.dat
-  web/base/frametable.json.gz
-  web/base/scenes.json
-  web/base/typetrees/6000.0.60f1.bin
-  web/base/typetrees/6000.0.51f1.bin
-  web/base/version.txt
+Uses Radical's generic tools/web-builder/export_base.py (web_builder API 1) to verify the VPK stage's full
+provenance chain (vpk -> package -> build-info.json, VPK SHA-256, game pack digest, Radical source digest,
+and param.sfo TITLE_ID), export eboot.bin, param.sfo, il2cpp_data/, type-tree schemas, app0:/ radical-game.txt
+and base-manifest.json, and then adds T2D's verified frame table (bound to the same recover provenance record),
+verified shader pass declarations (probed via radical.exe --probe programs on the same Radical checkout),
+scenes.json, and static web assets.
 
 Usage:
   python -I scripts/vita/stage_web.py [--out work/web-site] [--vpk <radical_vita_game.vpk>]
       [--asm <recover stage>/assemblies/Assembly-CSharp.dll] [--game <T2D folder>]
-      [--schemas <radical>/work/typetrees] [--scenes <t2d-no-fate-vita>/tools/downgrade/atlas/scenes.json]
-      [--serve [PORT]]
+      [--radical <Radical checkout>] [--schemas <radical>/work/typetrees]
+      [--scenes <t2d-no-fate-vita>/tools/downgrade/atlas/scenes.json] [--serve [PORT]]
 """
 
 import argparse
 import functools
 import gzip
+import hashlib
 import http.server
 import json
+import os
 import shutil
 import subprocess
 import sys
-import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -41,17 +37,13 @@ sys.path.insert(0, str(REPO / 'tools' / 'atlas-repack'))
 import frametable  # noqa: E402
 import locate  # noqa: E402
 import port  # noqa: E402
+import programs as programs_mod  # noqa: E402
 import provenance  # noqa: E402
 
 DEFAULT_OUT = REPO / 'work' / 'web-site'
-SCHEMAS = ('6000.0.60f1.bin', '6000.0.51f1.bin')
-VPK_MEMBERS = (
-    ('eboot.bin', 'eboot.bin'),
-    ('sce_sys/param.sfo', 'param.sfo'),
-    ('il2cpp_data/Metadata/global-metadata.dat', 'il2cpp_data/Metadata/global-metadata.dat'),
-    ('il2cpp_data/Resources/mscorlib.dll-resources.dat', 'il2cpp_data/Resources/mscorlib.dll-resources.dat'),
-)
-ATLAS_SCRIPTS = ('il.py', 'frametable.py', 'packs.py', 'programs.py', 'provenance.py', 'pack.py')
+SCHEMAS = ('6000.0.60f1', '6000.0.51f1')
+TEXTURE_PACK_REL = 'texture-pack-f8/manifest.bin'
+ATLAS_SCRIPTS = ('packs.py', 'pack.py')
 
 
 def git_version(repo=REPO):
@@ -75,83 +67,143 @@ def _copy_file(src, dst):
     shutil.copy2(src, dst)
 
 
-def stage_site(out_dir, vpk_path, asm_bytes, scenes_path, schemas_dir, radical_root, version=None, repo=REPO):
-    """Stages the complete browser builder site into `out_dir`. Returns a dict of staged file counts/sizes."""
-    out = Path(out_dir)
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True, exist_ok=True)
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
 
-    # 1. Static site files from this repo
-    web_src = repo / 'web'
-    web_dst = out / 'web'
-    web_dst.mkdir(parents=True, exist_ok=True)
-    for item in sorted(web_src.iterdir()):
-        if item.name == 'base' or item.name == '__pycache__':
-            continue
-        if item.is_file():
-            _copy_file(item, web_dst / item.name)
 
-    _copy_file(repo / 'livearea' / 'template.xml', out / 'livearea' / 'template.xml')
-    _copy_file(repo / 'recovered' / 'game-pack.json', out / 'recovered' / 'game-pack.json')
-    _copy_file(repo / 'tools' / 'port.py', out / 'tools' / 'port.py')
-    for name in ATLAS_SCRIPTS:
-        _copy_file(repo / 'tools' / 'atlas-repack' / name, out / 'tools' / 'atlas-repack' / name)
-    _copy_file(Path(radical_root) / 'tools' / 'texture-pack' / 'manifest.py',
-               out / 'tools' / 'texture-pack' / 'manifest.py')
+def _load_radical_web_builder(radical_root):
+    wb_dir = Path(radical_root) / 'tools' / 'web-builder'
+    if str(wb_dir) not in sys.path:
+        sys.path.insert(0, str(wb_dir))
+    import export_base
+    import livearea as radical_livearea
+    return export_base, radical_livearea
 
-    # 2. Prebuilt Vita base files into web/base/
-    base_dir = web_dst / 'base'
-    base_dir.mkdir(parents=True, exist_ok=True)
 
-    vpk_path = Path(vpk_path)
-    if not vpk_path.is_file():
-        raise FileNotFoundError(f'VPK not found: {vpk_path} (run python -I scripts/vita/build.py first)')
-    with zipfile.ZipFile(vpk_path, 'r') as zf:
-        names = set(zf.namelist())
-        for src_member, dst_rel in VPK_MEMBERS:
-            if src_member not in names:
-                raise ValueError(f'{vpk_path} is missing required member {src_member}')
-            dst = base_dir / dst_rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(zf.read(src_member))
+def serialize_passes(build_name, passes, radical_sources=None):
+    return {
+        'format': 1,
+        'build': build_name,
+        'radical_sources': radical_sources,
+        'passes': [
+            {
+                'vs': vs.hex(),
+                'ps': ps.hex(),
+                'cg_vs': cg_vs.hex(),
+                'cg_ps': cg_ps.hex(),
+                'kind': kind,
+                'mask': mask,
+                'property': prop,
+            }
+            for vs, ps, cg_vs, cg_ps, kind, mask, prop in passes
+        ],
+    }
 
-    # 3. Frame table (gzipped JSON, deterministic header mtime=0)
+
+def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, passes, scenes_path, schemas_dir,
+               radical_root, version=None, repo=REPO, require_current_radical=True, pack_env=None, pack_dir=None):
+    """Validates all inputs and atomically stages the complete browser builder site into `out_dir`."""
+    export_base, radical_livearea = _load_radical_web_builder(radical_root)
+    radical_root = Path(radical_root).resolve()
+    scenes_path = Path(scenes_path)
+    if not scenes_path.is_file():
+        raise FileNotFoundError(f'scenes.json not found: {scenes_path}')
+
+    # Validate output path is a strict descendant of repo/work and overlaps no inputs BEFORE touching disk.
+    work_root = Path(repo) / 'work'
+    vpk_p = Path(vpk_path)
+    forbidden = [vpk_p, vpk_p.parent, vpk_p.parent.parent, scenes_path, Path(schemas_dir)]
+    if recover_record_path is not None:
+        rec_p = Path(recover_record_path)
+        forbidden.extend([rec_p, rec_p.parent])
+    out = export_base.strict_inside_work(out_dir, work_root, forbidden_roots=forbidden)
+
+    # Read and validate frame table before staging.
     table = frametable.read(asm_bytes, log=lambda *_a: None)
     if table['problems']:
         raise ValueError(f'Frame table has {len(table["problems"])} problems (first: {table["problems"][0]})')
     ft_json = json.dumps(table, separators=(',', ':')).encode('utf-8')
-    with open(base_dir / 'frametable.json.gz', 'wb') as raw_fh:
-        with gzip.GzipFile(filename='frametable.json', mode='wb', fileobj=raw_fh, mtime=0) as gz:
-            gz.write(ft_json)
-
-    # 4. Scene groups and type-tree schemas
-    scenes_path = Path(scenes_path)
-    if not scenes_path.is_file():
-        raise FileNotFoundError(f'scenes.json not found: {scenes_path}')
-    _copy_file(scenes_path, base_dir / 'scenes.json')
-
-    schemas_dir = Path(schemas_dir)
-    for schema in SCHEMAS:
-        src = schemas_dir / schema
-        if not src.is_file():
-            raise FileNotFoundError(
-                f'Type-tree schema missing: {src} '
-                '(run: python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1 in Radical)'
-            )
-        _copy_file(src, base_dir / 'typetrees' / schema)
-
+    recover_sha = _sha256_file(recover_record_path) if recover_record_path is not None else None
     ver = version if version is not None else git_version(repo)
-    (base_dir / 'version.txt').write_text(ver + '\n', encoding='utf-8')
-    (out / 'index.html').write_text('<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n', encoding='utf-8')
-    (out / '.nojekyll').write_text('', encoding='utf-8')
 
+    def populate(tmp_dir):
+        web_src = Path(repo) / 'web'
+        web_dst = tmp_dir / 'web'
+        web_dst.mkdir(parents=True, exist_ok=True)
+        for item in sorted(web_src.iterdir()):
+            if item.name == 'base' or item.name == '__pycache__':
+                continue
+            if item.is_file():
+                _copy_file(item, web_dst / item.name)
+
+        # Generic browser runtime assets from Radical tools/web-builder
+        wb_root = radical_root / 'tools' / 'web-builder'
+        _copy_file(wb_root / 'zip_stream.js', web_dst / 'zip_stream.js')
+        _copy_file(wb_root / 'worker_helpers.js', web_dst / 'worker_helpers.js')
+        _copy_file(wb_root / 'livearea.py', tmp_dir / 'tools' / 'web-builder' / 'livearea.py')
+        (tmp_dir / 'livearea').mkdir(parents=True, exist_ok=True)
+        (tmp_dir / 'livearea' / 'template.xml').write_text(radical_livearea.TEMPLATE_XML, encoding='utf-8')
+
+        # Port + engine Python modules imported by web/worker.js
+        _copy_file(Path(repo) / 'recovered' / 'game-pack.json', tmp_dir / 'recovered' / 'game-pack.json')
+        _copy_file(Path(repo) / 'tools' / 'port.py', tmp_dir / 'tools' / 'port.py')
+        for name in ATLAS_SCRIPTS:
+            _copy_file(Path(repo) / 'tools' / 'atlas-repack' / name, tmp_dir / 'tools' / 'atlas-repack' / name)
+        _copy_file(radical_root / 'tools' / 'texture-pack' / 'manifest.py',
+                   tmp_dir / 'tools' / 'texture-pack' / 'manifest.py')
+
+        # Provenance-verified Vita base export from Radical
+        base_dir = web_dst / 'base'
+        base_manifest = export_base.export_web_base(
+            Path(pack_dir) if pack_dir is not None else Path(repo) / 'recovered',
+            vpk_p,
+            build_name,
+            schemas_dir,
+            SCHEMAS,
+            base_dir,
+            radical_root=radical_root,
+            texture_pack_rel=TEXTURE_PACK_REL,
+            version=ver,
+            require_current_radical=require_current_radical,
+            layout='app0',
+            env=pack_env,
+        )
+
+        # Bind the recovered Assembly-CSharp.dll frame table to the exact same recover stage as the VPK.
+        vpk_recover = base_manifest['provenance'].get('recover_provenance_sha256')
+        if recover_sha is not None and vpk_recover and vpk_recover != recover_sha:
+            raise export_base.ExportError(
+                f'recover provenance mismatch: VPK was built from recover {vpk_recover[:12]}..., '
+                f'but Assembly-CSharp.dll came from {recover_sha[:12]}...'
+            )
+
+        # Write T2D-specific staged metadata: frametable.json.gz, scenes.json, verified passes.json
+        with open(base_dir / 'frametable.json.gz', 'wb') as raw_fh:
+            with gzip.GzipFile(filename='frametable.json', mode='wb', fileobj=raw_fh, mtime=0) as gz:
+                gz.write(ft_json)
+        _copy_file(scenes_path, base_dir / 'scenes.json')
+        passes_doc = serialize_passes(build_name, passes, base_manifest['provenance'].get('radical_sources'))
+        (base_dir / 'passes.json').write_text(json.dumps(passes_doc, indent=2) + '\n', encoding='utf-8')
+
+        (tmp_dir / 'index.html').write_text(
+            '<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n', encoding='utf-8'
+        )
+        (tmp_dir / '.nojekyll').write_text('', encoding='utf-8')
+        return base_manifest
+
+    base_manifest = export_base.stage_into_temp_and_swap(out, populate)
     files = [p for p in out.rglob('*') if p.is_file()]
     return {
         'out': str(out),
         'files': len(files),
         'bytes': sum(p.stat().st_size for p in files),
         'frametable_rows': table['rows'],
+        'passes': len(passes),
+        'title_id': base_manifest['title_id'],
         'version': ver,
     }
 
@@ -171,11 +223,11 @@ def _serve(site_dir, host='127.0.0.1', port_num=8080):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--out', default=str(DEFAULT_OUT), help='output folder under work/ (default work/web-site)')
+    ap.add_argument('--out', default=str(DEFAULT_OUT), help='output subfolder under work/ (default work/web-site)')
     ap.add_argument('--vpk', help='prebuilt radical_vita_game.vpk (default work/recovered-build/armv7/vpk/radical_vita_game.vpk)')
     ap.add_argument('--asm', help='recover stage Assembly-CSharp.dll (default work/recovered/rewind/assemblies/Assembly-CSharp.dll)')
-    ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install for build identity check')
-    ap.add_argument('--radical', help='Radical checkout (default: scripts/locate.py)')
+    ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install for build identity and shader probe checks')
+    ap.add_argument('--radical', help='Radical checkout (validated via scripts/locate.py)')
     ap.add_argument('--vita-port', help='t2d-no-fate-vita checkout for scenes.json')
     ap.add_argument('--schemas', help="Radical's work/typetrees folder")
     ap.add_argument('--scenes', help='path to scenes.json')
@@ -183,25 +235,35 @@ def main():
                     help='serve the staged site locally on 127.0.0.1:PORT after staging')
     a = ap.parse_args()
 
-    out = port.inside_work(a.out)
-    radical = Path(a.radical).resolve() if a.radical else locate.radical(exe=False, needs=('texture_pack',))
+    # Always validate Radical via locate.radical (even with explicit --radical) and require up-to-date radical.exe.
+    radical = locate.radical(
+        root=a.radical,
+        needs=('pipeline', 'vita_target', 'texture_pack', 'web_builder'),
+        exe=True,
+    )
+    export_base, _ = _load_radical_web_builder(radical)
+
     vpk = Path(a.vpk) if a.vpk else REPO / 'work' / 'recovered-build' / 'armv7' / 'vpk' / 'radical_vita_game.vpk'
     schemas = Path(a.schemas) if a.schemas else radical / 'work' / 'typetrees'
-    scenes = Path(a.scenes) if a.scenes else port.vita_port(a.vita_port) / 'tools' / 'downgrade' / 'atlas' / 'scenes.json'
+    vita_port_dir = port.vita_port(a.vita_port)
+    scenes = Path(a.scenes) if a.scenes else vita_port_dir / 'tools' / 'downgrade' / 'atlas' / 'scenes.json'
+    pack_env = dict(os.environ, T2D_PORT=str(vita_port_dir))
 
     try:
         build = port.check_game(a.game, str(radical))
-        asm_bytes, record = provenance.assembly_bytes(a.asm, build)
-    except (port.Refused, provenance.Refused) as exc:
+        asm_bytes, record_path = provenance.assembly_bytes(a.asm, build)
+        passes = programs_mod.read(a.game, build, str(radical), str(schemas))
+        info = stage_site(a.out, vpk, asm_bytes, record_path, build, passes, scenes, schemas, radical,
+                          pack_env=pack_env)
+    except (port.Refused, provenance.Refused, programs_mod.Mismatch, export_base.ExportError, OSError, ValueError) as exc:
         sys.exit(f'refusing to stage web builder: {exc}')
 
-    print(f'Verified {build}; Assembly-CSharp.dll from {record}', flush=True)
-    info = stage_site(out, vpk, asm_bytes, scenes, schemas, radical)
+    print(f'Verified {build}; Assembly-CSharp.dll from {record_path}; {info["passes"]} probed shader passes', flush=True)
     print(f'Staged {info["files"]} files ({info["bytes"] / 1048576:.1f} MiB) into {info["out"]} '
-          f'(version {info["version"]}, {info["frametable_rows"]} image rows)', flush=True)
+          f'(title {info["title_id"]}, version {info["version"]}, {info["frametable_rows"]} image rows)', flush=True)
 
     if a.serve is not None:
-        _serve(out, port_num=a.serve)
+        _serve(info['out'], port_num=a.serve)
 
 
 if __name__ == '__main__':

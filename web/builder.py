@@ -1,41 +1,29 @@
 # Adapted from tools/atlas-repack/pack.py, t2d-no-fate-vita/tools/downgrade/livearea.py (MIT, (c) 2026 xob0t),
 # and katana-zero-vita/web/builder.py (MIT, (c) 2026 xob0t).
-"""Builds Terminator 2D: NO FATE's Vita texture pack, LiveArea art and self-contained radical-game.txt in the browser.
+"""Builds Terminator 2D: NO FATE's Vita texture pack and LiveArea art in the browser.
 
-web/worker.js runs this under Pyodide next to the repo's own tools/ scripts (port.py, packs.py, pack.py, programs.py)
-and Radical's tools/texture-pack/manifest.py, so the browser build makes the exact same format-8 RGBA 4444 LZ4 texture
-pack as tools/atlas-repack/pack.py while keeping peak memory well within Pyodide's 32-bit WebAssembly address space.
+web/worker.js runs this under Pyodide next to tools/port.py, tools/atlas-repack/{packs,pack}.py, and Radical's
+tools/texture-pack/manifest.py + tools/web-builder/livearea.py. It imports no CLI-only packages (no dnfile).
 """
 
 import collections
 import gzip
 import hashlib
-import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 import lz4.block
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
+import livearea
 import manifest as tp_manifest
 import pack as pack_mod
 import packs as packs_mod
 import port as port_mod
-import programs as programs_mod
-
-# Required data files inside Terminator 2D NO FATE_Data (relative POSIX paths, excluding il2cpp_data and Plugins).
-REQUIRED_DATA_FILES = (
-    'globalgamemanagers',
-    'level0',
-    'resources.assets',
-    'resources.resource',
-    'sharedassets0.assets',
-    'Resources/unity default resources',
-    'Resources/unity_builtin_extra',
-)
 
 # LiveArea source sprites from the game's TexturePack0..11.
 LIVEAREA_SPRITES = (
@@ -48,10 +36,10 @@ LIVEAREA_SPRITES = (
 
 BUBBLE_SQUARE = 96
 BUBBLE_BACKGROUND = (18, 14, 22)
-PALETTE_COLORS = 256
 GATE_LOGO_WIDTH = 256
 PIC_LOGO_WIDTH = 620
 PIC_FADE = 200
+HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
 
 
 class _Sized:
@@ -117,16 +105,29 @@ def inspect(binary_path, metadata_path, game_pack_path=None):
     return {'ok': True, 'build': name, 'binary_sha256': bin_hash, 'metadata_sha256': meta_hash}
 
 
-def _passes_for_build(build_name):
-    pinned = programs_mod.PINNED.get(build_name)
-    pinned_cg = programs_mod.PINNED_CG.get(build_name)
-    if not pinned or not pinned_cg:
-        raise ValueError(f'No pinned shader passes for {build_name!r}.')
+def _load_passes(base_dir, build_name):
+    """Loads verified shader pass declarations exported by stage_web.py (from programs.read())."""
+    path = Path(base_dir) / 'passes.json'
+    if not path.is_file():
+        raise FileNotFoundError(f'Missing verified shader declarations {path} (re-run scripts/vita/stage_web.py)')
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    if doc.get('build') != build_name:
+        raise ValueError(f'passes.json was probed for {doc.get("build")!r}, not {build_name!r}')
+    items = doc.get('passes')
+    if not isinstance(items, list) or not items:
+        raise ValueError('passes.json contains no shader pass declarations')
     out = []
-    for name, kind, mask, prop in programs_mod.DECLARED:
-        vs, ps = pinned[name]
-        cg_vs, cg_ps = pinned_cg[name]
-        out.append((bytes.fromhex(vs), bytes.fromhex(ps), bytes.fromhex(cg_vs), bytes.fromhex(cg_ps), kind, mask, prop))
+    for idx, p in enumerate(items):
+        digests = []
+        for field in ('vs', 'ps', 'cg_vs', 'cg_ps'):
+            val = p.get(field)
+            if not isinstance(val, str) or not HEX64_RE.fullmatch(val):
+                raise ValueError(f'passes.json entry {idx}: invalid {field} digest')
+            digests.append(bytes.fromhex(val))
+        kind = int(p['kind'])
+        mask = int(p['mask'])
+        prop = str(p.get('property', ''))
+        out.append((*digests, kind, mask, prop))
     return out
 
 
@@ -136,10 +137,10 @@ def _quantize4_u16_bottom_first(arr):
     Bijective with pack.page_values(arr, 'rgba4444'), at half the memory (2 bytes/texel vs 4).
     """
     rows = arr[::-1]
-    r = ((rows[..., 0].astype(np.uint16) * 15 + 127) // 255)
-    g = ((rows[..., 1].astype(np.uint16) * 15 + 127) // 255)
-    b = ((rows[..., 2].astype(np.uint16) * 15 + 127) // 255)
-    a = ((rows[..., 3].astype(np.uint16) * 15 + 127) // 255)
+    r = (rows[..., 0].astype(np.uint16) * 15 + 127) // 255
+    g = (rows[..., 1].astype(np.uint16) * 15 + 127) // 255
+    b = (rows[..., 2].astype(np.uint16) * 15 + 127) // 255
+    a = (rows[..., 3].astype(np.uint16) * 15 + 127) // 255
     return np.ascontiguousarray((r | (g << 4) | (b << 8) | (a << 12)).astype('<u2'))
 
 
@@ -200,16 +201,20 @@ def pack_rgba4444_lean(rects, srcs, page=256, border=1, open_pages=8, codec='lz4
 
     Produces byte-for-byte identical pages, manifest, and LZ4 blocks to tools/atlas-repack/pack.py.
     """
+    if open_pages < 0:
+        raise ValueError(f'open_pages must be >= 0, got {open_pages}')
     ordered = sorted(rects, key=lambda r: (r['key'], -r['h'], -r['w'], r['k'], r['x'], r['y']))
     total = len(ordered)
     pages = []
     by_key = collections.defaultdict(list)
     recent = []
-    live = set()  # pages whose vals/claimed are still allocated
+    live = set()
     cur_key = None
 
     def flush_dead(active_key):
-        keep = set(by_key.get(active_key, ())) | set(recent[-open_pages:])
+        keep = set(by_key.get(active_key, ()))
+        if open_pages > 0:
+            keep |= set(recent[-open_pages:])
         for pg in list(live):
             if pg not in keep:
                 pg.finalize(codec)
@@ -225,7 +230,7 @@ def pack_rgba4444_lean(rects, srcs, page=256, border=1, open_pages=8, codec='lz4
         src = srcs[r['k']]
         S = src.shape[0]
         cands = list(by_key[rkey])
-        if rkey[0] < 2:
+        if rkey[0] < 2 and open_pages > 0:
             cands += [pg for pg in reversed(recent[-open_pages:]) if pg not in cands and pg.fill() < 0.9]
         placed = None
         for pg in cands:
@@ -239,7 +244,7 @@ def pack_rgba4444_lean(rects, srcs, page=256, border=1, open_pages=8, codec='lz4
                     placed = pg
                     pages.append(pg)
                     live.add(pg)
-                    if (w, h) == (page, page) and rkey[0] < 2:
+                    if open_pages > 0 and (w, h) == (page, page) and rkey[0] < 2:
                         recent.append(pg)
                         if len(recent) > open_pages:
                             evicted = recent[-open_pages - 1]
@@ -272,7 +277,6 @@ def _check_lean(out, manifest_bytes, srcs, pngs):
     for (size, digest, xxh3, *_rest), k in zip(packs_list, sorted(pngs)):
         assert (size, digest, xxh3) == (len(pngs[k]), pack_mod.sha256(pngs[k]), pack_mod.xxh3_128_bytes(pngs[k])), k
 
-    # Group rects by page index so each page's LZ4 block is decoded once and immediately discarded.
     rects_by_page = [[] for _ in range(len(pages))]
     for k, (_size, _hsh, _xxh3, sw, sh, edge, rects) in enumerate(packs_list):
         assert edge == pack_mod.EDGE_REPEAT
@@ -305,7 +309,7 @@ def _check_lean(out, manifest_bytes, srcs, pngs):
     return checked, mismatched
 
 
-# ---- LiveArea art (100% from the user's game sprites) ------------------------------------------------------
+# ---- T2D LiveArea composition (generic PNG quantization from Radical's livearea.py) ------------------------
 
 
 def _extract_sprite(pixels, row, frame_index=0):
@@ -315,63 +319,6 @@ def _extract_sprite(pixels, row, frame_index=0):
     patch = Image.fromarray(np.ascontiguousarray(pack_mod.png_rect(pixels, frame)))
     sprite.paste(patch, (frame['ox'], top))
     return sprite
-
-
-def _indexed(image):
-    rgb = image.convert('RGB')
-    return rgb.quantize(PALETTE_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-
-
-def _cover(image, size):
-    tw, th = size
-    iw, ih = image.size
-    scale = max(tw / iw, th / ih)
-    nw, nh = max(tw, round(iw * scale)), max(th, round(ih * scale))
-    resized = image.resize((nw, nh), Image.LANCZOS)
-    x0 = (nw - tw) // 2
-    y0 = (nh - th) // 2
-    return resized.crop((x0, y0, x0 + tw, y0 + th))
-
-
-def _shadowed(logo, width, blur):
-    bbox = logo.getbbox()
-    if bbox:
-        logo = logo.crop(bbox)
-    h = max(1, round(logo.height * width / logo.width))
-    # 2x nearest then LANCZOS preserves crisp pixel-art edges on the logo.
-    logo = logo.resize((logo.width * 2, logo.height * 2), Image.NEAREST).resize((width, h), Image.LANCZOS)
-    pad = blur * 3
-    out = Image.new('RGBA', (logo.width + 2 * pad, logo.height + 2 * pad), (0, 0, 0, 0))
-    shadow = Image.new('RGBA', logo.size, (0, 0, 0, 255))
-    shadow.putalpha(logo.getchannel('A'))
-    out.alpha_composite(shadow, (pad, pad))
-    out = out.filter(ImageFilter.GaussianBlur(blur))
-    out.putalpha(out.getchannel('A').point(lambda a: min(255, a * 3)))
-    out.alpha_composite(logo, (pad, pad))
-    return out
-
-
-def _indexed_transparent(rgba):
-    size = rgba.size
-    rgb = Image.new('RGB', size, (0, 0, 0))
-    rgb.paste(rgba, mask=rgba.getchannel('A'))
-    image = rgb.quantize(PALETTE_COLORS - 1, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-    clear = PALETTE_COLORS - 1
-    palette = [*image.getpalette()[: 3 * clear], 0, 0, 0]
-    alpha = rgba.getchannel('A').point(lambda a: 255 if a >= 128 else 0)
-    image.paste(clear, mask=alpha.point(lambda a: 255 - a))
-    image.putpalette(palette)
-    image.info['transparency'] = clear
-    return image
-
-
-def _png_bytes(image):
-    buf = io.BytesIO()
-    if 'transparency' in image.info:
-        image.save(buf, format='PNG', optimize=True, transparency=image.info['transparency'])
-    else:
-        image.save(buf, format='PNG', optimize=True)
-    return buf.getvalue()
 
 
 def _compose_title_scene(sprites):
@@ -387,12 +334,11 @@ def _compose_title_scene(sprites):
     scene.alpha_composite(bot, (0, top.height))
     if fire is not None:
         scene.alpha_composite(fire, (0, h - fire.height))
-    # 3x nearest preserves crisp pixel art before downscaling to Vita LiveArea dimensions.
     return scene.resize((w * 3, h * 3), Image.NEAREST)
 
 
 def make_livearea_art(sprites, log=print):
-    """Generates Vita LiveArea PNG bytes (icon0.png, bg0.png, startup.png, pic0.png) from extracted game sprites."""
+    """Generates T2D's Vita LiveArea PNG bytes (icon0, bg0, startup, pic0) from extracted game sprites."""
     # icon0.png: 128x128 T-800 endoskeleton bubble (same crop as t2d-no-fate-vita/tools/downgrade/livearea.py)
     t800 = sprites.get('IMAGE_HIGH_T800_ARRAY_3')
     if t800 is not None:
@@ -405,78 +351,54 @@ def make_livearea_art(sprites, log=print):
             square = square.resize((BUBBLE_SQUARE * 2,) * 2, Image.NEAREST).resize((128, 128), Image.LANCZOS)
             bubble = Image.new('RGBA', (128, 128), (*BUBBLE_BACKGROUND, 255))
             bubble.alpha_composite(square)
-            icon0 = _indexed(bubble)
+            icon0 = livearea.indexed_png(bubble)
         else:
-            icon0 = _indexed(Image.new('RGB', (128, 128), BUBBLE_BACKGROUND))
+            icon0 = livearea.indexed_png(Image.new('RGB', (128, 128), BUBBLE_BACKGROUND))
     else:
-        icon0 = _indexed(Image.new('RGB', (128, 128), BUBBLE_BACKGROUND))
+        icon0 = livearea.indexed_png(Image.new('RGB', (128, 128), BUBBLE_BACKGROUND))
 
     # bg0.png: 840x500 LiveArea background
     scene = _compose_title_scene(sprites)
     if scene is not None:
-        bg_rgba = _cover(scene, (840, 500)).convert('RGBA')
+        bg_rgba = livearea.cover_crop(scene, (840, 500)).convert('RGBA')
         vignette = Image.new('RGBA', (840, 180), (8, 4, 10, 255))
         vignette.putalpha(Image.linear_gradient('L').resize((840, 180)).point(lambda v: int(v * 0.65)))
         bg_rgba.alpha_composite(vignette, (0, 500 - 180))
-        bg0 = _indexed(bg_rgba)
+        bg0 = livearea.indexed_png(bg_rgba)
     else:
-        bg0 = _indexed(Image.new('RGB', (840, 500), BUBBLE_BACKGROUND))
+        bg0 = livearea.indexed_png(Image.new('RGB', (840, 500), BUBBLE_BACKGROUND))
 
     # startup.png: 280x158 transparent LiveArea gate logo
     logo = sprites.get('IMAGE_T2D_NO_FATE_LOGO')
     if logo is not None:
-        mark = _shadowed(logo, GATE_LOGO_WIDTH, 3)
+        mark = livearea.shadowed_logo(logo, GATE_LOGO_WIDTH, 3)
         gate_rgba = Image.new('RGBA', (280, 158), (0, 0, 0, 0))
         gate_rgba.alpha_composite(mark, ((280 - mark.width) // 2, (158 - mark.height) // 2))
-        startup = _indexed_transparent(gate_rgba)
+        startup = livearea.indexed_transparent_png(gate_rgba)
     else:
-        startup = _indexed_transparent(Image.new('RGBA', (280, 158), (220, 40, 40, 255)))
+        startup = livearea.indexed_transparent_png(Image.new('RGBA', (280, 158), (220, 40, 40, 255)))
 
     # pic0.png: 960x544 launch splash
     if scene is not None:
-        pic_rgba = _cover(scene, (960, 544)).convert('RGBA')
+        pic_rgba = livearea.cover_crop(scene, (960, 544)).convert('RGBA')
         band = Image.new('RGBA', (960, PIC_FADE), (8, 4, 10, 255))
         band.putalpha(Image.linear_gradient('L').resize((960, PIC_FADE)).point(lambda v: int(v * 0.82)))
         pic_rgba.alpha_composite(band, (0, 544 - PIC_FADE))
         if logo is not None:
-            mark = _shadowed(logo, PIC_LOGO_WIDTH, 5)
+            mark = livearea.shadowed_logo(logo, PIC_LOGO_WIDTH, 5)
             pic_rgba.alpha_composite(mark, ((960 - mark.width) // 2, 544 - mark.height - 22))
-        pic0 = _indexed(pic_rgba)
+        pic0 = livearea.indexed_png(pic_rgba)
     else:
-        pic0 = _indexed(Image.new('RGB', (960, 544), BUBBLE_BACKGROUND))
+        pic0 = livearea.indexed_png(Image.new('RGB', (960, 544), BUBBLE_BACKGROUND))
 
     out = {
-        'icon0.png': _png_bytes(icon0),
-        'bg0.png': _png_bytes(bg0),
-        'startup.png': _png_bytes(startup),
-        'pic0.png': _png_bytes(pic0),
+        'icon0.png': livearea.encode_png(icon0),
+        'bg0.png': livearea.encode_png(bg0),
+        'startup.png': livearea.encode_png(startup),
+        'pic0.png': livearea.encode_png(pic0),
     }
     log('LiveArea art: ' + ', '.join(f'{k} ({len(v) // 1024} KiB)' for k, v in out.items()))
     return out
-
-
-def make_radical_game_txt(game_pack_path=None):
-    """Generates self-contained app0: radical-game.txt from game-pack.json's vita section."""
-    title_id = 'TNFR00001'
-    title = 'T2D: NO FATE (Radical)'
-    platform = 'WindowsPlayer'
-    if game_pack_path and os.path.isfile(game_pack_path):
-        with open(game_pack_path, encoding='utf-8') as fh:
-            vita = json.load(fh).get('vita', {})
-        title_id = vita.get('title_id', title_id)
-        title = vita.get('title', title)
-        platform = vita.get('platform', platform)
-    lines = [
-        '# Self-contained VPK configuration (built by the T2D browser builder).',
-        f'title_id {title_id}',
-        f'title {title}',
-        'data app0:/data',
-        'schemas app0:/typetrees',
-        f'platform {platform}',
-        'texture_pack app0:/texture-pack-f8/manifest.bin',
-        '',
-    ]
-    return '\n'.join(lines).encode('utf-8')
 
 
 def _load_frametable(base_dir):
@@ -501,13 +423,10 @@ def _load_pngs_from_resources(resources_assets_path):
     return pngs
 
 
-def build(resources_assets_path, base_dir, out_dir, build_name, game_pack_path=None,
+def build(resources_assets_path, base_dir, out_dir, build_name,
           log=print, progress=lambda value, label: None, page=256, border=1, open_pages=8,
           global_frac=0.5, codec='lz4', how='groups'):
-    """Builds texture-pack-f8 (manifest.bin + pages.bin), LiveArea PNGs, and radical-game.txt into `out_dir`.
-
-    Returns a dict of summary stats and file paths written inside `out_dir`.
-    """
+    """Builds texture-pack-f8 (manifest.bin + pages.bin) and LiveArea PNGs into `out_dir`."""
     if log is print:
         stdout = sys.stdout
         log = lambda line: print(line, file=stdout, flush=True)
@@ -525,14 +444,13 @@ def build(resources_assets_path, base_dir, out_dir, build_name, game_pack_path=N
     table = _load_frametable(base_dir)
     scenes_path = Path(base_dir) / 'scenes.json'
     scenes_json = json.loads(scenes_path.read_text(encoding='utf-8'))
-    passes = _passes_for_build(build_name)
-    log(f'Build: {build_name}; {table["rows"]} image rows, {len(scenes_json["scenes"])} scenes, {len(passes)} shader passes')
+    passes = _load_passes(base_dir, build_name)
+    log(f'Build: {build_name}; {table["rows"]} image rows, {len(scenes_json["scenes"])} scenes, {len(passes)} verified shader passes')
 
     progress(0.05, 'Extracting texture atlases')
     pngs = _load_pngs_from_resources(resources_assets_path)
     log(f'Extracted {len(pngs)} texture packs ({sum(len(v) for v in pngs.values()) / pack_mod.MB:.1f} MiB PNG)')
 
-    # Index which LiveArea sprites live in which texture pack so we extract them during the single decode pass.
     livearea_by_pack = collections.defaultdict(list)
     by_name = {im['name']: im for im in table['images']}
     for sname in LIVEAREA_SPRITES:
@@ -634,7 +552,6 @@ def build(resources_assets_path, base_dir, out_dir, build_name, game_pack_path=N
         raise RuntimeError(f'Read-back verification found {mismatched} mismatched rects out of {checked}')
     log(f'Verified: {len(pages)} pages (SHA-256 + LZ4) and {checked} frame rects match bit-for-bit')
 
-    # Free large source buffers before LiveArea generation.
     srcs.clear()
     pngs.clear()
 
@@ -642,9 +559,6 @@ def build(resources_assets_path, base_dir, out_dir, build_name, game_pack_path=N
     art = make_livearea_art(sprites, log=log)
     for name, data in art.items():
         (out / name).write_bytes(data)
-
-    cfg_bytes = make_radical_game_txt(game_pack_path)
-    (out / 'radical-game.txt').write_bytes(cfg_bytes)
 
     progress(1.0, 'Ready to save VPK')
     return {
