@@ -21,7 +21,15 @@ The T2D Vita port, t2d-no-fate-vita (https://github.com/xob0t/t2d-no-fate-vita)
       frames by the scenes that use them, and the read-back check);
     - the scene data, tools/downgrade/atlas/scenes.json, is read in place from a
       t2d-no-fate-vita checkout and is not copied here.
-    Each file says what it took and what changed.
+  - web/builder.py: LiveArea bubble crop and 8-bit indexed palette quantization
+    adapted from the port's tools/downgrade/livearea.py.
+  Each file says what it took and what changed.
+==============================================================================
+
+Katana ZERO Vita (https://github.com/xob0t/katana-zero-vita, MIT, (c) 2026 xob0t)
+  used for:
+  - web/ (index.html, style.css, app.js, worker.js, builder.py) and livearea/template.xml:
+    the Pyodide Web Worker browser builder architecture and CRT OSD layout.
 ==============================================================================
 
 MIT License

@@ -14,7 +14,7 @@ Radical is the engine: a Unity-compatible runtime that loads a game's shipped Un
 - `coverage/`: the level coverage runs, the save round trip and the test-harness checks;
 - `docs/`: what the recovered build, the level runs, the performance work, the Vita probes and the Vita build found ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md));
 - `tools/atlas-repack`: the atlas repack, the page layout and the manifest Radical's texture substitution reads ([atlas-repack.md](docs/atlas-repack.md));
-- packaging for the Vita (in progress).
+- `web/` and `scripts/vita/stage_web.py`: a Chrome/Chromium browser builder (Pyodide Web Worker + streaming File System Access API) that builds a self-contained PS Vita VPK (`Terminator2D.vpk`) from the user's Steam folder.
 
 You need your own copy of the game (currently pinned to build 24040403, Unity 6000.0.60f1; additional store builds can be added to `recovered/game-pack.json` and `tools/port.py`). Nothing from the game is in this repo. The recovered pipeline (as well as the atlas repack and Vita staging tools) verifies the install's build identity (`GameAssembly.dll` and `global-metadata.dat` SHA-256); a direct `radical.exe` run of the shipped binary does not.
 
@@ -49,6 +49,7 @@ T2D's code on the PS Vita, built with Radical's armv7 target and run headless on
 ```sh
 python -I scripts/vita/build.py                   # stage the data on green, then build the VPK (work/recovered-build/armv7/vpk)
 python -I scripts/vita/build.py --run --frames 2400 --seconds 300 --env RADICAL_RENDER_SHOT=600,2399
+python -I scripts/vita/stage_web.py --serve       # stage work/web-site/ and serve the Chrome browser builder locally
 ```
 
 The level runs and the save test, on either build (add `--game-assembly ... --il2cpp-data ...` for the recovered one):
