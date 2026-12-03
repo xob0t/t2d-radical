@@ -544,10 +544,12 @@ class WebBuilderTests(unittest.TestCase):
                 'data': 'ux0:radical-data/t2d/Data',
                 'platform': 'WindowsPlayer',
                 'texture_pack': 'ux0:radical-data/t2d/texture-pack-f8/manifest.bin',
+                'cg_programs': 'cg/cg-programs.txt',
             },
             'assemblies': [{'name': 'Assembly-CSharp'}],
         }
         (pack_dir / 'game-pack.json').write_text(json.dumps(gp), encoding='utf-8')
+        shutil.copytree(REPO / 'recovered' / 'cg', pack_dir / 'cg')
         loaded = _rp_mod.load(str(pack_dir))
 
         rec_dir = fake_repo / 'work' / 'recovered' / 'rewind'
@@ -582,6 +584,7 @@ class WebBuilderTests(unittest.TestCase):
             'backend': backend,
             'pack': {'name': loaded.name, 'digest': loaded.digest},
             'outputs': {'build-info.json': _sha(bi_bytes)},
+            'cg_programs': _rp_mod.cg_programs_digest(pack_dir / 'cg' / 'cg-programs.txt'),
         }
         pkg_rec_bytes = json.dumps(pkg_rec).encode('utf-8')
         (pkg_dir / 'provenance.json').write_bytes(pkg_rec_bytes)
@@ -596,6 +599,10 @@ class WebBuilderTests(unittest.TestCase):
             zf.writestr('sce_sys/livearea/contents/bg0.png', b'\x89PNG\r\n\x1a\nFAKE-BG0')
             zf.writestr('sce_sys/livearea/contents/startup.png', b'\x89PNG\r\n\x1a\nFAKE-STARTUP')
             zf.writestr('sce_sys/trophy/TNFR00001_00/TROPHY.TRP', b'FAKE-TRP')
+            cg_manifest = pack_dir / 'cg' / 'cg-programs.txt'
+            zf.writestr('cg/cg-programs.txt', cg_manifest.read_bytes())
+            for name, f in _rp_mod.cg_program_files(cg_manifest, 'vita.cg_programs'):
+                zf.writestr(f'cg/{name}', f.read_bytes())
             if backend == 'il2cpp':
                 zf.writestr('il2cpp_data/Metadata/global-metadata.dat', b'META')
                 zf.writestr('il2cpp_data/Resources/mscorlib.dll-resources.dat', b'RES')
@@ -703,6 +710,7 @@ class WebBuilderTests(unittest.TestCase):
             'web/base/typetrees/6000.0.60f1.bin',
             'web/base/typetrees/6000.0.51f1.bin',
             'web/base/version.txt',
+            'web/base/cg/cg-programs.txt',
         ]
         for rel in must_exist:
             self.assertTrue((site / rel).is_file(), f'missing staged file: {rel}')

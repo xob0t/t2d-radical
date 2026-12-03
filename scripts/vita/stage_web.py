@@ -64,6 +64,7 @@ REQUIRED_CORE_BASE_FILES = frozenset((
     'frametable.json.gz',
     'scenes.json',
     'passes.json',
+    'cg/cg-programs.txt',  # T2D's Cg programs (vita.cg_programs); web/app.js refuses a base without them
 ))
 REQUIRED_IL2CPP_BASE_FILES = frozenset((
     'il2cpp_data/Metadata/global-metadata.dat',

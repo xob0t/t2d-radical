@@ -32,6 +32,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: t2d-radical
+          # A published release deploys main's builder (its tag may name another commit, e.g. a PR branch head).
+          ref: ${{ github.event_name == 'release' && 'main' || '' }}
 
       - name: Checkout radical
         uses: actions/checkout@v4
