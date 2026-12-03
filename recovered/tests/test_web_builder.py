@@ -391,6 +391,16 @@ class WebBuilderTests(unittest.TestCase):
         # Missing T-800 sprite falls back to library.jpg ICON_CROP
         la_fallback_icon = t2d_livearea.make_livearea_files({}, store_art=store_art, log=None)
         self.assertNotEqual(la_fallback_icon['icon0.png'], la_store['icon0.png'])
+        # Corrupt/captive-portal store bytes fall back cleanly to in-game art without crashing
+        la_corrupt = t2d_livearea.build_livearea_from_resources(
+            res_assets,
+            table,
+            store_art={'hero_2x.jpg': b'<html>portal</html>', 'logo_2x.png': b'not-a-png'},
+            log=None,
+        )
+        self.assertEqual(la_corrupt['bg0.png'], la_files['bg0.png'])
+        self.assertEqual(la_corrupt['startup.png'], la_files['startup.png'])
+        self.assertEqual(la_corrupt['pic0.png'], la_files['pic0.png'])
 
         trp_path = self.tmp / 'trophies' / 'TROPHY.TRP'
         trp_bytes = t2d_trophies.build_trophies_from_resources(res_assets, table, out_path=trp_path, log=None)
