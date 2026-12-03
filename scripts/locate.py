@@ -39,10 +39,11 @@ WORK = REPO / "work"
 # trophy_comm_id/short_title, and --vita-trophy/--vita-livearea (xob0t/radical#77, xob0t/radical#78; 6 added
 # Radical.Runtime.Target() ("pc" / "vita"), which recovered/passes/Platform.cs calls to clear FULL_SCREEN and set
 # NO_EXIT on the Vita while keeping Application.platform = WindowsPlayer). run_harness 2 adds optional steam_appid to
-# tools/coverage/common.py's run_radical(). web_builder 2 adds trp.py + livearea.py validation & VPK packing
-# (xob0t/radical#77, xob0t/radical#78; 1 added verified Vita VPK web-base exporter, app0:/ radical-game.txt generator,
-# streaming zip_stream.js, worker_helpers.js, livearea.py).
-API = {"pipeline": 4, "run_harness": 2, "vita_target": 7, "texture_pack": 8, "web_builder": 2}
+# tools/coverage/common.py's run_radical(). web_builder 3 fixes PS Vita TROPHY.TRP SFM layout for real consoles
+# (NP-8435-0; xob0t/radical#83; 2 added trp.py + livearea.py validation & VPK packing, xob0t/radical#77, #78; 1 added
+# verified Vita VPK web-base exporter, app0:/ radical-game.txt generator, streaming zip_stream.js, worker_helpers.js,
+# livearea.py).
+API = {"pipeline": 4, "run_harness": 2, "vita_target": 7, "texture_pack": 8, "web_builder": 3}
 _reported = set()
 
 

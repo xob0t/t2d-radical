@@ -1,6 +1,6 @@
 """Stages the T2D browser VPK builder (web/) with provenance-verified Vita base files into work/web-site/.
 
-Uses Radical's generic tools/web-builder/export_base.py (web_builder API 2) to verify the VPK stage's full
+Uses Radical's generic tools/web-builder/export_base.py (web_builder API 3) to verify the VPK stage's full
 provenance chain (vpk -> package -> build-info.json, VPK SHA-256, game pack digest, Radical source digest,
 and param.sfo TITLE_ID), export eboot.bin, param.sfo, il2cpp_data/, type-tree schemas, app0:/ radical-game.txt
 and base-manifest.json, and then adds T2D's verified frame table (bound to the same recover provenance record),
