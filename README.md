@@ -2,39 +2,76 @@
 
 Terminator 2D: NO FATE on [Radical](https://github.com/xob0t/radical), on PC and on the PS Vita.
 
-Radical is the engine: a Unity-compatible runtime that loads a game's shipped Unity data and runs its code. It knows nothing about any one game. This repo holds everything that applies only to T2D:
+> **Play on PS Vita — [Open the Browser VPK Builder](https://xob0t.github.io/t2d-radical/)**
+>
+> Build a self-contained `Terminator2D.vpk` directly in your browser from your own PC copy — no compiler, no SDK, and no uploads.
 
+## Browser VPK Builder (PS Vita)
+
+**[https://xob0t.github.io/t2d-radical/](https://xob0t.github.io/t2d-radical/)**
+
+Build a ready-to-install PS Vita VPK from your own PC install of Terminator 2D: NO FATE:
+
+1. Open the **[Web VPK Builder](https://xob0t.github.io/t2d-radical/)** in desktop Chrome, Edge, or another Chromium browser.
+2. Select or drop your PC `Terminator 2D NO FATE` folder (currently pinned to Steam build `24040403`, Unity `6000.0.60f1`).
+   - Everything runs locally in your browser via Pyodide Web Workers and the streaming File System Access API. **Nothing leaves your computer.**
+   - The builder verifies your install (`GameAssembly.dll` and `global-metadata.dat` SHA-256), repacks the 4096² atlases into a Vita texture pack, and writes a self-contained `Terminator2D.vpk`.
+3. Copy `Terminator2D.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (leave ~1.3 GB free while installing; ~610 MB once installed).
+4. **PS Vita requirements:** HENkaku or Ensō, VitaShell, and `libshacccg.suprx` (for first-launch shader compilation, cached afterwards). **No `kubridge` or `FdFix` required.** Saves live under `ux0:data/radical/`.
+
+The prebuilt Vita base (`eboot.bin`, title ID `TNFR00001`) is built with Radical's clean-room zero-Unity `dn2cpp` AOT runtime and open `vitasdk` — **no Unity `libil2cpp`, no `global-metadata.dat`, no Sony SDK, and no game files** are in this repo. GitHub Pages fetches and SHA-256/manifest-verifies `t2d-web-base.tar.gz` from [GitHub Releases](https://github.com/xob0t/t2d-radical/releases) at deploy time.
+
+---
+
+## What's in this repo
+
+[Radical](https://github.com/xob0t/radical) is the generic Unity-compatible engine: it loads a game's shipped Unity data and runs its code without knowing anything about a specific game. This repo holds everything specific to T2D:
+
+- `web/` and `scripts/vita/stage_web.py`: the [browser VPK builder](https://xob0t.github.io/t2d-radical/) (Pyodide Web Worker + streaming ZIP over the File System Access API), plus the staging/bundling tool (`--bundle` / `--verify-bundle`) used by GitHub Releases and GitHub Pages.
 - `recovered/`: T2D's game pack for Radical's recovered-IL pipeline (`game-pack.json`):
-  - the repair rules (`rules/`) and the compile gate (`gate.txt`) for T2D's Rewind-recovered IL;
-  - the platform pass that takes Steamworks out of T2D's code (`passes/Platform.cs`) and the scene-preload pass that names scene texture groups ahead of cuts (`passes/ScenePreload.cs`);
+  - the repair rules (`rules/`) and compile gate (`gate.txt`) for T2D's Rewind-recovered IL;
+  - the IL passes (`passes/`): `Platform.cs` (strips Steamworks and adapts PC-only menu toggles on Vita), `ScenePreload.cs` (names scene texture groups ahead of cuts), `AtlasFastLoad.cs` (adopts atlas `TextAsset`s via `Radical.TexturePack.LoadImage`), and `SpriteBatch.cs` (routes sprite draws through `Radical.QuadBatch`);
   - the InControl replacement T2D links against (`incontrol/`);
-  - the build pin: Steam build 24040403's hashes, and the toolchain from the T2D Vita port;
-  - `build.py`, which runs Radical's pipeline with this pack, and the pack's tests (`tests/`);
-- `scripts/input/`: input scripts for T2D's menus and levels; `scripts/vita/build.py`, which builds T2D's Vita VPK with Radical's armv7 target and runs it on Vita3K; `scripts/vita/stage_data.py`, which stages T2D's data on green after the build identity check; `scripts/locate.py`, which finds Radical and the Vita port;
-- `coverage/`: the level coverage runs, the save round trip and the test-harness checks;
-- `docs/`: what the recovered build, the level runs, the performance work, the Vita probes and the Vita build found ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md));
-- `tools/atlas-repack`: the atlas repack, the page layout and the manifest Radical's texture substitution reads ([atlas-repack.md](docs/atlas-repack.md));
-- `web/` and `scripts/vita/stage_web.py`: a Chrome/Chromium browser builder ([live on GitHub Pages](https://xob0t.github.io/t2d-radical/), Pyodide Web Worker + streaming File System Access API) that builds a self-contained PS Vita VPK (`Terminator2D.vpk`) from the user's PC copy. GitHub Pages fetches and verifies the prebuilt zero-Unity `dn2cpp` `web/base/` bundle (`t2d-web-base.tar.gz` + `.sha256`) from GitHub Releases so no binaries live in git.
+  - the build pin (Steam build `24040403` hashes; additional store builds can be added to `recovered/game-pack.json` and `tools/port.py`);
+  - `build.py` (runs Radical's pipeline with this pack) and the pack's tests (`tests/`).
+- `tools/atlas-repack/`: repacks T2D's twelve 4096² atlases into Radical's format 8 LZ4 texture pack container and manifest ([docs/atlas-repack.md](docs/atlas-repack.md)).
+- `scripts/vita/`: `build.py` (builds T2D's Vita VPK with `--backend dn2cpp` or `--backend il2cpp` and runs it on Vita3K or console), `stage_data.py` (stages T2D's data and verified texture packs), `stage_web.py` (stages/bundles the browser builder), and `scripts/input/` (input scripts for menus and levels).
+- `coverage/`: level coverage runs (all 19 levels on PC), save round-trip checks, and test harnesses.
+- `docs/`: measured results and notes for the recovered build, coverage, performance, Vita probes, and Vita hardware/Vita3K runs ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md)).
 
-You need your own copy of the game (currently pinned to build 24040403, Unity 6000.0.60f1; additional store builds can be added to `recovered/game-pack.json` and `tools/port.py`). Nothing from the game is in this repo. The recovered pipeline (as well as the atlas repack and Vita staging tools) verifies the install's build identity (`GameAssembly.dll` and `global-metadata.dat` SHA-256); a direct `radical.exe` run of the shipped binary does not.
+Nothing from the game is in this repo. The recovered pipeline, atlas repack, Vita staging tools, and browser builder all verify your install's build identity (`GameAssembly.dll` and `global-metadata.dat` SHA-256); a direct `radical.exe` run of the shipped PC binary does not.
 
-## Building and running T2D on Radical
+## Building from source
 
-You need:
-- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must have the API versions this repo is written for (Radical's `tools/api.json`: pipeline 4, run harness 2, vita_target 6 and texture_pack 8 for the Vita build and atlas repack), and its `build/radical.exe` must be up to date with its sources (`ninja -n` in its `build/` has nothing to do) for tools that invoke it. The tools stop otherwise, and print the checkout, its git revision and its versions when they take it (`scripts/locate.py`). The recovered build records all three repos' revisions in `work/recovered/sources.json`.
-- **The T2D Vita port** (`t2d-no-fate-vita`), for the recovered build only: next to this one, or `T2D_PORT`. It is only read. Its setup provides the toolchain the pack names: the Rewind fork and its 6000.0.60f1 signature library, the repair engine and its rules, Mono.Cecil 0.10.0-beta6, and the extracted Unity 6000.0.60f1 editor.
-- **The game**: your own install of T2D (build 24040403). Radical is store-agnostic and does not check Steam or any other store; the recovered build stubs Steamworks in T2D's code (`recovered/passes/Platform.cs`).
+If you only want to play on PS Vita, use the **[Browser VPK Builder](https://xob0t.github.io/t2d-radical/)** above — you do not need to build anything from source.
 
-Every run is hidden, silent and bounded: `RADICAL_WINDOW=hidden`, `RADICAL_AUDIO=null` (or `wav:<file>`), and always `--frames N`.
+To develop or rebuild `eboot.bin`, the recovered PC build, or a new Release base bundle, you need:
+- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must match the API versions this repo expects (`tools/api.json`: `pipeline` 4, `run_harness` 2, `vita_target` 6, `texture_pack` 8, `web_builder` 1), and `build/radical.exe` must be up to date with its sources (`ninja -n` clean). `scripts/locate.py` verifies this and prints the checkout, revision, and versions; the recovered build records all three repos' revisions in `work/recovered/sources.json`.
+- **The T2D Vita port** (`t2d-no-fate-vita`), for the recovered-IL toolchain only: next to this repo, or `T2D_PORT` (read-only). Provides the Rewind fork and 6000.0.60f1 signature library, the repair engine and rules, Mono.Cecil 0.10.0-beta6, and the UnityEngine reference assemblies (Unity's `il2cpp.exe`/`libil2cpp` are only used if you explicitly opt into the legacy `--backend il2cpp` build; `--backend dn2cpp` produces a zero-Unity VPK).
+- **The game**: your own install of T2D (build `24040403`). Radical is store-agnostic and does not check Steam or any other store; `recovered/passes/Platform.cs` stubs Steamworks in the recovered build.
 
-The shipped game, under Radical (for an un-stubbed Steam binary, pass `--steam-appid 1718460` if needed):
+Every automated PC run is hidden, silent, and bounded: `RADICAL_WINDOW=hidden`, `RADICAL_AUDIO=null` (or `wav:<file>`), and `--frames N`.
+
+### PS Vita (zero-Unity `dn2cpp` VPK and browser-builder bundle)
+
+```sh
+python -I scripts/vita/build.py --backend dn2cpp                     # build zero-Unity dn2cpp VPK (work/recovered-build/armv7-dn2cpp/vpk)
+python -I scripts/vita/build.py --backend dn2cpp --run --frames 2400 --seconds 300 --env RADICAL_RENDER_SHOT=600,2399
+python -I scripts/vita/stage_web.py --backend dn2cpp --bundle        # stage site + pack work/web-base/t2d-web-base.tar.gz (+ .sha256); add --serve to test locally
+```
+
+Uploading `t2d-web-base.tar.gz` and `t2d-web-base.tar.gz.sha256` to a new `web-base-*` GitHub Release automatically triggers the Pages workflow to verify and deploy the updated base.
+
+### PC (shipped and recovered builds)
+
+The shipped game under Radical (for an un-stubbed Steam binary, pass `--steam-appid 1718460` if needed):
 
 ```sh
 RADICAL_WINDOW=hidden RADICAL_AUDIO=null ../radical/build/radical.exe --frames 600 \
     --game "<T2D folder>" --steam-appid 1718460
 ```
 
-T2D's code built from recovered IL (about 6 minutes), then run:
+T2D's code built from recovered IL (~6 minutes), then run:
 
 ```sh
 python -I recovered/build.py                      # into work/recovered-build/x64
@@ -44,15 +81,7 @@ RADICAL_WINDOW=hidden RADICAL_AUDIO=null RADICAL_FIXED_DT=1 RADICAL_INPUT_SCRIPT
     --game-assembly work/recovered-build/x64/GameAssembly.dll --il2cpp-data work/recovered-build/x64/Data/il2cpp_data
 ```
 
-T2D's code on the PS Vita, built with Radical's armv7 target and run headless on Vita3K on green ([docs/vita.md](docs/vita.md)):
-
-```sh
-python -I scripts/vita/build.py --backend dn2cpp  # build zero-Unity dn2cpp VPK (work/recovered-build/armv7-dn2cpp/vpk)
-python -I scripts/vita/build.py --backend dn2cpp --run --frames 2400 --seconds 300 --env RADICAL_RENDER_SHOT=600,2399
-python -I scripts/vita/stage_web.py --backend dn2cpp --bundle --serve  # stage site + pack t2d-web-base.tar.gz for Releases/Pages
-```
-
-The level runs and the save test, on either build (add `--game-assembly ... --il2cpp-data ...` for the recovered one):
+Level coverage and save round-trip tests (add `--game-assembly ... --il2cpp-data ...` for the recovered build):
 
 ```sh
 python -I coverage/run_levels.py make-save        # once: a sandbox save with every level unlocked
@@ -60,16 +89,16 @@ python -I coverage/run_levels.py run --play-frames 14400
 python -I coverage/save_test.py
 ```
 
-The tests:
+### Tests
 
 ```sh
-python -I recovered/build.py tools                # the repair driver with this pack, for the tests
-python -I -m unittest discover -s recovered/tests # Platform and ScenePreload passes, InControl, wrapper, locate, stage_data and vita/build
-python -I -B -m unittest discover -s tools/atlas-repack/tests # atlas-repack, frametable and manifest round trip
+python -I recovered/build.py tools                          # build the repair driver with this pack
+python -I -m unittest discover -s recovered/tests           # passes, InControl, locate, staging, vita/build, web builder
+python -I -B -m unittest discover -s tools/atlas-repack/tests # atlas-repack, frametable, manifest round trip
 ```
 
-Everything is written under `work/`. The game folder and the port are only read.
+Everything is written under `work/`. The game folder and `t2d-no-fate-vita` are only read.
 
 ## Licence
 
-MIT. Parts come from [t2d-no-fate-vita](../t2d-no-fate-vita) (MIT) and are credited where they appear and in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+MIT. Parts come from [t2d-no-fate-vita](https://github.com/xob0t/t2d-no-fate-vita) and [katana-zero-vita](https://github.com/xob0t/katana-zero-vita) (both MIT) and are credited where they appear and in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
