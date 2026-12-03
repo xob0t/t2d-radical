@@ -779,9 +779,10 @@ def main():
         sys.exit('the pages are written with the lz4 package %s (LZ4 %s), so a pack is reproducible; this is %s (LZ4 %s): '
                  'python -m pip install -r tools/atlas-repack/requirements.txt' % ((LZ4_PACKAGE, LZ4_LIBRARY) + lz4_versions()))
 
-    # A Radical that reads the manifest format this tool writes (its tools/api.json, texture_pack) and whose
+    # A Radical that reads the manifest format this tool writes (its tools/api.json, texture_pack), whose radical.exe
+    # takes --cg-programs (vita_target 8: the programs probe loads recovered/cg for the Cg digests) and whose
     # build/radical.exe is current (this tool runs radical.exe for the programs probe).
-    port._locate().radical(needs=('texture_pack',), root=port.radical_root(a.radical))
+    port._locate().radical(needs=('texture_pack', 'vita_target'), root=port.radical_root(a.radical))
     # Before anything reads the game: verify its binary and metadata match a known build.
     try:
         build = port.check_game(a.game, a.radical)

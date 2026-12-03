@@ -491,6 +491,20 @@ class Guards(unittest.TestCase):
             port.inside_work(pack.WORK.parent / 'elsewhere')
         self.assertEqual(port.inside_work(pack.WORK / 'x'), (pack.WORK / 'x').resolve())
 
+    def test_programs_need_vita_target_8(self):
+        """radical.exe --cg-programs is vita_target 8's: programs.read refuses an older Radical before running it, and
+        pack.py asks locate for vita_target with texture_pack."""
+        root = fresh('vita-target-7')
+        (root / 'tools').mkdir()
+        (root / 'tools' / 'api.json').write_text(json.dumps({'vita_target': 7}), encoding='utf-8')
+        with mock.patch.object(programs.subprocess, 'run', side_effect=AssertionError('ran')) as ran, \
+                self.assertRaises(programs.Mismatch) as e:
+            programs.read('game', 'Steam build 24040403', str(root), str(root))
+        self.assertIn('vita_target API 7', str(e.exception))
+        ran.assert_not_called()
+        src = (HERE.parent / 'pack.py').read_text(encoding='utf-8')
+        self.assertIn("needs=('texture_pack', 'vita_target')", src)
+
     def test_every_declaration_is_pinned(self):
         for table in (programs.PINNED, programs.PINNED_CG):
             for build, pins in table.items():

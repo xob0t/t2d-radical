@@ -56,7 +56,9 @@ def main(argv=None):
     bad = reserved(args)
     if bad:
         sys.exit(f"{', '.join(bad)}: --pack and --work are set by this wrapper (recovered/, work/)")
-    radical = locate.radical(needs=("pipeline",), exe=False)
+    # vita_target too: the game pack names vita.cg_programs (vita_target 8), which an older Radical's pack loader refuses
+    # or, before pack.py knew the key, would not package.
+    radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)
     env = dict(os.environ, T2D_PORT=str(locate.port()))
     record = locate.WORK / "recovered" / "sources.json"
     record.parent.mkdir(parents=True, exist_ok=True)

@@ -38,6 +38,7 @@ pack can't be built until the program is checked again and its digest pinned.
 """
 
 import csv
+import json
 import os
 import shutil
 import subprocess
@@ -99,6 +100,15 @@ def read(game, build, radical=None, schemas=None, timeout=300):
         raise Mismatch(f'no program digests pinned for {build}')
     root = port.radical_root(radical)
     exe = port.radical_exe(radical)
+    # radical.exe takes --cg-programs from vita_target 8 on (xob0t/radical#86); an older one would refuse the option, or
+    # (before it built T2D's programs out) give digests of programs this port no longer pins.
+    try:
+        vita_target = json.loads((root / 'tools' / 'api.json').read_text(encoding='utf-8')).get('vita_target')
+    except (OSError, ValueError) as e:
+        raise Mismatch(f'{root}: no readable tools/api.json ({e})') from None
+    if not isinstance(vita_target, int) or vita_target < 8:
+        raise Mismatch(f'Radical at {root} has vita_target API {vita_target}: --probe programs needs 8 or later, whose '
+                       "radical.exe loads this port's Cg programs (--cg-programs); update Radical")
     schemas = Path(schemas) if schemas else root / 'work' / 'typetrees'
     if not (schemas / '6000.0.60f1.bin').is_file():
         raise Mismatch(f'no type-tree schemas in {schemas} (Radical: python -I tools/typetrees/gen_schema.py 6000.0.60f1 '
