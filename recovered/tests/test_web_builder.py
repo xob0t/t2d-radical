@@ -629,14 +629,15 @@ class WebBuilderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage_web.verify_and_extract_base_bundle(bundle1, self.tmp / 'out-bad-sha', sha256_file=bad_sha)
 
-        # Path traversal member must be refused.
-        trav = self.tmp / 'traversal.tar.gz'
-        with tarfile.open(trav, 'w:gz') as tf:
-            ti = tarfile.TarInfo('../evil.txt')
-            ti.size = 3
-            tf.addfile(ti, io.BytesIO(b'bad'))
-        with self.assertRaises(ValueError):
-            stage_web.verify_and_extract_base_bundle(trav, self.tmp / 'out-trav', require_dn2cpp=True)
+        # Path traversal members (including "./../../..." dot-prefix traversal) must be refused.
+        for bad_member in ('../evil.txt', './../../eboot.bin', '/abs/eboot.bin'):
+            trav = self.tmp / f'trav-{abs(hash(bad_member))}.tar.gz'
+            with tarfile.open(trav, 'w:gz') as tf:
+                ti = tarfile.TarInfo(bad_member)
+                ti.size = 3
+                tf.addfile(ti, io.BytesIO(b'bad'))
+            with self.assertRaises(ValueError, msg=f'expected refusal for {bad_member!r}'):
+                stage_web.verify_and_extract_base_bundle(trav, self.tmp / 'out-trav', require_dn2cpp=True)
 
         # Symlink member must be refused.
         sym = self.tmp / 'symlink.tar.gz'

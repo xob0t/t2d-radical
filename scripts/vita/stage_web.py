@@ -458,7 +458,8 @@ def verify_and_extract_base_bundle(bundle_path, dest_dir, expected_sha256=None, 
                     continue
                 if not member.isreg() or member.issym() or member.islnk():
                     raise ValueError(f'{bundle}: non-regular archive member {member.name!r}')
-                name = member.name.lstrip('./') if member.name.startswith('./') else member.name
+                # Strip at most one leading "./" prefix (never lstrip('./'), which would turn "./../../x" into "x").
+                name = member.name[2:] if member.name.startswith('./') else member.name
                 if not _is_safe_rel_path(name):
                     raise ValueError(f'{bundle}: unsafe archive member path {member.name!r}')
                 if name in seen:
@@ -569,9 +570,22 @@ def main():
                           pack_env=pack_env, recover_record_sha256=record_sha)
         bundle_info = None
         if a.bundle:
-            bundle_out = export_base.strict_inside_work(
-                a.bundle, REPO / 'work', forbidden_roots=[Path(info['out']), vpk.parent]
-            )
+            bundle_forbidden = [
+                Path(info['out']),
+                vpk,
+                vpk.parent,
+                vpk.parent.parent,
+                record_path,
+                record_path.parent,
+                scenes,
+                schemas,
+                REPO / 'work' / 'recovered',
+            ]
+            if a.asm:
+                asm_p = Path(a.asm)
+                bundle_forbidden.extend([asm_p, asm_p.parent])
+            bundle_out = export_base.strict_inside_work(a.bundle, REPO / 'work', forbidden_roots=bundle_forbidden)
+            export_base.strict_inside_work(str(bundle_out) + '.sha256', REPO / 'work', forbidden_roots=bundle_forbidden)
             bundle_info = pack_base_bundle(
                 Path(info['out']) / 'web' / 'base',
                 bundle_out,
