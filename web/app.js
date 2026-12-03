@@ -336,9 +336,14 @@ async function loadPinnedBaseManifest() {
   if (aotBackend !== 'il2cpp' && aotBackend !== 'dn2cpp') {
     throw new Error(`base/base-manifest.json names unsupported AOT backend "${aotBackend}".`);
   }
-  const vpkEntries = aotBackend === 'dn2cpp'
-    ? CORE_BASE_VPK_ENTRIES
-    : [...CORE_BASE_VPK_ENTRIES, ...IL2CPP_BASE_VPK_ENTRIES];
+  // T2D's Cg programs (recovered/cg, Radical's docs/vita-shaders.md): every cg/ file the base lists goes into the VPK
+  // as it is, where the base's radical-game.txt names them (cg_programs app0:/cg/cg-programs.txt).
+  const cgEntries = Object.keys(files).filter((p) => p.startsWith('cg/')).sort().map((p) => [p, p]);
+  if (!files['cg/cg-programs.txt']) throw new Error('base/base-manifest.json does not list cg/cg-programs.txt.');
+  const vpkEntries = [
+    ...(aotBackend === 'dn2cpp' ? CORE_BASE_VPK_ENTRIES : [...CORE_BASE_VPK_ENTRIES, ...IL2CPP_BASE_VPK_ENTRIES]),
+    ...cgEntries,
+  ];
   for (const [, rel] of vpkEntries) {
     if (!files[rel]) throw new Error(`base/base-manifest.json does not list ${rel}.`);
   }

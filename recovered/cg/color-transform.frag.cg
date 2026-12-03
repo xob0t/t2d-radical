@@ -1,0 +1,7 @@
+
+uniform sampler2D _MainTex;
+uniform float4 _Color;
+uniform float4 _Coloff;
+float4 main(float2 texcoord : TEXCOORD0) : COLOR {
+    return saturate(tex2D(_MainTex, texcoord) * _Color + _Coloff);
+}

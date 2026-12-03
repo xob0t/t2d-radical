@@ -21,6 +21,10 @@ The T2D Vita port, t2d-no-fate-vita (https://github.com/xob0t/t2d-no-fate-vita)
       frames by the scenes that use them, and the read-back check);
     - the scene data, tools/downgrade/atlas/scenes.json, is read in place from a
       t2d-no-fate-vita checkout and is not copied here.
+  - recovered/cg: T2D's three Cg programs for the PS Vita (NormalShader, ColorTransformShader,
+    CRTShader), written after the port's hand-written Cg in tools/downgrade/shaders and its
+    docs/shaders.md; they were in Radical's runtime/render/vita_programs.cpp before, byte for
+    byte as here.
   - web/builder.py: LiveArea bubble crop and 8-bit indexed palette quantization
     adapted from the port's tools/downgrade/livearea.py.
   Each file says what it took and what changed.

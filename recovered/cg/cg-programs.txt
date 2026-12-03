@@ -1,0 +1,20 @@
+# T2D's Cg programs for the PS Vita: what Radical compiles to GXP with the console's SceShaccCg for the game's own
+# shaders (Radical's docs/vita-shaders.md, "The manifest"). The game pack names this file (game-pack.json,
+# vita.cg_programs), and Radical's package stage puts it and the files below in the VPK as app0:cg/.
+#
+# The programs follow the hand-written Cg ports in the T2D Vita port (t2d-no-fate-vita, tools/downgrade/shaders and
+# docs/shaders.md, MIT, (c) 2026 xob0t), written from the game's Direct3D 11 programs, as standalone Cg with no
+# UnityCG.cginc: constants have the names of the game's reflection data, matrices are four float4 columns, the object
+# transform is c0 * x + c1 * y + c2 * z + c3 (as FXC computes it, so Radical's batcher matches it), and
+# ColorTransformShader saturates as Direct3D 11 clamps a UNORM target. Unlit/CRTShader without T2D_CRT_FAST is the
+# game's fragment program step by step (eight reads); with it, the T2D port's cheaper variant (one bilinear read).
+#
+# The files are byte for byte what Radical held in runtime/render/vita_programs.cpp before it took game programs from
+# ports, so their Cg digests (tools/atlas-repack/programs.py PINNED_CG) are unchanged. Editing one changes its digest.
+# Hidden/BlitCopy is one of Radical's built-in programs.
+#
+# program<TAB>shader<TAB>pass<TAB>keywords (- for any variant)<TAB>vertex file<TAB>fragment file
+radical-cg-programs 1
+program	Unlit/NormalShader	0	-	textured.vert.cg	normal.frag.cg
+program	Unlit/ColorTransformShader	0	-	textured.vert.cg	color-transform.frag.cg
+program	Unlit/CRTShader	0	-	crt.vert.cg	crt.frag.cg

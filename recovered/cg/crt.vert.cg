@@ -1,0 +1,22 @@
+
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+uniform float4 _OutputSize;
+void main(float3 position : POSITION, float2 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION, out float3 o_at : TEXCOORD0) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+    o_position = c;
+#ifdef T2D_CRT_FAST
+    o_at.xy = texcoord * float2(398.0, 224.0) - 0.5;
+    o_at.z = texcoord.x * _OutputSize.x * 0.33333334;
+#else
+    o_at = float3(texcoord, 0.0);
+#endif
+}

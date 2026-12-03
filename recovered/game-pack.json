@@ -32,6 +32,7 @@
     "data": "ux0:radical-data/t2d/Data",
     "platform": "WindowsPlayer",
     "texture_pack": "ux0:radical-data/t2d/texture-pack-f8/manifest.bin",
+    "cg_programs": "cg/cg-programs.txt",
     "gc_time_slice_ms": 3
   },
   "gate": "gate.txt",

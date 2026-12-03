@@ -1,0 +1,5 @@
+
+uniform sampler2D _MainTex;
+float4 main(float2 texcoord : TEXCOORD0) : COLOR {
+    return tex2D(_MainTex, texcoord);
+}

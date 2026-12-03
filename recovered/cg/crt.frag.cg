@@ -1,0 +1,46 @@
+
+uniform sampler2D _MainTex;
+uniform float4 _OutputSize;
+#define SOURCE_SIZE float2(398.0, 224.0)
+#define TEXEL float2(0.0025125628, 0.0044642859)
+#ifndef T2D_CRT_FAST
+float3 line_of_four(float2 at, float4 w) {
+    return tex2D(_MainTex, at).rgb * w.x
+         + tex2D(_MainTex, at + float2(TEXEL.x, 0.0)).rgb * w.y
+         + tex2D(_MainTex, at + float2(2.0 * TEXEL.x, 0.0)).rgb * w.z
+         + tex2D(_MainTex, at + float2(3.0 * TEXEL.x, 0.0)).rgb * w.w;
+}
+float4 main(float3 at_in : TEXCOORD0) : COLOR {
+    float2 pixel = at_in.xy * _OutputSize.xy;
+    float2 source = pixel * (SOURCE_SIZE / _OutputSize.xy);
+    float2 first = floor(source - float2(1.5, 0.5)) + 0.5;
+    float2 d = source - first;
+    float4 dx = d.x - float4(0.0, 1.0, 2.0, 3.0);
+    float4 w = exp2(-4.0 * dx * dx);
+    float norm = 1.0 / (w.x + w.y + w.z + w.w);
+    float2 beam = cos(min(float2(d.y, 1.0 - d.y) * 0.7, 0.5) * 6.2831855) * 0.5 + 0.5;
+    float2 at = first * TEXEL;
+    float3 c = line_of_four(at, w) * (beam.x * norm) + line_of_four(at + float2(0.0, TEXEL.y), w) * (beam.y * norm);
+    float phase = frac(pixel.x * 0.33333334);
+    float3 mask = phase < 0.33333334 ? float3(1.0, 0.5, 0.5) : (phase < 0.6666667 ? float3(0.5, 1.0, 0.5) : float3(0.5, 0.5, 1.0));
+    c *= mask;
+    float m = max(max(max(c.b, c.g), c.r), 5.9604645e-8);
+    return float4(c * (1.0 / m) * (m / (m * 0.48780488 + 0.51219511)), 1.0);
+}
+#else
+float4 main(float3 at_in : TEXCOORD0) : COLOR {
+    float2 d = frac(at_in.xy);
+    float2 first = at_in.xy - d + 0.5;
+    float right = 1.0 / (1.0 + exp2(4.0 - 8.0 * d.x));
+    float2 t = min(float2(d.y, 1.0 - d.y) * 1.4, 1.0) - 0.5;
+    float2 t2 = t * t;
+    float2 beam = 0.5 - t * (1.5703204 + t2 * (-2.5684607 + t2 * 1.1498051));
+    float sum = beam.x + beam.y;
+    float2 at = (first + float2(right, beam.y / sum)) * TEXEL;
+    half3 c = tex2D(_MainTex, at).rgb * sum;
+    half group = floor(frac(at_in.z) * 3.0);
+    c *= 1.0 - 0.5 * saturate(abs(group - half3(0.0, 1.0, 2.0)));
+    half m = max(max(c.r, c.g), c.b);
+    return float4(c / (m * 0.48780488 + 0.51219511), 1.0);
+}
+#endif

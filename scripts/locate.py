@@ -35,15 +35,17 @@ WORK = REPO / "work"
 # tools/texture-pack/manifest.py source_proof and check_source_proof; 5 added LZ4 page files, 4 page groups), which
 # Radical must read. pipeline 4: store-agnostic engine and pipeline (drops Valve/steam_api64.dll checks, Pack.steam_api
 # and Checked.steam_api, keeping store-agnostic build identity by binary/metadata SHA-256; 3 added vita.gc_time_slice_ms).
-# vita_target 7 adds Radical.Trophy::{Unlock,Available}, SceNpTrophy runtime + SceCommonDialogUpdate,
+# vita_target 8 adds the game pack's vita.cg_programs: T2D's Cg programs (recovered/cg) go in the VPK, and
+# Radical no longer builds them in (xob0t/radical PR "vita: Cg program registry"). 7 adds Radical.Trophy::{Unlock,Available}, SceNpTrophy runtime + SceCommonDialogUpdate,
 # trophy_comm_id/short_title, and --vita-trophy/--vita-livearea (xob0t/radical#77, xob0t/radical#78; 6 added
 # Radical.Runtime.Target() ("pc" / "vita"), which recovered/passes/Platform.cs calls to clear FULL_SCREEN and set
 # NO_EXIT on the Vita while keeping Application.platform = WindowsPlayer). run_harness 2 adds optional steam_appid to
-# tools/coverage/common.py's run_radical(). web_builder 3 fixes PS Vita TROPHY.TRP SFM layout for real consoles
+# tools/coverage/common.py's run_radical(). web_builder 4 carries the VPK's cg/ into the web base and names it in
+# radical-game.txt; 3 fixes PS Vita TROPHY.TRP SFM layout for real consoles
 # (NP-8435-0; xob0t/radical#83; 2 added trp.py + livearea.py validation & VPK packing, xob0t/radical#77, #78; 1 added
 # verified Vita VPK web-base exporter, app0:/ radical-game.txt generator, streaming zip_stream.js, worker_helpers.js,
 # livearea.py).
-API = {"pipeline": 4, "run_harness": 2, "vita_target": 7, "texture_pack": 8, "web_builder": 3}
+API = {"pipeline": 4, "run_harness": 2, "vita_target": 8, "texture_pack": 8, "web_builder": 4}
 _reported = set()
 
 
