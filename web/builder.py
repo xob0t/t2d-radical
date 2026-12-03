@@ -473,7 +473,14 @@ def build(resources_assets_path, base_dir, out_dir, build_name,
     pngs.clear()
 
     progress(0.92, 'Drawing LiveArea art')
-    art = t2d_livearea.make_livearea_art(sprites, log=log)
+    store_art = {}
+    store_dir = Path(base_dir) / 'store'
+    if store_dir.is_dir():
+        for sname in t2d_livearea.STORE_SOURCES:
+            spath = store_dir / sname
+            if spath.is_file():
+                store_art[sname] = spath.read_bytes()
+    art = t2d_livearea.make_livearea_art(sprites, store_art=store_art or None, log=log)
     for name, data in art.items():
         (out / name).write_bytes(data)
 

@@ -14,6 +14,16 @@ const GENERATED_FILES = [
   'TROPHY.TRP',
 ];
 const VERIFIED_BASE_FILES = ['frametable.json.gz', 'scenes.json', 'passes.json'];
+const STEAM_APP_ID = 1718460;
+const STEAM_STORE_CDNS = [
+  `https://cdn.akamai.steamstatic.com/steam/apps/${STEAM_APP_ID}/`,
+  `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${STEAM_APP_ID}/`,
+];
+const STEAM_STORE_ART = [
+  ['hero_2x.jpg', 'library_hero_2x.jpg'],
+  ['logo_2x.png', 'logo_2x.png'],
+  ['library.jpg', 'library_600x900_2x.jpg'],
+];
 const MISSING_HINT = 'Run python -I scripts/vita/stage_web.py first.';
 
 const pythonReady = createPyodideRunner({
@@ -33,7 +43,7 @@ const pythonReady = createPyodideRunner({
   baseFiles: {
     'game-pack.json': '../recovered/game-pack.json',
   },
-  dirs: ['/py', '/base', OUT_DIR],
+  dirs: ['/py', '/base', '/base/store', OUT_DIR],
   initCode: 'import sys\nsys.path.insert(0, "/py")\nimport builder',
   missingHint: MISSING_HINT,
 });
@@ -61,6 +71,43 @@ async function fetchVerifiedBaseFiles(py, expectedBase) {
       throw new Error(`base/${rel} SHA-256 changed (${got.slice(0, 12)}... != ${spec.sha256.slice(0, 12)}...); reload the page and retry.`);
     }
     py.FS.writeFile(`/base/${rel}`, bytes);
+  }
+}
+
+async function fetchSteamStoreArt(py) {
+  // Best-effort CORS fetch of Steam store art (hero + logo) so browser-built VPKs match CLI LiveArea parity.
+  // Zero store art is hosted on GitHub; if offline or blocked, t2d_livearea falls back to in-game title art.
+  for (const [localName, remoteName] of STEAM_STORE_ART) {
+    const dst = `/base/store/${localName}`;
+    try {
+      py.FS.unlink(dst);
+    } catch {
+      // ignore if absent
+    }
+    let fetched = null;
+    for (const base of STEAM_STORE_CDNS) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const resp = await fetch(base + remoteName, { mode: 'cors', signal: controller.signal });
+        if (resp.ok) {
+          fetched = new Uint8Array(await resp.arrayBuffer());
+          break;
+        }
+      } catch {
+        // try next CDN or fall back
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (fetched && fetched.byteLength > 0) {
+      py.FS.writeFile(dst, fetched);
+    } else {
+      self.postMessage({
+        event: 'line',
+        text: `note: could not fetch Steam store art ${localName}; falling back to in-game LiveArea art`,
+      });
+    }
   }
 }
 
@@ -92,6 +139,7 @@ bindWorkerApi({
     const py = await pythonReady();
     // Always fetch and verify T2D metadata against the pinned base-manifest snapshot for this build.
     await fetchVerifiedBaseFiles(py, expectedBase);
+    await fetchSteamStoreArt(py);
     const summary = py.globals.get('builder')
       .build(
         mountedPaths.resourcesAssets,
