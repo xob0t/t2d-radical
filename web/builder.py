@@ -1,9 +1,10 @@
 # Adapted from tools/atlas-repack/pack.py, t2d-no-fate-vita/tools/downgrade/livearea.py (MIT, (c) 2026 xob0t),
 # and katana-zero-vita/web/builder.py (MIT, (c) 2026 xob0t).
-"""Builds Terminator 2D: NO FATE's Vita texture pack and LiveArea art in the browser.
+"""Builds Terminator 2D: NO FATE's Vita texture pack, LiveArea art, and 33-trophy TRP in the browser.
 
-web/worker.js runs this under Pyodide next to tools/port.py, tools/atlas-repack/{packs,pack}.py, and Radical's
-tools/texture-pack/manifest.py + tools/web-builder/livearea.py. It imports no CLI-only packages (no dnfile).
+web/worker.js runs this under Pyodide next to tools/port.py, tools/t2d_livearea.py, tools/t2d_trophies.py,
+tools/atlas-repack/{packs,pack}.py, and Radical's tools/texture-pack/manifest.py +
+tools/web-builder/{livearea,trp}.py. It imports no CLI-only packages (no dnfile).
 """
 
 import collections
@@ -17,28 +18,16 @@ from pathlib import Path
 
 import lz4.block
 import numpy as np
-from PIL import Image
 
-import livearea
 import manifest as tp_manifest
 import pack as pack_mod
 import packs as packs_mod
 import port as port_mod
+import t2d_livearea
+import t2d_trophies
 
-# LiveArea source sprites from the game's TexturePack0..11.
-LIVEAREA_SPRITES = (
-    'IMAGE_HIGH_T800_ARRAY_3',       # icon0 bubble (T-800 endoskeleton rising out of fog)
-    'IMAGE_TITLE_BACKGROUND_TOP',    # title screen upper half (398x112)
-    'IMAGE_TITLE_BACKGROUND_BOTTOM', # title screen lower half (398x112)
-    'IMAGE_TITLE_FIRE',              # title screen flames (frame 0, 398x96)
-    'IMAGE_T2D_NO_FATE_LOGO',        # title logo (362x52)
-)
-
-BUBBLE_SQUARE = 96
-BUBBLE_BACKGROUND = (18, 14, 22)
-GATE_LOGO_WIDTH = 256
-PIC_LOGO_WIDTH = 620
-PIC_FADE = 200
+LIVEAREA_SPRITES = t2d_livearea.LIVEAREA_SPRITES
+make_livearea_art = t2d_livearea.make_livearea_art
 HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
 
 
@@ -318,98 +307,6 @@ def _check_lean(out, manifest_bytes, srcs, pngs):
     return checked, mismatched
 
 
-# ---- T2D LiveArea composition (generic PNG quantization from Radical's livearea.py) ------------------------
-
-
-def _extract_sprite(pixels, row, frame_index=0):
-    frame = row['frames'][frame_index]
-    sprite = Image.new('RGBA', (row['sfw'], row['sfh']), (0, 0, 0, 0))
-    top = row['sfh'] - frame['oy'] - frame['h']
-    patch = Image.fromarray(np.ascontiguousarray(pack_mod.png_rect(pixels, frame)))
-    sprite.paste(patch, (frame['ox'], top))
-    return sprite
-
-
-def _compose_title_scene(sprites):
-    top = sprites.get('IMAGE_TITLE_BACKGROUND_TOP')
-    bot = sprites.get('IMAGE_TITLE_BACKGROUND_BOTTOM')
-    fire = sprites.get('IMAGE_TITLE_FIRE')
-    if top is None or bot is None:
-        return None
-    w = max(top.width, bot.width)
-    h = top.height + bot.height
-    scene = Image.new('RGBA', (w, h), (*BUBBLE_BACKGROUND, 255))
-    scene.alpha_composite(top, (0, 0))
-    scene.alpha_composite(bot, (0, top.height))
-    if fire is not None:
-        scene.alpha_composite(fire, (0, h - fire.height))
-    return scene.resize((w * 3, h * 3), Image.NEAREST)
-
-
-def make_livearea_art(sprites, log=print):
-    """Generates T2D's Vita LiveArea PNG bytes (icon0, bg0, startup, pic0) from extracted game sprites."""
-    # icon0.png: 128x128 T-800 endoskeleton bubble (same crop as t2d-no-fate-vita/tools/downgrade/livearea.py)
-    t800 = sprites.get('IMAGE_HIGH_T800_ARRAY_3')
-    if t800 is not None:
-        arr = np.asarray(t800)
-        cols = np.nonzero(arr[:, :, 3].any(axis=0))[0]
-        if cols.size:
-            centre = int((cols.min() + cols.max()) // 2)
-            half = BUBBLE_SQUARE // 2
-            square = t800.crop((centre - half, 0, centre + half, BUBBLE_SQUARE))
-            square = square.resize((BUBBLE_SQUARE * 2,) * 2, Image.NEAREST).resize((128, 128), Image.LANCZOS)
-            bubble = Image.new('RGBA', (128, 128), (*BUBBLE_BACKGROUND, 255))
-            bubble.alpha_composite(square)
-            icon0 = livearea.indexed_png(bubble)
-        else:
-            icon0 = livearea.indexed_png(Image.new('RGB', (128, 128), BUBBLE_BACKGROUND))
-    else:
-        icon0 = livearea.indexed_png(Image.new('RGB', (128, 128), BUBBLE_BACKGROUND))
-
-    # bg0.png: 840x500 LiveArea background
-    scene = _compose_title_scene(sprites)
-    if scene is not None:
-        bg_rgba = livearea.cover_crop(scene, (840, 500)).convert('RGBA')
-        vignette = Image.new('RGBA', (840, 180), (8, 4, 10, 255))
-        vignette.putalpha(Image.linear_gradient('L').resize((840, 180)).point(lambda v: int(v * 0.65)))
-        bg_rgba.alpha_composite(vignette, (0, 500 - 180))
-        bg0 = livearea.indexed_png(bg_rgba)
-    else:
-        bg0 = livearea.indexed_png(Image.new('RGB', (840, 500), BUBBLE_BACKGROUND))
-
-    # startup.png: 280x158 transparent LiveArea gate logo
-    logo = sprites.get('IMAGE_T2D_NO_FATE_LOGO')
-    if logo is not None:
-        mark = livearea.shadowed_logo(logo, GATE_LOGO_WIDTH, 3)
-        gate_rgba = Image.new('RGBA', (280, 158), (0, 0, 0, 0))
-        gate_rgba.alpha_composite(mark, ((280 - mark.width) // 2, (158 - mark.height) // 2))
-        startup = livearea.indexed_transparent_png(gate_rgba)
-    else:
-        startup = livearea.indexed_transparent_png(Image.new('RGBA', (280, 158), (220, 40, 40, 255)))
-
-    # pic0.png: 960x544 launch splash
-    if scene is not None:
-        pic_rgba = livearea.cover_crop(scene, (960, 544)).convert('RGBA')
-        band = Image.new('RGBA', (960, PIC_FADE), (8, 4, 10, 255))
-        band.putalpha(Image.linear_gradient('L').resize((960, PIC_FADE)).point(lambda v: int(v * 0.82)))
-        pic_rgba.alpha_composite(band, (0, 544 - PIC_FADE))
-        if logo is not None:
-            mark = livearea.shadowed_logo(logo, PIC_LOGO_WIDTH, 5)
-            pic_rgba.alpha_composite(mark, ((960 - mark.width) // 2, 544 - mark.height - 22))
-        pic0 = livearea.indexed_png(pic_rgba)
-    else:
-        pic0 = livearea.indexed_png(Image.new('RGB', (960, 544), BUBBLE_BACKGROUND))
-
-    out = {
-        'icon0.png': livearea.encode_png(icon0),
-        'bg0.png': livearea.encode_png(bg0),
-        'startup.png': livearea.encode_png(startup),
-        'pic0.png': livearea.encode_png(pic0),
-    }
-    log('LiveArea art: ' + ', '.join(f'{k} ({len(v) // 1024} KiB)' for k, v in out.items()))
-    return out
-
-
 def _load_frametable(base_dir):
     gz = Path(base_dir) / 'frametable.json.gz'
     if gz.is_file():
@@ -421,21 +318,26 @@ def _load_frametable(base_dir):
     raise FileNotFoundError(f'Missing frametable.json.gz in {base_dir}')
 
 
-def _load_pngs_from_resources(resources_assets_path):
+def _load_resources_assets(resources_assets_path):
+    """Reads `resources.assets` once, splitting TexturePack PNGs and localized `text_*` assets."""
+    all_assets = packs_mod.text_assets(resources_assets_path)
     pngs = {}
-    for name, blob in packs_mod.text_assets(resources_assets_path).items():
+    lang_assets = {}
+    for name, blob in all_assets.items():
         m = packs_mod.NAME.match(name)
         if m and blob.startswith(packs_mod.PNG):
             pngs[int(m.group(1))] = blob
+        elif name.startswith('text_'):
+            lang_assets[name] = blob
     if not pngs or sorted(pngs) != list(range(len(pngs))):
         raise ValueError(f'resources.assets: found texture packs {sorted(pngs)}, expected 0..n-1')
-    return pngs
+    return pngs, lang_assets
 
 
 def build(resources_assets_path, base_dir, out_dir, build_name,
           log=print, progress=lambda value, label: None, page=256, border=1, open_pages=8,
           global_frac=0.5, codec='lz4', how='groups', expected_radical_sources=None):
-    """Builds texture-pack-f8 (manifest.bin + pages.bin) and LiveArea PNGs into `out_dir`."""
+    """Builds texture-pack-f8 (manifest.bin + pages.bin), LiveArea PNGs, and TROPHY.TRP into `out_dir`."""
     if log is print:
         stdout = sys.stdout
         log = lambda line: print(line, file=stdout, flush=True)
@@ -457,19 +359,23 @@ def build(resources_assets_path, base_dir, out_dir, build_name,
     log(f'Build: {build_name}; {table["rows"]} image rows, {len(scenes_json["scenes"])} scenes, {len(passes)} verified shader passes')
 
     progress(0.05, 'Extracting texture atlases')
-    pngs = _load_pngs_from_resources(resources_assets_path)
-    log(f'Extracted {len(pngs)} texture packs ({sum(len(v) for v in pngs.values()) / pack_mod.MB:.1f} MiB PNG)')
+    pngs, lang_assets = _load_resources_assets(resources_assets_path)
+    log(f'Extracted {len(pngs)} texture packs ({sum(len(v) for v in pngs.values()) / pack_mod.MB:.1f} MiB PNG) and {len(lang_assets)} language tables')
 
+    # Resolve LiveArea sprites and all 32 trophy icons (by constants[IMAGE_TROPHY_ARRAY_i] -> by_row[row])
+    # so every atlas is decoded only once in Pyodide.
     livearea_by_pack = collections.defaultdict(list)
-    by_name = {im['name']: im for im in table['images']}
-    for sname in LIVEAREA_SPRITES:
-        row = by_name.get(sname)
-        if row and row['frames']:
-            livearea_by_pack[row['frames'][0]['pack']].append((sname, row))
+    for sname, row in t2d_livearea.resolve_sprite_rows(table).items():
+        livearea_by_pack[row['frames'][0]['pack']].append((sname, row))
+
+    trophy_by_pack = collections.defaultdict(list)
+    for idx, row in t2d_trophies.resolve_trophy_rows(table).items():
+        trophy_by_pack[row['frames'][0]['pack']].append((idx, row))
 
     srcs = {}
     sizes = {}
     sprites = {}
+    trophy_icons = {}
     pack_keys = sorted(pngs)
     for idx, k in enumerate(pack_keys):
         progress(0.08 + 0.14 * (idx / len(pack_keys)), f'Decoding atlas {idx + 1}/{len(pack_keys)}')
@@ -478,7 +384,9 @@ def build(resources_assets_path, base_dir, out_dir, build_name,
             raise ValueError(f'TexturePack{k} is {arr.shape}, expected {table["pack_size"]} square')
         sizes[k] = (arr.shape[1], arr.shape[0])
         for sname, row in livearea_by_pack.get(k, ()):
-            sprites[sname] = _extract_sprite(arr, row, 0)
+            sprites[sname] = t2d_livearea.extract_sprite(arr, row, 0)
+        for t_idx, row in trophy_by_pack.get(k, ()):
+            trophy_icons[t_idx] = t2d_livearea.extract_sprite(arr, row, 0)
         srcs[k] = _quantize4_u16_bottom_first(arr)
         del arr
     log(f'Decoded and quantized {len(srcs)} atlases to RGBA 4444')
@@ -564,10 +472,14 @@ def build(resources_assets_path, base_dir, out_dir, build_name,
     srcs.clear()
     pngs.clear()
 
-    progress(0.94, 'Drawing LiveArea art')
-    art = make_livearea_art(sprites, log=log)
+    progress(0.92, 'Drawing LiveArea art')
+    art = t2d_livearea.make_livearea_art(sprites, log=log)
     for name, data in art.items():
         (out / name).write_bytes(data)
+
+    progress(0.96, 'Packing PS Vita trophies')
+    trp_bytes = t2d_trophies.build_trophy_pack(sprites, trophy_icons, lang_assets, log=log)
+    (out / 'TROPHY.TRP').write_bytes(trp_bytes)
 
     progress(1.0, 'Ready to save VPK')
     return {
@@ -576,4 +488,5 @@ def build(resources_assets_path, base_dir, out_dir, build_name,
         'manifest_sha256': pack_mod.sha256_hex(manifest_bytes),
         'pages_bytes': container_path.stat().st_size,
         'manifest_bytes': len(manifest_bytes),
+        'trophy_bytes': len(trp_bytes),
     }

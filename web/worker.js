@@ -11,6 +11,7 @@ const GENERATED_FILES = [
   'bg0.png',
   'startup.png',
   'pic0.png',
+  'TROPHY.TRP',
 ];
 const VERIFIED_BASE_FILES = ['frametable.json.gz', 'scenes.json', 'passes.json'];
 const MISSING_HINT = 'Run python -I scripts/vita/stage_web.py first.';
@@ -21,10 +22,13 @@ const pythonReady = createPyodideRunner({
   scripts: [
     'builder.py',
     '../tools/port.py',
+    '../tools/t2d_livearea.py',
+    '../tools/t2d_trophies.py',
     '../tools/atlas-repack/packs.py',
     '../tools/atlas-repack/pack.py',
     '../tools/texture-pack/manifest.py',
     '../tools/web-builder/livearea.py',
+    '../tools/web-builder/trp.py',
   ],
   baseFiles: {
     'game-pack.json': '../recovered/game-pack.json',

@@ -40,6 +40,7 @@ const GENERATED_VPK_ENTRIES = [
   ['sce_sys/pic0.png', 'pic0.png'],
   ['sce_sys/livearea/contents/bg0.png', 'bg0.png'],
   ['sce_sys/livearea/contents/startup.png', 'startup.png'],
+  ['sce_sys/trophy/TNFR00001_00/TROPHY.TRP', 'TROPHY.TRP'],
   ['texture-pack-f8/manifest.bin', 'manifest.bin'],
   ['texture-pack-f8/pages.bin', 'pages.bin'],
 ];
@@ -177,7 +178,7 @@ function onWorkerCrash(event) {
 
 function call(fn, ...args) {
   if (!worker) {
-    worker = new Worker('worker.js', { type: 'module' });
+    worker = new Worker('worker.js?v=4', { type: 'module' });
     worker.addEventListener('message', onWorkerMessage);
     worker.addEventListener('error', onWorkerCrash);
   }
@@ -444,7 +445,7 @@ async function startFromEntries(rootName, fileEntries) {
     ui.artifacts = converted;
     ui.summary = summary;
     const baseTotal = pinnedBase.vpkEntries.reduce((acc, [, rel]) => acc + pinnedBase.files[rel].size, 0);
-    const estBytes = dataTotal + summary.pages_bytes + summary.manifest_bytes + baseTotal;
+    const estBytes = dataTotal + summary.pages_bytes + summary.manifest_bytes + (summary.trophy_bytes || 0) + baseTotal;
     Object.assign(ui, {
       state: 'ready',
       step: [1, 'Pack ready'],

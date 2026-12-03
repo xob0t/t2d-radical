@@ -27,7 +27,8 @@
   "pass_sources": ["passes/*.cs"],
   "vita": {
     "title_id": "TNFR00001",
-    "title": "T2D: NO FATE (Radical)",
+    "title": "Terminator 2D: NO FATE",
+    "short_title": "T2D NO FATE",
     "data": "ux0:radical-data/t2d/Data",
     "platform": "WindowsPlayer",
     "texture_pack": "ux0:radical-data/t2d/texture-pack-f8/manifest.bin",

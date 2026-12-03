@@ -38,6 +38,8 @@ class Options(unittest.TestCase):
     def test_run_takes_no_build_options(self):
         self.refused(["--run", "vpk"], "--run takes no stages")
         self.refused(["--run", "--no-stage"], "--run takes no stages")
+        self.refused(["--run", "--no-livearea"], "--run takes no stages")
+        self.refused(["--run", "--no-trophies"], "--run takes no stages")
         self.refused(["--run", "--", "--vita-jobs", "4"], "--run takes no stages")
 
     def test_run_options_need_run(self):
@@ -88,11 +90,28 @@ class PackCommand(unittest.TestCase):
             calls.append(cmd)
             return type("R", (), {"returncode": 0})()
 
-        a = vita_build.argparse.Namespace(game=None, stages=[], no_stage=False, no_texture_pack=False)
+        a = vita_build.argparse.Namespace(game=None, stages=[], no_stage=False, no_texture_pack=False,
+                                          no_livearea=False, no_trophies=False)
         with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/radical-here")) as loc, \
+                mock.patch.object(vita_build, "generate_vita_assets",
+                                  return_value=(vita_build.LIVEAREA_DIR, vita_build.TROPHY_TRP)) as gen, \
                 mock.patch.object(vita_build.subprocess, "run", run):
-            vita_build.build(a, [])
-        loc.assert_called_once_with(needs=("pipeline", "vita_target", "texture_pack"), exe=True)
+            vita_build.build(a, ["--rewind-output", "C:/prev"])
+        loc.assert_called_once_with(needs=("pipeline", "vita_target", "texture_pack", "web_builder"), exe=True)
+        gen.assert_called_once_with(Path("C:/radical-here"), None, want_livearea=True, want_trophies=True)
+        # Full build splits into pre-vpk (recover..package) -> generate -> vpk (without --rewind-output).
+        build_calls = [c for c in calls if any("recovered" in str(x) and "build.py" in str(x) for x in c)]
+        self.assertEqual(len(build_calls), 2)
+        self.assertIn("recover", build_calls[0])
+        self.assertNotIn("vpk", build_calls[0])
+        self.assertIn("--rewind-output", build_calls[0])
+        self.assertIn("vpk", build_calls[1])
+        self.assertNotIn("--rewind-output", build_calls[1])
+        self.assertIn("--vita-livearea", build_calls[1])
+        self.assertEqual(build_calls[1][build_calls[1].index("--vita-livearea") + 1], str(vita_build.LIVEAREA_DIR))
+        self.assertIn("--vita-trophy", build_calls[1])
+        self.assertEqual(build_calls[1][build_calls[1].index("--vita-trophy") + 1],
+                         f"{vita_build.TROPHY_COMM_ID}={vita_build.TROPHY_TRP}")
         packers = [c for c in calls if any("pack.py" in str(x) for x in c)]
         self.assertEqual(len(packers), 1)
         self.assertIn("--reuse", packers[0])
@@ -101,11 +120,62 @@ class PackCommand(unittest.TestCase):
         for no_stage, no_texture_pack in ((True, False), (False, True), (True, True)):
             with self.subTest(no_stage=no_stage, no_texture_pack=no_texture_pack):
                 a = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=no_stage,
-                                                  no_texture_pack=no_texture_pack)
+                                                  no_texture_pack=no_texture_pack,
+                                                  no_livearea=True, no_trophies=True)
                 with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/radical-here")) as loc, \
                         mock.patch.object(vita_build.subprocess, "run", return_value=mock.Mock(returncode=0)):
                     vita_build.build(a, [])
                 loc.assert_called_once_with(needs=("pipeline", "vita_target", "texture_pack"), exe=False)
+
+    def test_build_livearea_and_trophies_flags_and_overrides(self):
+        # 1. stages=["vpk"] runs generate_vita_assets directly before single vpk call.
+        calls = []
+        a = vita_build.argparse.Namespace(game="C:/t2d", stages=["vpk"], no_stage=True, no_texture_pack=True,
+                                          no_livearea=False, no_trophies=False)
+        with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/rad")), \
+                mock.patch.object(vita_build, "generate_vita_assets",
+                                  return_value=(vita_build.LIVEAREA_DIR, vita_build.TROPHY_TRP)) as gen, \
+                mock.patch.object(vita_build.subprocess, "run",
+                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            vita_build.build(a, [])
+        gen.assert_called_once_with(Path("C:/rad"), "C:/t2d", want_livearea=True, want_trophies=True)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--vita-livearea", calls[0])
+        self.assertIn("--vita-trophy", calls[0])
+
+        # 2. --no-livearea skips LiveArea but keeps trophies; --no-trophies skips trophies but keeps LiveArea.
+        for no_la, no_trp in ((True, False), (False, True), (True, True)):
+            with self.subTest(no_livearea=no_la, no_trophies=no_trp):
+                calls.clear()
+                a2 = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True, no_texture_pack=True,
+                                                   no_livearea=no_la, no_trophies=no_trp)
+                ret_pair = (None if no_la else vita_build.LIVEAREA_DIR, None if no_trp else vita_build.TROPHY_TRP)
+                with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/rad")), \
+                        mock.patch.object(vita_build, "generate_vita_assets", return_value=ret_pair) as gen, \
+                        mock.patch.object(vita_build.subprocess, "run",
+                                          side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+                    vita_build.build(a2, [])
+                if no_la and no_trp:
+                    gen.assert_not_called()
+                else:
+                    gen.assert_called_once_with(Path("C:/rad"), None, want_livearea=not no_la, want_trophies=not no_trp)
+                self.assertEqual("--vita-livearea" in calls[0], not no_la)
+                self.assertEqual("--vita-trophy" in calls[0], not no_trp)
+
+        # 3. User override in rest suppresses auto-generation for that artifact without clobbering user's flag.
+        calls.clear()
+        a3 = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True, no_texture_pack=True,
+                                           no_livearea=False, no_trophies=False)
+        with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/rad")), \
+                mock.patch.object(vita_build, "generate_vita_assets",
+                                  return_value=(None, vita_build.TROPHY_TRP)) as gen, \
+                mock.patch.object(vita_build.subprocess, "run",
+                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            vita_build.build(a3, ["--vita-livearea", "C:/custom-la"])
+        gen.assert_called_once_with(Path("C:/rad"), None, want_livearea=False, want_trophies=True)
+        self.assertEqual(calls[0].count("--vita-livearea"), 1)
+        self.assertEqual(calls[0][calls[0].index("--vita-livearea") + 1], "C:/custom-la")
+        self.assertIn("--vita-trophy", calls[0])
 
     def test_build_forwards_dn2cpp_backend_and_checks_radical_support(self):
         import tempfile
@@ -116,7 +186,8 @@ class PackCommand(unittest.TestCase):
             # Without --backend in Radical's build.py, --backend dn2cpp is refused clearly.
             (bdir / "build.py").write_text("ap.add_argument('--arch')\n", encoding="utf-8")
             a = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True,
-                                              no_texture_pack=False, backend="dn2cpp")
+                                              no_texture_pack=False, backend="dn2cpp",
+                                              no_livearea=True, no_trophies=True)
             with mock.patch.object(vita_build.locate, "radical", return_value=rad):
                 with self.assertRaises(SystemExit) as ctx:
                     vita_build.build(a, [])
@@ -138,7 +209,8 @@ class PackCommand(unittest.TestCase):
             # Default il2cpp omits --backend.
             calls.clear()
             a_il2 = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True,
-                                                  no_texture_pack=False, backend="il2cpp")
+                                                  no_texture_pack=False, backend="il2cpp",
+                                                  no_livearea=True, no_trophies=True)
             with mock.patch.object(vita_build.locate, "radical", return_value=rad), \
                     mock.patch.object(vita_build.subprocess, "run",
                                       side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
@@ -150,6 +222,8 @@ class Pack(unittest.TestCase):
     def test_vita_section(self):
         v = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))["vita"]
         self.assertRegex(v["title_id"], r"^[A-Z]{4}[0-9]{5}$")
+        self.assertEqual(v["title"], "Terminator 2D: NO FATE")
+        self.assertEqual(v["short_title"], "T2D NO FATE")
         self.assertEqual(v["data"], "ux0:radical-data/t2d/Data")
         self.assertEqual(v["platform"], "WindowsPlayer")
 

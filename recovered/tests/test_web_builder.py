@@ -33,12 +33,22 @@ sys.path.insert(0, str(RADICAL / 'tools' / 'web-builder'))
 sys.path.insert(0, str(REPO / 'web'))
 sys.path.insert(0, str(REPO / 'scripts' / 'vita'))
 
+# Earlier tests in unittest discover (e.g. test_stage_data.py) import Radical's tools/recovered/pack.py as
+# sys.modules['pack']; ensure web/builder.py resolves tools/atlas-repack/pack.py here.
+_atlas_pack_file = (REPO / 'tools' / 'atlas-repack' / 'pack.py').resolve()
+if 'pack' in sys.modules and Path(getattr(sys.modules['pack'], '__file__', '') or '').resolve() != _atlas_pack_file:
+    del sys.modules['pack']
+
 import builder  # noqa: E402
 import export_base  # noqa: E402
+import livearea  # noqa: E402
 import manifest as tp_manifest  # noqa: E402
 import pack as pack_mod  # noqa: E402
 import programs as programs_mod  # noqa: E402
 import stage_web  # noqa: E402
+import t2d_livearea  # noqa: E402
+import t2d_trophies  # noqa: E402
+import trp  # noqa: E402
 
 # Radical's tools/recovered/pack.py under a distinct handle (pack_mod is tools/atlas-repack/pack.py)
 import importlib.util  # noqa: E402
@@ -124,6 +134,124 @@ def _pinned_passes(build_name='Steam build 24040403'):
     ]
 
 
+def _make_synthetic_lang_assets():
+    """Creates all 13 localized TextAssets covering achievement_title_0..31 / achievement_desc_0..31."""
+    out = []
+    for _code, asset_name in t2d_trophies.LANG_ASSETS:
+        lines = []
+        for i in range(t2d_trophies.NUM_ACHIEVEMENTS):
+            if i == 2 and asset_name == 'text_en':
+                title = 'TERMINaTOR KILLS DYSON'
+                desc = "COMPLETE THE 'TERMINaTOR\\nKILLS DYSON' ROUTE"
+            elif i == 2 and asset_name == 'text_bpt':
+                title = 'EXTERMINaDOR MATA DYSON'
+                desc = 'CONCLUA "EXTERMINaDOR\\nMATA DYSON"'
+            elif i == 2 and asset_name == 'text_ru':
+                title = 'ТЕРМИНaТОР УБИВАЕТ ДАЙСОНА'
+                desc = 'ВЫПОЛНИ МИССИЮ "ТЕРМИНaТОР\\nУБИВАЕТ ДАЙСОНА"'
+            elif i == 0 and asset_name == 'text_de':
+                title = 'DYSON VERSCHONEN'
+                desc = 'SCHLIESSE DIE \u017eDYSON\\nVERSCHONEN\u017c-ROUTE AB'
+            elif i == 0 and asset_name == 'text_pl':
+                title = 'OSZCZĘDŹ DYSONA'
+                desc = 'UKOŃCZ DROGĘ\\n\u017eOSZCZĘDŹ DYSONA\u017c'
+            elif i == 0 and asset_name == 'text_jp':
+                title = 'ダイソンを生かす'
+                desc = '「ダイソンを生かす」ルートを\\nコンプリートする'
+            else:
+                title = f'{asset_name.upper()} TITLE {i}'
+                desc = f'{asset_name.upper()} DESC\\nLINE {i}'
+            lines.append(f'achievement_title_{i}={title}')
+            lines.append(f'achievement_desc_{i}={desc}')
+        out.append((asset_name, ('\n'.join(lines) + '\n').encode('utf-8')))
+    return out
+
+
+def _make_synthetic_table_and_packs():
+    """Builds 3 synthetic 256x256 texture packs + frametable covering LiveArea + all 32 trophies (incl. row 57 alias)."""
+    pack_size = 256
+    png0, arr0 = _make_png(pack_size, pack_size, seed=11)
+    png1, arr1 = _make_png(pack_size, pack_size, seed=22)
+    # Pack 2 holds all 32 distinct 32x32 trophy icons in an 8x4 grid (x=0..224, y=0..96).
+    rng = np.random.default_rng(33)
+    arr2 = np.zeros((pack_size, pack_size, 4), dtype=np.uint8)
+    for idx in range(32):
+        gx, gy = (idx % 8) * 32, (idx // 8) * 32
+        patch = rng.integers(20, 240, size=(32, 32, 4), dtype=np.uint8)
+        patch[:, :, 3] = 255
+        # Stamp unique marker color in corner so all 32 icons are guaranteed distinct.
+        patch[0:8, 0:8] = [idx * 7 + 10, 250 - idx * 6, (idx * 37) % 256, 255]
+        top = pack_size - gy - 32
+        arr2[top : top + 32, gx : gx + 32] = patch
+    buf2 = io.BytesIO()
+    Image.fromarray(arr2, 'RGBA').save(buf2, format='PNG')
+    png2 = buf2.getvalue()
+
+    constants = {
+        'IMAGE_HIGH_T800_ARRAY_3': 0,
+        'IMAGE_TITLE_BACKGROUND_TOP': 1,
+        'IMAGE_TITLE_BACKGROUND_BOTTOM': 2,
+        'IMAGE_TITLE_FIRE': 3,
+        'IMAGE_T2D_NO_FATE_LOGO': 4,
+        'IMAGE_FONT_JP': 5,
+    }
+    images = [
+        {
+            'row': 0, 'id': 1, 'name': 'IMAGE_HIGH_T800_ARRAY_3',
+            'width': 96, 'height': 96, 'sfw': 96, 'sfh': 96,
+            'frames': [{'pack': 0, 'x': 0, 'y': 0, 'w': 96, 'h': 96, 'ox': 0, 'oy': 0}],
+        },
+        {
+            'row': 1, 'id': 2, 'name': 'IMAGE_TITLE_BACKGROUND_TOP',
+            'width': 64, 'height': 32, 'sfw': 64, 'sfh': 32,
+            'frames': [{'pack': 0, 'x': 32, 'y': 96, 'w': 64, 'h': 32, 'ox': 0, 'oy': 0}],
+        },
+        {
+            'row': 2, 'id': 3, 'name': 'IMAGE_TITLE_BACKGROUND_BOTTOM',
+            'width': 64, 'height': 32, 'sfw': 64, 'sfh': 32,
+            'frames': [{'pack': 1, 'x': 0, 'y': 0, 'w': 64, 'h': 32, 'ox': 0, 'oy': 0}],
+        },
+        {
+            'row': 3, 'id': 4, 'name': 'IMAGE_TITLE_FIRE',
+            'width': 64, 'height': 24, 'sfw': 64, 'sfh': 24,
+            'frames': [{'pack': 1, 'x': 0, 'y': 32, 'w': 64, 'h': 24, 'ox': 0, 'oy': 0}],
+        },
+        {
+            'row': 4, 'id': 5, 'name': 'IMAGE_T2D_NO_FATE_LOGO',
+            'width': 80, 'height': 20, 'sfw': 80, 'sfh': 20,
+            'frames': [{'pack': 1, 'x': 16, 'y': 64, 'w': 80, 'h': 20, 'ox': 0, 'oy': 0}],
+        },
+        {
+            'row': 5, 'id': 6, 'name': 'IMAGE_FONT_JP',
+            'width': 24, 'height': 24, 'sfw': 24, 'sfh': 24,
+            'frames': [{'pack': 1, 'x': 96, 'y': 96, 'w': 24, 'h': 24, 'ox': 0, 'oy': 0}],
+        },
+    ]
+    # Add 32 trophy rows, putting achievement 21 on row 57 aliased as "IMAGE_DOT_LARGE" (matching real T2D).
+    for idx in range(32):
+        row_id = 57 if idx == 21 else (10 + idx)
+        gx, gy = (idx % 8) * 32, (idx // 8) * 32
+        constants[f'IMAGE_TROPHY_ARRAY_{idx}'] = row_id
+        if idx == 21:
+            constants['IMAGE_DOT_LARGE'] = row_id
+        images.append({
+            'row': row_id,
+            'id': row_id,
+            'name': 'IMAGE_DOT_LARGE' if idx == 21 else f'IMAGE_TROPHY_ARRAY_{idx}',
+            'width': 32, 'height': 32, 'sfw': 32, 'sfh': 32,
+            'frames': [{'pack': 2, 'x': gx, 'y': gy, 'w': 32, 'h': 32, 'ox': 0, 'oy': 0}],
+        })
+    table = {
+        'rows': len(images),
+        'pack_size': pack_size,
+        'constants': constants,
+        'images': images,
+        'gaps': {},
+        'problems': [],
+    }
+    return table, {0: png0, 1: png1, 2: png2}, {0: arr0, 1: arr1, 2: arr2}
+
+
 class WebBuilderTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='t2d-web-test-'))
@@ -138,8 +266,9 @@ class WebBuilderTests(unittest.TestCase):
             'for blocked in ("dnfile", "frametable", "il", "provenance", "programs"):\n'
             '    sys.modules[blocked] = None\n'
             f'sys.path[:0] = {[str(REPO / "web"), str(REPO / "tools"), str(REPO / "tools" / "atlas-repack"), str(RADICAL / "tools" / "texture-pack"), str(RADICAL / "tools" / "web-builder")]!r}\n'
-            'import builder\n'
+            'import builder, t2d_livearea, t2d_trophies, trp\n'
             'assert hasattr(builder, "inspect") and hasattr(builder, "build")\n'
+            'assert hasattr(t2d_livearea, "make_livearea_files") and hasattr(t2d_trophies, "build_trophy_pack")\n'
         )
         r = subprocess.run([sys.executable, '-I', '-B', '-c', code], capture_output=True, text=True, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -200,64 +329,69 @@ class WebBuilderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             builder.pack_rgba4444_lean(rects_lean, {0: src_u16}, page=16, border=1, open_pages=-1)
 
+    def test_t2d_livearea_and_trophies_helpers(self):
+        # Text normalization across all T2D bitmap-font quirks.
+        self.assertEqual(t2d_trophies.normalize_text('TERMINaTOR KILLS DYSON'), 'TERMINATOR KILLS DYSON')
+        self.assertEqual(t2d_trophies.normalize_text('NO FaTE / JUDGMENT DaY'), 'NO FATE / JUDGMENT DAY')
+        self.assertEqual(t2d_trophies.normalize_text('EXTERMINaDOR'), 'EXTERMINADOR')
+        self.assertEqual(t2d_trophies.normalize_text('ТЕРМИНaТОР'), 'ТЕРМИНАТОР')
+        self.assertEqual(
+            t2d_trophies.normalize_text('SCHLIESSE DIE \u017eDYSON\\nVERSCHONEN\u017c-ROUTE AB'),
+            'SCHLIESSE DIE "DYSON VERSCHONEN"-ROUTE AB',
+        )
+        self.assertEqual(
+            t2d_trophies.normalize_text('「ダイソンを生かす」ルートを\\nコンプリートする', cjk=True),
+            '「ダイソンを生かす」ルートをコンプリートする',
+        )
+
+        # CLI helpers: build_livearea_from_resources & build_trophies_from_resources + row-57 alias test.
+        table, pngs, _arrs = _make_synthetic_table_and_packs()
+        res_assets = self.tmp / 'resources-cli.assets'
+        assets = [(f'TexturePack{k}', v) for k, v in sorted(pngs.items())] + _make_synthetic_lang_assets()
+        res_assets.write_bytes(_make_serialized_text_assets(assets))
+
+        # Row 57 is named IMAGE_DOT_LARGE, NOT IMAGE_TROPHY_ARRAY_21, and MUST still resolve via constants.
+        t_rows = t2d_trophies.resolve_trophy_rows(table)
+        self.assertEqual(t_rows[21]['row'], 57)
+        self.assertEqual(t_rows[21]['name'], 'IMAGE_DOT_LARGE')
+
+        la_dir = self.tmp / 'livearea-out'
+        la_files = t2d_livearea.build_livearea_from_resources(res_assets, table, out_dir=la_dir, log=None)
+        self.assertEqual(set(la_files), {'icon0.png', 'bg0.png', 'startup.png', 'pic0.png', 'template.xml'})
+        collected = livearea.collect_livearea_dir(la_dir)
+        validated = livearea.validate_livearea(collected)
+        self.assertEqual(len(validated), 5)
+
+        trp_path = self.tmp / 'trophies' / 'TROPHY.TRP'
+        trp_bytes = t2d_trophies.build_trophies_from_resources(res_assets, table, out_path=trp_path, log=None)
+        self.assertEqual(trp_path.read_bytes(), trp_bytes)
+        entries = trp.verify_trp_comm_id(trp_bytes, 'TNFR00001_00')
+        self.assertIn('TROPCONF.SFM', entries)
+        self.assertIn('TROP.SFM', entries)
+        self.assertIn('ICON0.PNG', entries)
+        for code, _asset in t2d_trophies.LANG_ASSETS:
+            self.assertIn(f'TROP_{code}.SFM', entries)
+        for tid in range(33):
+            self.assertIn(f'TROP{tid:03d}.PNG', entries)
+        # Verify normalization landed in XML (no raw TERMINaTOR, no ž/ż).
+        self.assertIn(b'TERMINATOR KILLS DYSON', entries['TROP.SFM'])
+        self.assertNotIn(b'TERMINaTOR', entries['TROP.SFM'])
+        self.assertNotIn('\u017e'.encode('utf-8'), entries['TROP_04.SFM'])
+        self.assertNotIn('\u017c'.encode('utf-8'), entries['TROP_16.SFM'])
+        self.assertIn('ТЕРМИНАТОР'.encode('utf-8'), entries['TROP_08.SFM'])
+        self.assertIn('EXTERMINADOR'.encode('utf-8'), entries['TROP_17.SFM'])
+        # All 32 achievement PNGs must be distinct.
+        ach_pngs = {entries[f'TROP{tid:03d}.PNG'] for tid in range(1, 33)}
+        self.assertEqual(len(ach_pngs), 32)
+
     def test_build_matches_pack_py_byte_for_byte_and_makes_livearea(self):
-        pack_size = 128
-        png0, arr0 = _make_png(pack_size, pack_size, seed=11)
-        png1, arr1 = _make_png(pack_size, pack_size, seed=22)
-
+        table, pngs, decoded = _make_synthetic_table_and_packs()
         res_assets = self.tmp / 'resources.assets'
-        res_assets.write_bytes(_make_serialized_text_assets([
-            ('TexturePack0', png0),
-            ('TexturePack1', png1),
+        assets = [(f'TexturePack{k}', v) for k, v in sorted(pngs.items())] + _make_synthetic_lang_assets() + [
             ('unrelated', b'hello'),
-        ]))
+        ]
+        res_assets.write_bytes(_make_serialized_text_assets(assets))
 
-        table = {
-            'rows': 6,
-            'pack_size': pack_size,
-            'constants': {
-                'IMAGE_HIGH_T800_ARRAY_3': 1,
-                'IMAGE_TITLE_BACKGROUND_TOP': 2,
-                'IMAGE_TITLE_BACKGROUND_BOTTOM': 3,
-                'IMAGE_TITLE_FIRE': 4,
-                'IMAGE_T2D_NO_FATE_LOGO': 5,
-                'IMAGE_FONT_JP': 6,
-            },
-            'images': [
-                {
-                    'row': 0, 'id': 1, 'name': 'IMAGE_HIGH_T800_ARRAY_3',
-                    'width': 96, 'height': 96, 'sfw': 96, 'sfh': 96,
-                    'frames': [{'pack': 0, 'x': 0, 'y': 0, 'w': 96, 'h': 96, 'ox': 0, 'oy': 0}],
-                },
-                {
-                    'row': 1, 'id': 2, 'name': 'IMAGE_TITLE_BACKGROUND_TOP',
-                    'width': 64, 'height': 32, 'sfw': 64, 'sfh': 32,
-                    'frames': [{'pack': 0, 'x': 32, 'y': 96, 'w': 64, 'h': 32, 'ox': 0, 'oy': 0}],
-                },
-                {
-                    'row': 2, 'id': 3, 'name': 'IMAGE_TITLE_BACKGROUND_BOTTOM',
-                    'width': 64, 'height': 32, 'sfw': 64, 'sfh': 32,
-                    'frames': [{'pack': 1, 'x': 0, 'y': 0, 'w': 64, 'h': 32, 'ox': 0, 'oy': 0}],
-                },
-                {
-                    'row': 3, 'id': 4, 'name': 'IMAGE_TITLE_FIRE',
-                    'width': 64, 'height': 24, 'sfw': 64, 'sfh': 24,
-                    'frames': [{'pack': 1, 'x': 0, 'y': 32, 'w': 64, 'h': 24, 'ox': 0, 'oy': 0}],
-                },
-                {
-                    'row': 4, 'id': 5, 'name': 'IMAGE_T2D_NO_FATE_LOGO',
-                    'width': 80, 'height': 20, 'sfw': 80, 'sfh': 20,
-                    'frames': [{'pack': 1, 'x': 16, 'y': 64, 'w': 80, 'h': 20, 'ox': 0, 'oy': 0}],
-                },
-                {
-                    'row': 5, 'id': 6, 'name': 'IMAGE_FONT_JP',
-                    'width': 24, 'height': 24, 'sfw': 24, 'sfh': 24,
-                    'frames': [{'pack': 1, 'x': 96, 'y': 96, 'w': 24, 'h': 24, 'ox': 0, 'oy': 0}],
-                },
-            ],
-            'gaps': {},
-            'problems': [],
-        }
         scenes_json = {
             'scenes': [
                 {'name': 'Title', 'keys': ['app:Title']},
@@ -311,12 +445,11 @@ class WebBuilderTests(unittest.TestCase):
             expected_radical_sources='f' * 64,
         )
         self.assertGreater(summary['pages'], 0)
-        self.assertEqual(summary['rects'], 6)
+        self.assertEqual(summary['rects'], 38)
+        self.assertGreater(summary['trophy_bytes'], 0)
 
         ref_out = self.tmp / 'ref-out'
         ref_out.mkdir()
-        decoded = {0: arr0, 1: arr1}
-        pngs = {0: png0, 1: png1}
         use, _ = pack_mod.scene_use(table, scenes_json)
         rects = []
         for im in table['images']:
@@ -335,17 +468,19 @@ class WebBuilderTests(unittest.TestCase):
         bad = tp_manifest.verify_pack(web_out, (web_out / 'manifest.bin').read_bytes(), tp_manifest.lz4_decoder())
         self.assertEqual(bad, [])
 
-        for fname, (w, h, has_trns) in {
-            'icon0.png': (128, 128, False),
-            'bg0.png': (840, 500, False),
-            'startup.png': (280, 158, True),
-            'pic0.png': (960, 544, False),
-        }.items():
-            with Image.open(web_out / fname) as im:
-                self.assertEqual(im.size, (w, h), fname)
-                self.assertEqual(im.mode, 'P', fname)
-                if has_trns:
-                    self.assertIn('transparency', im.info, fname)
+        # Validate LiveArea PNGs against Radical's strict PS Vita promoter checks.
+        vpk_livearea = {
+            livearea.FLAT_LIVEAREA_MAP[fname]: (web_out / fname).read_bytes()
+            for fname in ('icon0.png', 'bg0.png', 'startup.png', 'pic0.png')
+        }
+        vpk_livearea[livearea.FLAT_LIVEAREA_MAP['template.xml']] = livearea.TEMPLATE_XML.encode('utf-8')
+        livearea.validate_livearea(vpk_livearea)
+
+        # Validate generated TROPHY.TRP round-trip.
+        trp_entries = trp.verify_trp_comm_id((web_out / 'TROPHY.TRP').read_bytes(), 'TNFR00001_00')
+        self.assertEqual(len({trp_entries[f'TROP{i:03d}.PNG'] for i in range(1, 33)}), 32)
+        for code, _asset in t2d_trophies.LANG_ASSETS:
+            self.assertIn(f'TROP_{code}.SFM', trp_entries)
 
     def _make_fake_repo_and_vpk(self, build_name='Steam build 24040403', backend='il2cpp'):
         fake_repo = self.tmp / f'repo-{backend}'
@@ -364,7 +499,8 @@ class WebBuilderTests(unittest.TestCase):
             },
             'vita': {
                 'title_id': 'TNFR00001',
-                'title': 'T2D: NO FATE (Radical)',
+                'title': 'Terminator 2D: NO FATE',
+                'short_title': 'T2D NO FATE',
                 'data': 'ux0:radical-data/t2d/Data',
                 'platform': 'WindowsPlayer',
                 'texture_pack': 'ux0:radical-data/t2d/texture-pack-f8/manifest.bin',
@@ -392,7 +528,7 @@ class WebBuilderTests(unittest.TestCase):
             'arch': 'armv7',
             'config': 'Release',
             'backend': backend,
-            'vita': {'title_id': 'TNFR00001', 'title': 'T2D: NO FATE (Radical)', 'platform': 'WindowsPlayer'},
+            'vita': {'title_id': 'TNFR00001', 'title': 'Terminator 2D: NO FATE', 'platform': 'WindowsPlayer'},
             'provenance': {'recover': rec_sha},
         }
         bi_bytes = json.dumps(bi).encode('utf-8')
@@ -414,6 +550,12 @@ class WebBuilderTests(unittest.TestCase):
         with zipfile.ZipFile(vpk_path, 'w') as zf:
             zf.writestr('eboot.bin', b'EBOOT')
             zf.writestr('sce_sys/param.sfo', _make_sfo([('TITLE_ID', 'TNFR00001'), ('TITLE', 'T2D')]))
+            # Include LiveArea PNGs & TROPHY.TRP in source VPK to prove stage_web NEVER leaks them into web/base/.
+            zf.writestr('sce_sys/icon0.png', b'\x89PNG\r\n\x1a\nFAKE-ICON0')
+            zf.writestr('sce_sys/pic0.png', b'\x89PNG\r\n\x1a\nFAKE-PIC0')
+            zf.writestr('sce_sys/livearea/contents/bg0.png', b'\x89PNG\r\n\x1a\nFAKE-BG0')
+            zf.writestr('sce_sys/livearea/contents/startup.png', b'\x89PNG\r\n\x1a\nFAKE-STARTUP')
+            zf.writestr('sce_sys/trophy/TNFR00001_00/TROPHY.TRP', b'FAKE-TRP')
             if backend == 'il2cpp':
                 zf.writestr('il2cpp_data/Metadata/global-metadata.dat', b'META')
                 zf.writestr('il2cpp_data/Resources/mscorlib.dll-resources.dat', b'RES')
@@ -499,13 +641,15 @@ class WebBuilderTests(unittest.TestCase):
             'web/builder.py',
             'web/favicon.svg',
             'web/favicon-rec.svg',
-            'livearea/template.xml',
             'recovered/game-pack.json',
             'tools/port.py',
+            'tools/t2d_livearea.py',
+            'tools/t2d_trophies.py',
             'tools/atlas-repack/packs.py',
             'tools/atlas-repack/pack.py',
             'tools/texture-pack/manifest.py',
             'tools/web-builder/livearea.py',
+            'tools/web-builder/trp.py',
             'web/base/eboot.bin',
             'web/base/param.sfo',
             'web/base/template.xml',
@@ -537,9 +681,13 @@ class WebBuilderTests(unittest.TestCase):
             self.assertEqual(by_path[rel]['size'], len(raw), rel)
             self.assertEqual(by_path[rel]['sha256'], _sha(raw), rel)
 
-        # CLI-only modules must NOT be shipped into the browser site.
-        for cli_only in ('tools/atlas-repack/il.py', 'tools/atlas-repack/frametable.py'):
-            self.assertFalse((site / cli_only).exists(), f'CLI-only script should not be staged: {cli_only}')
+        # CLI-only modules and dead duplicate site/livearea/ must NOT be shipped into the browser site.
+        for cli_only in ('tools/atlas-repack/il.py', 'tools/atlas-repack/frametable.py', 'livearea/template.xml'):
+            self.assertFalse((site / cli_only).exists(), f'should not be staged: {cli_only}')
+
+        # Game-derived LiveArea PNGs and TROPHY.TRP from the CLI VPK must NEVER leak into web/base/.
+        base_files = [p.relative_to(site / 'web' / 'base').as_posix() for p in (site / 'web' / 'base').rglob('*') if p.is_file()]
+        self.assertFalse(any(p.lower().endswith(('.png', '.trp')) for p in base_files), base_files)
 
     def test_stage_site_dn2cpp_zero_unity(self):
         build_name = 'Steam build 24040403'
@@ -602,9 +750,12 @@ class WebBuilderTests(unittest.TestCase):
         bundle2 = fake_repo / 'work' / 'web-base' / 't2d-web-base-2.tar.gz'
         b1 = stage_web.pack_base_bundle(base_dir, bundle1, require_dn2cpp=True)
         b2 = stage_web.pack_base_bundle(base_dir, bundle2, require_dn2cpp=True)
-        # Packing must be deterministic (identical bytes and SHA-256).
+        # Packing must be deterministic (identical bytes and SHA-256) and leak zero LiveArea PNGs or TROPHY.TRP.
         self.assertEqual(b1['sha256'], b2['sha256'])
         self.assertEqual(bundle1.read_bytes(), bundle2.read_bytes())
+        with tarfile.open(bundle1, 'r:gz') as tf:
+            bundle_names = [m.name for m in tf.getmembers()]
+        self.assertFalse(any(n.lower().endswith(('.png', '.trp')) for n in bundle_names), bundle_names)
 
         # Standalone CLI --verify-bundle succeeds without RADICAL_ROOT or game install.
         extracted = self.tmp / 'extracted' / 'base'

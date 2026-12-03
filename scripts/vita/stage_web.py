@@ -1,6 +1,6 @@
 """Stages the T2D browser VPK builder (web/) with provenance-verified Vita base files into work/web-site/.
 
-Uses Radical's generic tools/web-builder/export_base.py (web_builder API 1) to verify the VPK stage's full
+Uses Radical's generic tools/web-builder/export_base.py (web_builder API 2) to verify the VPK stage's full
 provenance chain (vpk -> package -> build-info.json, VPK SHA-256, game pack digest, Radical source digest,
 and param.sfo TITLE_ID), export eboot.bin, param.sfo, il2cpp_data/, type-tree schemas, app0:/ radical-game.txt
 and base-manifest.json, and then adds T2D's verified frame table (bound to the same recover provenance record),
@@ -176,13 +176,14 @@ def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, pa
         _copy_file(wb_root / 'zip_stream.js', web_dst / 'zip_stream.js')
         _copy_file(wb_root / 'worker_helpers.js', web_dst / 'worker_helpers.js')
         _copy_file(wb_root / 'livearea.py', tmp_dir / 'tools' / 'web-builder' / 'livearea.py')
+        _copy_file(wb_root / 'trp.py', tmp_dir / 'tools' / 'web-builder' / 'trp.py')
         template_bytes = radical_livearea.TEMPLATE_XML.encode('utf-8')
-        (tmp_dir / 'livearea').mkdir(parents=True, exist_ok=True)
-        (tmp_dir / 'livearea' / 'template.xml').write_bytes(template_bytes)
 
         # Port + engine Python modules imported by web/worker.js
         _copy_file(Path(repo) / 'recovered' / 'game-pack.json', tmp_dir / 'recovered' / 'game-pack.json')
         _copy_file(Path(repo) / 'tools' / 'port.py', tmp_dir / 'tools' / 'port.py')
+        _copy_file(Path(repo) / 'tools' / 't2d_livearea.py', tmp_dir / 'tools' / 't2d_livearea.py')
+        _copy_file(Path(repo) / 'tools' / 't2d_trophies.py', tmp_dir / 'tools' / 't2d_trophies.py')
         for name in ATLAS_SCRIPTS:
             _copy_file(Path(repo) / 'tools' / 'atlas-repack' / name, tmp_dir / 'tools' / 'atlas-repack' / name)
         _copy_file(radical_root / 'tools' / 'texture-pack' / 'manifest.py',
@@ -329,6 +330,8 @@ def validate_base_dir(base_dir, require_dn2cpp=False):
             raise ValueError(f'{manifest_path}: invalid size/sha256 for {rel!r}')
         if backend == 'dn2cpp' and rel.startswith('il2cpp_data/'):
             raise ValueError(f'{manifest_path}: dn2cpp base must not contain {rel!r}')
+        if rel.lower().endswith(('.png', '.trp')):
+            raise ValueError(f'{manifest_path}: web base must not contain game-derived LiveArea/trophy asset {rel!r}')
         by_path[rel] = (size, sha)
 
     required = set(REQUIRED_CORE_BASE_FILES)

@@ -202,13 +202,29 @@ namespace com.twissgreen.unity {
   }
 }
 namespace com.bitmapbureau.terminator { public class Main { public static bool started; public static void main() { started = true; } } }
+namespace com.bitmapbureau.terminator.savedata {
+  public class SaveStats {
+    public static SaveStats sti = new SaveStats();
+    public static bool nextLoadOk = true;
+    public bool[] achievementUnlocked = new bool[32];
+    public static bool setAchievementUnlocked(int id, bool val, bool save) {
+      if (sti != null && sti.achievementUnlocked != null && id >= 0 && id < sti.achievementUnlocked.Length)
+        sti.achievementUnlocked[id] = val;
+      return val;
+    }
+    public static bool loadStats() {
+      if (!nextLoadOk) return false;
+      return true;
+    }
+  }
+}
 namespace com.bitmapbureau.terminator.ui {
   public static class Achievements {
-    public static bool[] unlocked = new bool[4];
     public static int banners;
     public static void unlock(int id, int x) {
-      if (unlocked[id]) return;
-      unlocked[id] = true;
+      if (com.bitmapbureau.terminator.game.Game.mode == 8) return;
+      if (com.bitmapbureau.terminator.savedata.SaveStats.sti.achievementUnlocked[id]) return;
+      com.bitmapbureau.terminator.savedata.SaveStats.setAchievementUnlocked(id, true, false);
       if (!com.twissgreen.engine.utils.Utils.STEAM_BUILD) banners++;
       string n = (id + 1) + "_ACHIEVEMENT";
       SteamUserStats.SetAchievement(n);
@@ -218,6 +234,7 @@ namespace com.bitmapbureau.terminator.ui {
 }
 namespace com.bitmapbureau.terminator.game {
   public static class Game {
+    public static int mode;
     public static void storyModeCompleted() { SteamUserStats.SetStat("story_a", 1); SteamUserStats.SetStat("story_b", 2); }
   }
 }
@@ -268,17 +285,41 @@ HARNESS = """
 using com.twissgreen.engine.utils;
 using com.twissgreen.unity;
 using com.bitmapbureau.terminator.ui;
+using com.bitmapbureau.terminator.savedata;
+using com.bitmapbureau.terminator.game;
 static class H {
   static int Main() {
     new UnityMain().Start();
     Utils.initUtils();
+    // Mode 8 must skip both SaveStats and trophy unlock.
+    Game.mode = 8;
+    Achievements.unlock(5, 0);
+    Game.mode = 0;
     Achievements.unlock(2, 0);
+    // Repeated unlock on already-unlocked achievement skips setAchievementUnlocked.
+    Achievements.unlock(2, 0);
+    // loadStats returning false must not sync trophies.
+    SaveStats.sti.achievementUnlocked[7] = true;
+    SaveStats.nextLoadOk = false;
+    bool loadFail = SaveStats.loadStats();
+    // loadStats returning true syncs all unlocked entries (2 and 7 -> trophy IDs 3 and 8).
+    SaveStats.nextLoadOk = true;
+    bool loadOk = SaveStats.loadStats();
+    // Null sti / null achievementUnlocked on loadStats() == true must be guarded safely.
+    var saved = SaveStats.sti;
+    SaveStats.sti = new SaveStats { achievementUnlocked = null };
+    SaveStats.loadStats();
+    SaveStats.sti = null;
+    SaveStats.loadStats();
+    SaveStats.sti = saved;
     Platform.sendEventTotalKills(5, 0);
-    com.bitmapbureau.terminator.game.Game.storyModeCompleted();
+    Game.storyModeCompleted();
     Platform.awardTrophy(1, 0);
     System.Console.WriteLine("started=" + com.bitmapbureau.terminator.Main.started + " steam_build=" + Utils.STEAM_BUILD + " steam_deck=" + Utils.STEAM_DECK +
       " full_screen=" + Utils.FULL_SCREEN + " no_exit=" + Utils.NO_EXIT +
-      " vibration=" + Utils.VIBRATION_BUILD + " unlocked=" + Achievements.unlocked[2] + " banners=" + Achievements.banners +
+      " vibration=" + Utils.VIBRATION_BUILD + " unlocked2=" + SaveStats.sti.achievementUnlocked[2] +
+      " unlocked5=" + SaveStats.sti.achievementUnlocked[5] + " banners=" + Achievements.banners +
+      " loadFail=" + loadFail + " loadOk=" + loadOk +
       " language=" + Utils.systemLanguageSteam() + " dlc=" + new UnityMain().dlcSteamFound(3) +
       " instance=" + (SteamManager.getInstance() == null ? "null" : "set"));
     return 0;
@@ -286,7 +327,7 @@ static class H {
 }
 """
 
-# Makes Radical.Runtime::Target a managed method returning a given target string (or throwing), for testing without Radical.
+# Makes Radical.Runtime::Target and Radical.Trophy::Unlock managed methods for testing without Radical.
 TARGET_SHAPER = """
 using System.Linq;
 using Mono.Cecil;
@@ -305,6 +346,26 @@ static class T {
     } else {
       il.Emit(OpCodes.Ldstr, a[2]);
       il.Emit(OpCodes.Ret);
+    }
+
+    var trophy = m.GetType("Radical.Trophy").Methods.Single(x => x.Name == "Unlock");
+    trophy.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+    trophy.Body = new MethodBody(trophy);
+    var til = trophy.Body.GetILProcessor();
+    if (a[2] == "throw") {
+      var ctor = m.ImportReference(typeof(System.MissingMethodException).GetConstructor(System.Type.EmptyTypes));
+      til.Emit(OpCodes.Newobj, ctor);
+      til.Emit(OpCodes.Throw);
+    } else {
+      var writeLine = m.ImportReference(typeof(System.Console).GetMethod("WriteLine", new[] { typeof(string) }));
+      var concat = m.ImportReference(typeof(string).GetMethod("Concat", new[] { typeof(object), typeof(object) }));
+      til.Emit(OpCodes.Ldstr, "TROPHY:");
+      til.Emit(OpCodes.Ldarg_0);
+      til.Emit(OpCodes.Box, m.TypeSystem.Int32);
+      til.Emit(OpCodes.Call, concat);
+      til.Emit(OpCodes.Call, writeLine);
+      til.Emit(OpCodes.Ldc_I4_1);
+      til.Emit(OpCodes.Ret);
     }
     m.Write(a[1]);
     return 0;
@@ -405,10 +466,20 @@ class PlatformPass(unittest.TestCase):
                 self.assertFalse((run_dir / "Steamworks.dll").exists())
                 r = subprocess.run([str(harness)], capture_output=True, text=True, cwd=run_dir, timeout=60)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                lines = r.stdout.strip().splitlines()
+                trophy_lines = [ln for ln in lines if ln.startswith("TROPHY:")]
+                summary_lines = [ln for ln in lines if not ln.startswith("TROPHY:")]
+                self.assertEqual(len(summary_lines), 1, r.stdout)
+                if mode == "throw":
+                    self.assertEqual(trophy_lines, [])
+                else:
+                    # Live unlock(2) -> trophy 3, then loadStats()==true syncs unlocked[2]=3 and unlocked[7]=8.
+                    self.assertEqual(trophy_lines, ["TROPHY:3", "TROPHY:3", "TROPHY:8"])
                 self.assertEqual(
-                    r.stdout.strip(),
+                    summary_lines[0],
                     f"started=True steam_build=False steam_deck=False full_screen={want_fs} no_exit={want_ne} "
-                    f"vibration=True unlocked=True banners=1 language=7 dlc=False instance=null",
+                    f"vibration=True unlocked2=True unlocked5=False banners=1 loadFail=False loadOk=True "
+                    f"language=7 dlc=False instance=null",
                 )
 
     def test_drifted_game_fails(self):

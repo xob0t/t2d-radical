@@ -1,7 +1,7 @@
 """Builds T2D for the PS Vita under Radical, and optionally runs it on Vita3K on green.
 
-    python -I scripts/vita/build.py [--game "<T2D folder>"] [--no-stage] [--no-texture-pack] [stage ...]
-                                    [-- more options for build.py]
+    python -I scripts/vita/build.py [--game "<T2D folder>"] [--no-stage] [--no-texture-pack]
+                                    [--no-livearea] [--no-trophies] [stage ...] [-- more options for build.py]
     python -I scripts/vita/build.py --run [--frames N] [--seconds S] [--env RADICAL_NAME=value]... [--instance N]
 
 Building, in order:
@@ -58,8 +58,12 @@ sys.path.insert(0, str(REPO / "scripts"))
 import locate  # noqa: E402
 
 AOT_BACKENDS = ("il2cpp", "dn2cpp")
+RECOVERED_PRE_VPK_STAGES = ("recover", "repair", "link", "il2cpp", "package")
 VPK = locate.WORK / "recovered-build" / "armv7" / "vpk" / "radical_vita_game.vpk"
 TEXTURE_PACK = locate.WORK / "texture-pack" / "rgba4444" / "manifest.bin"  # tools/atlas-repack/pack.py's default
+LIVEAREA_DIR = locate.WORK / "livearea"
+TROPHY_TRP = locate.WORK / "trophies" / "TROPHY.TRP"
+TROPHY_COMM_ID = "TNFR00001_00"
 OWNED = ("arch", "game", "backend")  # this wrapper's options: never forwarded
 
 
@@ -98,19 +102,135 @@ def _check_backend_support(radical, backend):
                  f"(update Radical to include xob0t/radical#72)")
 
 
+def _has_opt(args, name):
+    """Whether `args` before any bare `--` explicitly sets `--<name>` or `--<name>=...`."""
+    flag = f"--{name}"
+    prefix = f"--{name}="
+    for a in args:
+        if a == "--":
+            break
+        if a == flag or a.startswith(prefix):
+            return True
+    return False
+
+
+def _strip_opt(args, name):
+    """Returns `args` with `--<name> <val>` / `--<name>=<val>` removed (only before any bare `--`)."""
+    flag = f"--{name}"
+    prefix = f"--{name}="
+    out = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            out.extend(args[i:])
+            break
+        if a == flag:
+            i += 2
+            continue
+        if a.startswith(prefix):
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def generate_vita_assets(radical, game_dir, *, want_livearea=True, want_trophies=True):
+    """Generates verified LiveArea files (`work/livearea/`) and/or 33-trophy `work/trophies/TROPHY.TRP`.
+
+    Checks game build identity and recover provenance before reading `resources.assets` or `Assembly-CSharp.dll`.
+    Returns `(livearea_dir_or_None, trophy_trp_or_None)`.
+    """
+    if not want_livearea and not want_trophies:
+        return None, None
+
+    for p in (
+        str(Path(radical) / "tools" / "web-builder"),
+        str(REPO / "tools" / "atlas-repack"),
+        str(REPO / "tools"),
+    ):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+    import frametable
+    import packs as packs_mod
+    import port as port_mod
+    import provenance
+    import t2d_livearea
+    import t2d_trophies
+
+    game_path = Path(game_dir) if game_dir else port_mod.DEFAULT_GAME
+    try:
+        build_name = port_mod.check_game(str(game_path), str(radical))
+        asm_bytes, _record = provenance.assembly_bytes(None, build_name)
+    except (port_mod.Refused, provenance.Refused) as exc:
+        sys.exit(f"refusing to generate Vita LiveArea/trophies: {exc}")
+
+    table = frametable.read(asm_bytes, log=lambda *_a: None)
+    if table["problems"]:
+        sys.exit(f"frame table has {len(table['problems'])} problems (first: {table['problems'][0]})")
+
+    res_assets = Path(game_path) / port_mod.GAME_DATA / "resources.assets"
+    text_assets = packs_mod.text_assets(str(res_assets))
+
+    livearea_out = None
+    trophy_out = None
+    if want_livearea:
+        t2d_livearea.build_livearea_from_resources(
+            res_assets, table, out_dir=LIVEAREA_DIR, text_assets=text_assets
+        )
+        livearea_out = LIVEAREA_DIR
+    if want_trophies:
+        t2d_trophies.build_trophies_from_resources(
+            res_assets, table, out_path=TROPHY_TRP, comm_id=TROPHY_COMM_ID, text_assets=text_assets
+        )
+        trophy_out = TROPHY_TRP
+    return livearea_out, trophy_out
+
+
 def build(a, rest):
     # Radical's armv7 target (its docs/vita-game.md), and a host that reads the pack's manifest format.
     # Only building the texture pack invokes PC radical.exe (--probe programs); Vita-only builds don't need it.
-    radical = locate.radical(needs=("pipeline", "vita_target", "texture_pack"),
+    vpk_running = (not a.stages) or ("vpk" in a.stages)
+    want_livearea = vpk_running and not getattr(a, "no_livearea", False) and not _has_opt(rest, "vita-livearea")
+    want_trophies = vpk_running and not getattr(a, "no_trophies", False) and not _has_opt(rest, "vita-trophy")
+
+    needs = ["pipeline", "vita_target", "texture_pack"]
+    if want_livearea or want_trophies:
+        needs.append("web_builder")
+    radical = locate.radical(needs=tuple(needs),
                              exe=not a.no_stage and not a.no_texture_pack)
     game = ["--game", a.game] if a.game else []
     backend = getattr(a, "backend", "il2cpp") or "il2cpp"
     _check_backend_support(radical, backend)
     backend_args = ["--backend", backend] if backend != "il2cpp" else []
-    cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"] + backend_args + game + list(a.stages) + rest
-    rc = subprocess.run(cmd).returncode
-    if rc != 0:
-        sys.exit(rc)
+    base_cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"] + backend_args + game
+
+    if want_livearea or want_trophies:
+        pre_vpk = list(RECOVERED_PRE_VPK_STAGES) if not a.stages else [s for s in a.stages if s != "vpk"]
+        if pre_vpk:
+            pre_rest = _strip_opt(_strip_opt(rest, "vita-livearea"), "vita-trophy")
+            rc = subprocess.run(base_cmd + pre_vpk + pre_rest).returncode
+            if rc != 0:
+                sys.exit(rc)
+        livearea_dir, trophy_trp = generate_vita_assets(
+            radical, a.game, want_livearea=want_livearea, want_trophies=want_trophies
+        )
+        vpk_extra = []
+        if livearea_dir is not None:
+            vpk_extra += ["--vita-livearea", str(livearea_dir)]
+        if trophy_trp is not None:
+            vpk_extra += ["--vita-trophy", f"{TROPHY_COMM_ID}={trophy_trp}"]
+        vpk_rest = _strip_opt(rest, "rewind-output") if pre_vpk else rest
+        rc = subprocess.run(base_cmd + ["vpk"] + vpk_rest + vpk_extra).returncode
+        if rc != 0:
+            sys.exit(rc)
+    else:
+        cmd = base_cmd + list(a.stages) + rest
+        rc = subprocess.run(cmd).returncode
+        if rc != 0:
+            sys.exit(rc)
     if a.no_stage:
         return
     if not a.no_texture_pack:
@@ -226,6 +346,10 @@ def main(argv=None):
     ap.add_argument("--no-stage", action="store_true", help="don't build the texture pack or stage anything on green")
     ap.add_argument("--no-texture-pack", action="store_true",
                     help="don't build or stage the texture pack (the staged one stays as it is)")
+    ap.add_argument("--no-livearea", action="store_true",
+                    help="don't generate or inject PS Vita LiveArea art into the VPK")
+    ap.add_argument("--no-trophies", action="store_true",
+                    help="don't generate or inject the 33-trophy TROPHY.TRP pack into the VPK")
     ap.add_argument("--run", action="store_true", help="run the built VPK on Vita3K instead of building")
     ap.add_argument("--frames", type=int)
     ap.add_argument("--seconds", type=int, default=120)
@@ -241,7 +365,7 @@ def main(argv=None):
     if bad:
         sys.exit(f"{', '.join(bad)}: --arch, --game and --backend are this wrapper's (armv7; give them before --)")
     if a.run:
-        if a.stages or rest or a.no_stage or a.no_texture_pack:
+        if a.stages or rest or a.no_stage or a.no_texture_pack or a.no_livearea or a.no_trophies:
             sys.exit("--run takes no stages and no build options")
         run(a)
     else:

@@ -6,9 +6,11 @@ on:
   push:
     branches: ['main']
     paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py', 'tools/atlas-repack/**',
+            'tools/t2d_livearea.py', 'tools/t2d_trophies.py',
             'recovered/tests/test_web_builder.py', '.github/workflows/web-builder.yml']
   pull_request:
     paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py', 'tools/atlas-repack/**',
+            'tools/t2d_livearea.py', 'tools/t2d_trophies.py',
             'recovered/tests/test_web_builder.py', '.github/workflows/web-builder.yml']
   release:
     types: [published]
@@ -67,17 +69,18 @@ jobs:
 
       - name: Assemble clean static UI site
         run: |
-          mkdir -p site/web site/livearea site/recovered site/tools/atlas-repack site/tools/texture-pack site/tools/web-builder
+          mkdir -p site/web site/recovered site/tools/atlas-repack site/tools/texture-pack site/tools/web-builder
           cp -r t2d-radical/web/. site/web/
           rm -rf site/web/base site/web/__pycache__
           cp radical/tools/web-builder/zip_stream.js site/web/zip_stream.js
           cp radical/tools/web-builder/worker_helpers.js site/web/worker_helpers.js
           cp radical/tools/web-builder/livearea.py site/tools/web-builder/livearea.py
+          cp radical/tools/web-builder/trp.py site/tools/web-builder/trp.py
           cp radical/tools/texture-pack/manifest.py site/tools/texture-pack/manifest.py
           cp t2d-radical/recovered/game-pack.json site/recovered/game-pack.json
           cp t2d-radical/tools/port.py site/tools/port.py
+          cp t2d-radical/tools/t2d_livearea.py t2d-radical/tools/t2d_trophies.py site/tools/
           cp t2d-radical/tools/atlas-repack/packs.py t2d-radical/tools/atlas-repack/pack.py site/tools/atlas-repack/
-          python -I -c "import sys; sys.path.insert(0, 'radical/tools/web-builder'); import livearea; open('site/livearea/template.xml', 'w', encoding='utf-8').write(livearea.TEMPLATE_XML)"
           printf '<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n' > site/index.html
           touch site/.nojekyll
 

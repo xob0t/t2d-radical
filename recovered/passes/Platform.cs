@@ -28,6 +28,11 @@ using Mono.Cecil.Cil;
 //   and Utils.NO_EXIT = true (hiding the PC-only "Full Screen" and "Exit Game" menu items on the Vita while keeping
 //   Application.platform = WindowsPlayer on both hosts). Wrapped in try/catch(object) so an older Radical without the
 //   icall leaves both flags unchanged.
+// - Trophies: adds Radical.Trophy.Unlock(int) (InternalCall, returns bool), a guarded Achievements.UnlockVitaTrophy(int)
+//   (bounds-checks 0..31, calls Radical.Trophy.Unlock(achievement + 1) inside try/catch(object)), hooks
+//   Achievements.unlock(int, int) right after SaveStats.setAchievementUnlocked commits the unlock (after the
+//   Game.mode == 8 and already-unlocked guards), and hooks SaveStats.loadStats() before returning true to call a
+//   guarded SaveStats.SyncVitaTrophies() that replays every unlocked SaveStats.sti.achievementUnlocked[0..31] entry.
 // - Prune: what still names Steamworks after that is dead metadata: SteamManager's callback and call-result fields,
 //   its callbacks (OnGameOverlayActivated, OnUserStatsReceived, the closures' b__0), LeaderboardState.Handle, the
 //   locals of the stubbed bodies, the three List<CallResult<T>> stores in SteamManager's static constructor, and
@@ -148,6 +153,7 @@ static class Platform
         sites += RunForwards(module, log, errors);
         sites += RunConstructorStores(module, log, errors);
         sites += RunHostTarget(module, log, errors);
+        sites += RunTrophies(module, log, errors);
         // The engine's stack check (the port's Edit.cs): depths agree where paths meet, no underflow, ret right.
         foreach (MethodDefinition m in changed)
         {
@@ -463,6 +469,251 @@ static class Platform
         log.Add("PLATFORM host target " + Repairs.Engine.Name(initUtils) +
                 ": before ret, Utils.ApplyHostTarget() (Radical.Runtime::Target() == \"vita\" -> FULL_SCREEN=false, NO_EXIT=true)");
         return 1;
+    }
+
+    // Declares Radical.Trophy.Unlock(int) (InternalCall) and hooks Achievements.unlock + SaveStats.loadStats so
+    // PS Vita native trophies unlock live and sync from existing saves (wrapped in try/catch(object) so PC/older
+    // hosts without SceNpTrophy are unaffected).
+    static int RunTrophies(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        const int NumAchievements = 32;
+        const string SetAchSig =
+            "System.Boolean com.bitmapbureau.terminator.savedata.SaveStats::setAchievementUnlocked(System.Int32,System.Boolean,System.Boolean)";
+
+        TypeDefinition achievements = module.GetType("com.bitmapbureau.terminator.ui.Achievements");
+        MethodDefinition unlock = FindMethod(module, "com.bitmapbureau.terminator.ui.Achievements::unlock", errors);
+        TypeDefinition saveStats = module.GetType("com.bitmapbureau.terminator.savedata.SaveStats");
+        MethodDefinition loadStats = FindMethod(module, "com.bitmapbureau.terminator.savedata.SaveStats::loadStats", errors);
+        if (achievements == null || unlock == null || !unlock.IsStatic || unlock.Parameters.Count != 2 ||
+            unlock.Parameters[0].ParameterType.MetadataType != MetadataType.Int32 ||
+            unlock.ReturnType.MetadataType != MetadataType.Void)
+        {
+            errors.Add("platform trophies: NO MATCH (static void com.bitmapbureau.terminator.ui.Achievements::unlock(int, int))");
+            return 0;
+        }
+        if (saveStats == null || loadStats == null || !loadStats.IsStatic || loadStats.Parameters.Count != 0 ||
+            loadStats.ReturnType.MetadataType != MetadataType.Boolean)
+        {
+            errors.Add("platform trophies: NO MATCH (static bool com.bitmapbureau.terminator.savedata.SaveStats::loadStats())");
+            return 0;
+        }
+        FieldDefinition stiField = saveStats.Fields.FirstOrDefault(f => f.Name == "sti" && f.IsStatic && f.FieldType.Resolve() == saveStats);
+        FieldDefinition achArrField = saveStats.Fields.FirstOrDefault(f =>
+            f.Name == "achievementUnlocked" && !f.IsStatic && f.FieldType is ArrayType &&
+            ((ArrayType)f.FieldType).ElementType.MetadataType == MetadataType.Boolean);
+        if (stiField == null || achArrField == null)
+        {
+            errors.Add("platform trophies: NO MATCH (SaveStats.sti or SaveStats.achievementUnlocked bool[])");
+            return 0;
+        }
+        if (module.GetType("Radical.Trophy") != null)
+        {
+            errors.Add("platform trophies: Radical.Trophy already exists");
+            return 0;
+        }
+
+        // Locate the single SaveStats.setAchievementUnlocked call in Achievements.unlock (after Game.mode == 8
+        // and already-unlocked guards), followed by pop.
+        Instruction[] setCalls = unlock.Body.Instructions.Where(i =>
+            i.OpCode == OpCodes.Call && i.Operand is MethodReference && ((MethodReference)i.Operand).FullName == SetAchSig).ToArray();
+        if (setCalls.Length != 1)
+        {
+            errors.Add("platform trophies: Achievements.unlock has " + setCalls.Length + " calls to SaveStats::setAchievementUnlocked, not 1");
+            return 0;
+        }
+        Instruction commitSite = setCalls[0].Next;
+        if (commitSite == null || commitSite.OpCode != OpCodes.Pop)
+        {
+            errors.Add("platform trophies: expected pop immediately after SaveStats::setAchievementUnlocked in Achievements.unlock");
+            return 0;
+        }
+        Instruction[] loadRets = loadStats.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToArray();
+        if (loadRets.Length == 0)
+        {
+            errors.Add("platform trophies: SaveStats.loadStats has no ret");
+            return 0;
+        }
+
+        TypeReference intT = module.TypeSystem.Int32, boolT = module.TypeSystem.Boolean, voidT = module.TypeSystem.Void;
+        var trophyType = new TypeDefinition("Radical", "Trophy",
+            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, module.TypeSystem.Object);
+        var trophyUnlock = new MethodDefinition("Unlock", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, boolT);
+        trophyUnlock.Parameters.Add(new ParameterDefinition("trophyId", ParameterAttributes.None, intT));
+        trophyUnlock.ImplAttributes = MethodImplAttributes.InternalCall | MethodImplAttributes.Managed;
+        trophyType.Methods.Add(trophyUnlock);
+        module.Types.Add(trophyType);
+        if (trophyUnlock.FullName != "System.Boolean Radical.Trophy::Unlock(System.Int32)")
+        {
+            errors.Add("platform trophies: icall signature isn't System.Boolean Radical.Trophy::Unlock(System.Int32)");
+            return 0;
+        }
+
+        // Guarded helper: internal static void Achievements.UnlockVitaTrophy(int achievement)
+        // try { if (achievement >= 0 && achievement < 32) Radical.Trophy.Unlock(achievement + 1); } catch (object) { }
+        var unlockHelper = new MethodDefinition("UnlockVitaTrophy",
+            MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig, voidT);
+        unlockHelper.Parameters.Add(new ParameterDefinition("achievement", ParameterAttributes.None, intT));
+        achievements.Methods.Add(unlockHelper);
+        {
+            ILProcessor il = unlockHelper.Body.GetILProcessor();
+            Instruction ret = il.Create(OpCodes.Ret);
+            Instruction exit = il.Create(OpCodes.Leave, ret);
+            Instruction handler = il.Create(OpCodes.Pop);
+            Instruction tryStart = il.Create(OpCodes.Ldarg_0);
+            il.Append(tryStart);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Blt, exit);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4_S, (sbyte)NumAchievements);
+            il.Emit(OpCodes.Bge, exit);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Call, trophyUnlock);
+            il.Emit(OpCodes.Pop);
+            il.Append(exit);
+            il.Append(handler);
+            il.Emit(OpCodes.Leave, ret);
+            il.Append(ret);
+            unlockHelper.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+            {
+                TryStart = tryStart, TryEnd = handler, HandlerStart = handler, HandlerEnd = ret, CatchType = module.TypeSystem.Object,
+            });
+        }
+
+        // Guarded helper: private static void SaveStats.SyncVitaTrophies()
+        // try {
+        //   var s = SaveStats.sti; if (s == null) return;
+        //   var arr = s.achievementUnlocked; if (arr == null) return;
+        //   int n = arr.Length; if (n > 32) n = 32;
+        //   for (int i = 0; i < n; i++) if (arr[i]) Achievements.UnlockVitaTrophy(i);
+        // } catch (object) { }
+        var syncHelper = new MethodDefinition("SyncVitaTrophies",
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig, voidT);
+        syncHelper.Body.InitLocals = true;
+        saveStats.Methods.Add(syncHelper);
+        {
+            var vSti = new VariableDefinition(saveStats);
+            var vArr = new VariableDefinition(achArrField.FieldType);
+            var vLimit = new VariableDefinition(intT);
+            var vIndex = new VariableDefinition(intT);
+            syncHelper.Body.Variables.Add(vSti);
+            syncHelper.Body.Variables.Add(vArr);
+            syncHelper.Body.Variables.Add(vLimit);
+            syncHelper.Body.Variables.Add(vIndex);
+
+            ILProcessor il = syncHelper.Body.GetILProcessor();
+            Instruction ret = il.Create(OpCodes.Ret);
+            Instruction exit = il.Create(OpCodes.Leave, ret);
+            Instruction handler = il.Create(OpCodes.Pop);
+            Instruction lenOk = il.Create(OpCodes.Ldc_I4_0);
+            Instruction loopBody = il.Create(OpCodes.Ldloc, vArr);
+            Instruction loopNext = il.Create(OpCodes.Ldloc, vIndex);
+            Instruction loopCond = il.Create(OpCodes.Ldloc, vIndex);
+
+            Instruction tryStart = il.Create(OpCodes.Ldsfld, stiField);
+            il.Append(tryStart);
+            il.Emit(OpCodes.Stloc, vSti);
+            il.Emit(OpCodes.Ldloc, vSti);
+            il.Emit(OpCodes.Brfalse, exit);
+            il.Emit(OpCodes.Ldloc, vSti);
+            il.Emit(OpCodes.Ldfld, achArrField);
+            il.Emit(OpCodes.Stloc, vArr);
+            il.Emit(OpCodes.Ldloc, vArr);
+            il.Emit(OpCodes.Brfalse, exit);
+            il.Emit(OpCodes.Ldloc, vArr);
+            il.Emit(OpCodes.Ldlen);
+            il.Emit(OpCodes.Conv_I4);
+            il.Emit(OpCodes.Stloc, vLimit);
+            il.Emit(OpCodes.Ldloc, vLimit);
+            il.Emit(OpCodes.Ldc_I4_S, (sbyte)NumAchievements);
+            il.Emit(OpCodes.Ble, lenOk);
+            il.Emit(OpCodes.Ldc_I4_S, (sbyte)NumAchievements);
+            il.Emit(OpCodes.Stloc, vLimit);
+
+            il.Append(lenOk);
+            il.Emit(OpCodes.Stloc, vIndex);
+            il.Emit(OpCodes.Br, loopCond);
+
+            il.Append(loopBody);
+            il.Emit(OpCodes.Ldloc, vIndex);
+            il.Emit(OpCodes.Ldelem_U1);
+            il.Emit(OpCodes.Brfalse, loopNext);
+            il.Emit(OpCodes.Ldloc, vIndex);
+            il.Emit(OpCodes.Call, unlockHelper);
+
+            il.Append(loopNext);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Stloc, vIndex);
+
+            il.Append(loopCond);
+            il.Emit(OpCodes.Ldloc, vLimit);
+            il.Emit(OpCodes.Blt, loopBody);
+
+            il.Append(exit);
+            il.Append(handler);
+            il.Emit(OpCodes.Leave, ret);
+            il.Append(ret);
+            syncHelper.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+            {
+                TryStart = tryStart, TryEnd = handler, HandlerStart = handler, HandlerEnd = ret, CatchType = module.TypeSystem.Object,
+            });
+        }
+
+        // Hook 1: Achievements.unlock after SaveStats.setAchievementUnlocked(...) + pop.
+        Repairs.Cleanup.LongBranches(unlock.Body);
+        {
+            ILProcessor p = unlock.Body.GetILProcessor();
+            Instruction ldarg0 = p.Create(OpCodes.Ldarg_0);
+            Instruction callUnlock = p.Create(OpCodes.Call, unlockHelper);
+            p.InsertAfter(commitSite, ldarg0);
+            p.InsertAfter(ldarg0, callUnlock);
+        }
+
+        // Hook 2: SaveStats.loadStats before every ret, only when returning true (`dup; brfalse ret; call SyncVitaTrophies`).
+        Repairs.Cleanup.LongBranches(loadStats.Body);
+        {
+            ILProcessor lp = loadStats.Body.GetILProcessor();
+            foreach (Instruction retIns in loadRets)
+            {
+                Instruction dup = lp.Create(OpCodes.Dup);
+                Instruction skip = lp.Create(OpCodes.Brfalse, retIns);
+                Instruction callSync = lp.Create(OpCodes.Call, syncHelper);
+                RedirectTargets(loadStats.Body, retIns, dup);
+                lp.InsertBefore(retIns, dup);
+                lp.InsertBefore(retIns, skip);
+                lp.InsertBefore(retIns, callSync);
+            }
+        }
+
+        changed.Add(unlockHelper);
+        changed.Add(syncHelper);
+        changed.Add(unlock);
+        changed.Add(loadStats);
+        log.Add("PLATFORM trophies " + Repairs.Engine.Name(unlock) + " & " + Repairs.Engine.Name(loadStats) +
+                ": Radical.Trophy::Unlock(int32) via Achievements.UnlockVitaTrophy & SaveStats.SyncVitaTrophies");
+        return 2;
+    }
+
+    static void RedirectTargets(MethodBody body, Instruction oldTarget, Instruction newTarget)
+    {
+        foreach (Instruction ins in body.Instructions)
+        {
+            if (ins.Operand == oldTarget) ins.Operand = newTarget;
+            var many = ins.Operand as Instruction[];
+            if (many != null)
+                for (int k = 0; k < many.Length; k++)
+                    if (many[k] == oldTarget) many[k] = newTarget;
+        }
+        foreach (ExceptionHandler h in body.ExceptionHandlers)
+        {
+            if (h.TryStart == oldTarget) h.TryStart = newTarget;
+            if (h.TryEnd == oldTarget) h.TryEnd = newTarget;
+            if (h.HandlerStart == oldTarget) h.HandlerStart = newTarget;
+            if (h.HandlerEnd == oldTarget) h.HandlerEnd = newTarget;
+            if (h.FilterStart == oldTarget) h.FilterStart = newTarget;
+        }
     }
 
     // Dead metadata that names Steamworks: fields and methods no instruction names, attributes, unused locals.
