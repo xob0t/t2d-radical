@@ -574,6 +574,123 @@ class WebBuilderTests(unittest.TestCase):
         ):
             self.assertIn(rel, by_path, f'base-manifest.json missing {rel}')
 
+    def test_pack_and_verify_base_bundle(self):
+        import io
+        import tarfile
+
+        build_name = 'Steam build 24040403'
+        fake_repo, vpk_path, rec_path, schemas, scenes = self._make_fake_repo_and_vpk(build_name, backend='dn2cpp')
+        passes = _pinned_passes(build_name)
+        rec_sha = _sha(rec_path.read_bytes())
+
+        orig_read = stage_web.frametable.read
+        stage_web.frametable.read = lambda _data, log=None: {
+            'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
+        }
+        try:
+            site = fake_repo / 'work' / 'web-site'
+            stage_web.stage_site(
+                site, vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                RADICAL, version='dn2cpp-bundle', repo=fake_repo, require_current_radical=False,
+                recover_record_sha256=rec_sha,
+            )
+        finally:
+            stage_web.frametable.read = orig_read
+
+        base_dir = site / 'web' / 'base'
+        bundle1 = fake_repo / 'work' / 'web-base' / 't2d-web-base.tar.gz'
+        bundle2 = fake_repo / 'work' / 'web-base' / 't2d-web-base-2.tar.gz'
+        b1 = stage_web.pack_base_bundle(base_dir, bundle1, require_dn2cpp=True)
+        b2 = stage_web.pack_base_bundle(base_dir, bundle2, require_dn2cpp=True)
+        # Packing must be deterministic (identical bytes and SHA-256).
+        self.assertEqual(b1['sha256'], b2['sha256'])
+        self.assertEqual(bundle1.read_bytes(), bundle2.read_bytes())
+
+        # Standalone CLI --verify-bundle succeeds without RADICAL_ROOT or game install.
+        extracted = self.tmp / 'extracted' / 'base'
+        proc = subprocess.run(
+            [
+                sys.executable, '-I', str(REPO / 'scripts' / 'vita' / 'stage_web.py'),
+                '--verify-bundle', str(bundle1),
+                '--sha256-file', str(b1['sha256_file']),
+                '--require-dn2cpp',
+                '--extract-to', str(extracted),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertTrue((extracted / 'base-manifest.json').is_file())
+        self.assertEqual((extracted / 'eboot.bin').read_bytes(), (base_dir / 'eboot.bin').read_bytes())
+
+        # Wrong sidecar SHA-256 must be refused.
+        bad_sha = self.tmp / 'bad.sha256'
+        bad_sha.write_text('0' * 64 + '  t2d-web-base.tar.gz\n', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            stage_web.verify_and_extract_base_bundle(bundle1, self.tmp / 'out-bad-sha', sha256_file=bad_sha)
+
+        # Path traversal member must be refused.
+        trav = self.tmp / 'traversal.tar.gz'
+        with tarfile.open(trav, 'w:gz') as tf:
+            ti = tarfile.TarInfo('../evil.txt')
+            ti.size = 3
+            tf.addfile(ti, io.BytesIO(b'bad'))
+        with self.assertRaises(ValueError):
+            stage_web.verify_and_extract_base_bundle(trav, self.tmp / 'out-trav', require_dn2cpp=True)
+
+        # Symlink member must be refused.
+        sym = self.tmp / 'symlink.tar.gz'
+        with tarfile.open(sym, 'w:gz') as tf:
+            ti = tarfile.TarInfo('eboot.bin')
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = '/etc/passwd'
+            tf.addfile(ti)
+        with self.assertRaises(ValueError):
+            stage_web.verify_and_extract_base_bundle(sym, self.tmp / 'out-sym', require_dn2cpp=True)
+
+        # Tampered file byte inside bundle must be refused against base-manifest.json.
+        tampered = self.tmp / 'tampered.tar.gz'
+        with tarfile.open(bundle1, 'r:gz') as src_tf, tarfile.open(tampered, 'w:gz') as dst_tf:
+            for m in src_tf.getmembers():
+                data = src_tf.extractfile(m).read()
+                if m.name == 'eboot.bin':
+                    data = data + b'X'
+                    m.size = len(data)
+                dst_tf.addfile(m, io.BytesIO(data))
+        with self.assertRaises(ValueError):
+            stage_web.verify_and_extract_base_bundle(tampered, self.tmp / 'out-tampered', require_dn2cpp=True)
+
+        # Unexpected extra file (e.g. il2cpp_data/) in dn2cpp bundle must be refused.
+        extra_tar = self.tmp / 'extra.tar.gz'
+        with tarfile.open(bundle1, 'r:gz') as src_tf, tarfile.open(extra_tar, 'w:gz') as dst_tf:
+            for m in src_tf.getmembers():
+                dst_tf.addfile(m, io.BytesIO(src_tf.extractfile(m).read()))
+            ti = tarfile.TarInfo('il2cpp_data/Metadata/global-metadata.dat')
+            ti.size = 4
+            dst_tf.addfile(ti, io.BytesIO(b'META'))
+        with self.assertRaises(ValueError):
+            stage_web.verify_and_extract_base_bundle(extra_tar, self.tmp / 'out-extra', require_dn2cpp=True)
+
+        # il2cpp bundle must be refused when require_dn2cpp=True.
+        fake_il2, vpk_il2, rec_il2, schemas_il2, scenes_il2 = self._make_fake_repo_and_vpk(build_name, backend='il2cpp')
+        orig_read = stage_web.frametable.read
+        stage_web.frametable.read = lambda _data, log=None: {
+            'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
+        }
+        try:
+            site_il2 = fake_il2 / 'work' / 'web-site'
+            stage_web.stage_site(
+                site_il2, vpk_il2, b'ASM', rec_il2, build_name, passes, scenes_il2, schemas_il2,
+                RADICAL, version='il2cpp-1', repo=fake_il2, require_current_radical=False,
+                recover_record_sha256=_sha(rec_il2.read_bytes()),
+            )
+        finally:
+            stage_web.frametable.read = orig_read
+        il2_bundle = fake_il2 / 'work' / 'web-base' / 't2d-web-base.tar.gz'
+        stage_web.pack_base_bundle(site_il2 / 'web' / 'base', il2_bundle, require_dn2cpp=False)
+        with self.assertRaises(ValueError):
+            stage_web.verify_and_extract_base_bundle(il2_bundle, self.tmp / 'out-il2-refused', require_dn2cpp=True)
+
 
 if __name__ == '__main__':
     unittest.main()

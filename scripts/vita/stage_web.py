@@ -19,11 +19,16 @@ import functools
 import gzip
 import hashlib
 import http.server
+import io
 import json
 import os
+import re
+import secrets
 import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -41,9 +46,29 @@ import programs as programs_mod  # noqa: E402
 import provenance  # noqa: E402
 
 DEFAULT_OUT = REPO / 'work' / 'web-site'
+DEFAULT_BUNDLE = REPO / 'work' / 'web-base' / 't2d-web-base.tar.gz'
 SCHEMAS = ('6000.0.60f1', '6000.0.51f1')
 TEXTURE_PACK_REL = 'texture-pack-f8/manifest.bin'
 ATLAS_SCRIPTS = ('packs.py', 'pack.py')
+TITLE_ID = 'TNFR00001'
+REL_PATH_RE = re.compile(r'^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$')
+SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
+REQUIRED_CORE_BASE_FILES = frozenset((
+    'eboot.bin',
+    'param.sfo',
+    'template.xml',
+    'radical-game.txt',
+    'version.txt',
+    'typetrees/6000.0.60f1.bin',
+    'typetrees/6000.0.51f1.bin',
+    'frametable.json.gz',
+    'scenes.json',
+    'passes.json',
+))
+REQUIRED_IL2CPP_BASE_FILES = frozenset((
+    'il2cpp_data/Metadata/global-metadata.dat',
+    'il2cpp_data/Resources/mscorlib.dll-resources.dat',
+))
 
 
 def git_version(repo=REPO):
@@ -230,6 +255,234 @@ def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, pa
     }
 
 
+def _is_safe_rel_path(rel):
+    return (
+        isinstance(rel, str)
+        and bool(REL_PATH_RE.fullmatch(rel))
+        and '..' not in rel.split('/')
+        and '.' not in rel.split('/')
+    )
+
+
+def _replace_dir_atomically(tmp_dir, dst_dir):
+    dst = Path(dst_dir)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    backup = None
+    try:
+        if dst.exists():
+            backup = dst.parent / f'.{dst.name}.old-{secrets.token_hex(6)}'
+            os.replace(dst, backup)
+        os.replace(tmp_dir, dst)
+    except BaseException:
+        if backup is not None and backup.exists() and not dst.exists():
+            try:
+                os.replace(backup, dst)
+            except OSError:
+                pass
+        raise
+    else:
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+
+
+def validate_base_dir(base_dir, require_dn2cpp=False):
+    """Validates a staged `web/base/` directory against its pinned `base-manifest.json`.
+
+    Verifies exact file inventory (no missing or unexpected files), every file's size and SHA-256,
+    TITLE_ID, backend consistency, and zero `il2cpp_data/` entries for `dn2cpp` builds.
+    """
+    base = Path(base_dir)
+    manifest_path = base / 'base-manifest.json'
+    if not manifest_path.is_file():
+        raise ValueError(f'{base}: missing base-manifest.json')
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except ValueError as exc:
+        raise ValueError(f'{manifest_path}: invalid JSON: {exc}') from None
+
+    if manifest.get('format') != 1:
+        raise ValueError(f'{manifest_path}: unsupported format {manifest.get("format")!r}')
+    if manifest.get('title_id') != TITLE_ID:
+        raise ValueError(f'{manifest_path}: unexpected title_id {manifest.get("title_id")!r} (expected {TITLE_ID!r})')
+    backend = manifest.get('aot_backend', 'il2cpp')
+    if backend not in ('il2cpp', 'dn2cpp'):
+        raise ValueError(f'{manifest_path}: invalid aot_backend {backend!r}')
+    if require_dn2cpp and backend != 'dn2cpp':
+        raise ValueError(f'{manifest_path}: expected aot_backend="dn2cpp", got {backend!r}')
+
+    entries = manifest.get('files')
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f'{manifest_path}: missing files list')
+
+    by_path = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f'{manifest_path}: non-object file entry')
+        rel = entry.get('path')
+        size = entry.get('size')
+        sha = entry.get('sha256')
+        if not _is_safe_rel_path(rel) or rel == 'base-manifest.json':
+            raise ValueError(f'{manifest_path}: unsafe or reserved file path {rel!r}')
+        if rel in by_path:
+            raise ValueError(f'{manifest_path}: duplicate file entry {rel!r}')
+        if not isinstance(size, int) or size < 0 or not isinstance(sha, str) or not SHA256_RE.fullmatch(sha):
+            raise ValueError(f'{manifest_path}: invalid size/sha256 for {rel!r}')
+        if backend == 'dn2cpp' and rel.startswith('il2cpp_data/'):
+            raise ValueError(f'{manifest_path}: dn2cpp base must not contain {rel!r}')
+        by_path[rel] = (size, sha)
+
+    required = set(REQUIRED_CORE_BASE_FILES)
+    if backend == 'il2cpp':
+        required |= REQUIRED_IL2CPP_BASE_FILES
+    missing = sorted(required - set(by_path))
+    if missing:
+        raise ValueError(f'{manifest_path}: missing required base files: {", ".join(missing)}')
+
+    actual_files = set()
+    for p in base.rglob('*'):
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f'{p}: symlinks are not allowed in web base')
+        if stat.S_ISDIR(st.st_mode):
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f'{p}: non-regular file in web base')
+        rel = p.relative_to(base).as_posix()
+        if not _is_safe_rel_path(rel):
+            raise ValueError(f'{p}: unsafe relative path {rel!r}')
+        actual_files.add(rel)
+
+    expected_files = set(by_path) | {'base-manifest.json'}
+    extra = sorted(actual_files - expected_files)
+    if extra:
+        raise ValueError(f'{base}: unexpected files not listed in base-manifest.json: {", ".join(extra)}')
+    absent = sorted(expected_files - actual_files)
+    if absent:
+        raise ValueError(f'{base}: files listed in base-manifest.json are missing on disk: {", ".join(absent)}')
+
+    for rel, (want_size, want_sha) in sorted(by_path.items()):
+        p = base / rel
+        raw_size = p.stat().st_size
+        if raw_size != want_size:
+            raise ValueError(f'{base / rel}: size {raw_size} != manifest {want_size}')
+        got_sha = _sha256_file(p)
+        if got_sha != want_sha:
+            raise ValueError(f'{base / rel}: sha256 {got_sha} != manifest {want_sha}')
+
+    return manifest
+
+
+def pack_base_bundle(base_dir, bundle_path, require_dn2cpp=False):
+    """Validates `base_dir` and packs it deterministically into `<bundle_path>` (.tar.gz) plus `<bundle_path>.sha256`."""
+    base = Path(base_dir)
+    manifest = validate_base_dir(base, require_dn2cpp=require_dn2cpp)
+    out = Path(bundle_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    rel_paths = sorted([entry['path'] for entry in manifest['files']] + ['base-manifest.json'])
+    tmp_out = out.parent / f'.{out.name}.tmp-{secrets.token_hex(6)}'
+    try:
+        with open(tmp_out, 'wb') as raw_fh:
+            with gzip.GzipFile(filename='', mode='wb', fileobj=raw_fh, mtime=0) as gz_fh:
+                with tarfile.open(fileobj=gz_fh, mode='w', format=tarfile.USTAR_FORMAT) as tf:
+                    for rel in rel_paths:
+                        data = (base / rel).read_bytes()
+                        info = tarfile.TarInfo(name=rel)
+                        info.size = len(data)
+                        info.mtime = 0
+                        info.mode = 0o644
+                        info.uid = 0
+                        info.gid = 0
+                        info.uname = ''
+                        info.gname = ''
+                        tf.addfile(info, io.BytesIO(data))
+        os.replace(tmp_out, out)
+    except BaseException:
+        if tmp_out.exists():
+            tmp_out.unlink()
+        raise
+
+    digest = _sha256_file(out)
+    sha_path = Path(str(out) + '.sha256')
+    sha_path.write_text(f'{digest}  {out.name}\n', encoding='utf-8')
+    return {
+        'bundle': str(out),
+        'sha256_file': str(sha_path),
+        'sha256': digest,
+        'size': out.stat().st_size,
+        'files': len(rel_paths),
+        'aot_backend': manifest.get('aot_backend', 'il2cpp'),
+        'title_id': manifest['title_id'],
+    }
+
+
+def parse_sha256_file(sha256_path):
+    """Parses a `<64-hex>  <filename>` checksum sidecar file and returns the lowercase SHA-256 hex digest."""
+    lines = [ln.strip() for ln in Path(sha256_path).read_text(encoding='utf-8').splitlines() if ln.strip()]
+    if len(lines) != 1:
+        raise ValueError(f'{sha256_path}: expected 1 checksum line, got {len(lines)}')
+    token = lines[0].split()[0].lower()
+    if not SHA256_RE.fullmatch(token):
+        raise ValueError(f'{sha256_path}: invalid SHA-256 digest {token!r}')
+    return token
+
+
+def verify_and_extract_base_bundle(bundle_path, dest_dir, expected_sha256=None, sha256_file=None,
+                                   require_dn2cpp=False):
+    """Verifies a release `t2d-web-base.tar.gz` bundle and atomically extracts it into `dest_dir`."""
+    bundle = Path(bundle_path)
+    if not bundle.is_file():
+        raise ValueError(f'bundle not found: {bundle}')
+    want_sha = expected_sha256.lower() if expected_sha256 else None
+    if sha256_file is not None:
+        file_sha = parse_sha256_file(sha256_file)
+        if want_sha and want_sha != file_sha:
+            raise ValueError(f'expected_sha256 ({want_sha}) disagrees with {sha256_file} ({file_sha})')
+        want_sha = file_sha
+    if want_sha is not None:
+        if not SHA256_RE.fullmatch(want_sha):
+            raise ValueError(f'invalid expected_sha256: {want_sha!r}')
+        got_sha = _sha256_file(bundle)
+        if got_sha != want_sha:
+            raise ValueError(f'{bundle}: sha256 {got_sha} != expected {want_sha}')
+
+    dest = Path(dest_dir)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = dest.parent / f'.{dest.name}.tmp-{secrets.token_hex(6)}'
+    try:
+        tmp_dir.mkdir(parents=False, exist_ok=False)
+        seen = set()
+        with tarfile.open(bundle, mode='r:gz') as tf:
+            for member in tf.getmembers():
+                if member.isdir():
+                    continue
+                if not member.isreg() or member.issym() or member.islnk():
+                    raise ValueError(f'{bundle}: non-regular archive member {member.name!r}')
+                name = member.name.lstrip('./') if member.name.startswith('./') else member.name
+                if not _is_safe_rel_path(name):
+                    raise ValueError(f'{bundle}: unsafe archive member path {member.name!r}')
+                if name in seen:
+                    raise ValueError(f'{bundle}: duplicate archive member {name!r}')
+                seen.add(name)
+                if require_dn2cpp and name.startswith('il2cpp_data/'):
+                    raise ValueError(f'{bundle}: dn2cpp bundle must not contain {name!r}')
+                extracted = tf.extractfile(member)
+                if extracted is None:
+                    raise ValueError(f'{bundle}: unreadable archive member {name!r}')
+                out_file = tmp_dir / name
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                with open(out_file, 'wb') as out_fh:
+                    shutil.copyfileobj(extracted, out_fh)
+
+        manifest = validate_base_dir(tmp_dir, require_dn2cpp=require_dn2cpp)
+        _replace_dir_atomically(tmp_dir, dest)
+        tmp_dir = None
+        return manifest
+    finally:
+        if tmp_dir is not None and tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def _serve(site_dir, host='127.0.0.1', port_num=8080):
     class _NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         def end_headers(self):
@@ -260,9 +513,38 @@ def main():
     ap.add_argument('--vita-port', help='t2d-no-fate-vita checkout for scenes.json')
     ap.add_argument('--schemas', help="Radical's work/typetrees folder")
     ap.add_argument('--scenes', help='path to scenes.json')
+    ap.add_argument('--bundle', nargs='?', const=str(DEFAULT_BUNDLE), metavar='TAR_GZ',
+                    help='pack the staged web/base/ into a deterministic .tar.gz + .sha256 release asset under work/')
+    ap.add_argument('--verify-bundle', metavar='TAR_GZ',
+                    help='verify a prebuilt web-base .tar.gz release asset and extract it to --extract-to (no Radical/game needed)')
+    ap.add_argument('--extract-to', metavar='DIR',
+                    help='destination directory for --verify-bundle (e.g. site/web/base)')
+    ap.add_argument('--sha256-file', metavar='SHA256',
+                    help='optional .sha256 sidecar file checked by --verify-bundle')
+    ap.add_argument('--require-dn2cpp', action='store_true',
+                    help='with --verify-bundle or --bundle: require aot_backend=="dn2cpp" and zero il2cpp_data/')
     ap.add_argument('--serve', nargs='?', const=8080, type=int, metavar='PORT',
                     help='serve the staged site locally on 127.0.0.1:PORT after staging')
     a = ap.parse_args()
+
+    if a.verify_bundle:
+        if not a.extract_to:
+            sys.exit('--verify-bundle requires --extract-to <dir>')
+        try:
+            manifest = verify_and_extract_base_bundle(
+                a.verify_bundle,
+                a.extract_to,
+                sha256_file=a.sha256_file,
+                require_dn2cpp=a.require_dn2cpp,
+            )
+        except (OSError, ValueError, tarfile.TarError) as exc:
+            sys.exit(f'refusing web-base bundle {a.verify_bundle}: {exc}')
+        print(
+            f'Verified and extracted {len(manifest["files"])} base files into {a.extract_to} '
+            f'(title {manifest["title_id"]}, backend {manifest.get("aot_backend", "il2cpp")})',
+            flush=True,
+        )
+        return
 
     # Always validate Radical via locate.radical (even with explicit --radical) and require up-to-date radical.exe.
     radical = locate.radical(
@@ -285,6 +567,16 @@ def main():
         passes = programs_mod.read(a.game, build, str(radical), str(schemas))
         info = stage_site(a.out, vpk, asm_bytes, record_path, build, passes, scenes, schemas, radical,
                           pack_env=pack_env, recover_record_sha256=record_sha)
+        bundle_info = None
+        if a.bundle:
+            bundle_out = export_base.strict_inside_work(
+                a.bundle, REPO / 'work', forbidden_roots=[Path(info['out']), vpk.parent]
+            )
+            bundle_info = pack_base_bundle(
+                Path(info['out']) / 'web' / 'base',
+                bundle_out,
+                require_dn2cpp=a.require_dn2cpp or (a.backend == 'dn2cpp'),
+            )
     except (port.Refused, provenance.Refused, programs_mod.Mismatch, export_base.ExportError, OSError, ValueError) as exc:
         sys.exit(f'refusing to stage web builder: {exc}')
 
@@ -292,6 +584,12 @@ def main():
     print(f'Staged {info["files"]} files ({info["bytes"] / 1048576:.1f} MiB) into {info["out"]} '
           f'(title {info["title_id"]}, backend {info["aot_backend"]}, version {info["version"]}, '
           f'{info["frametable_rows"]} image rows)', flush=True)
+    if bundle_info:
+        print(
+            f'Packed {bundle_info["files"]} base files ({bundle_info["size"] / 1048576:.1f} MiB) into '
+            f'{bundle_info["bundle"]} (sha256 {bundle_info["sha256"]})',
+            flush=True,
+        )
 
     if a.serve is not None:
         _serve(info['out'], port_num=a.serve)
