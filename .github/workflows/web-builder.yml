@@ -102,8 +102,8 @@ jobs:
             fi
           fi
           if [ -z "$TAG" ]; then
-            TAG=$(gh api --paginate --slurp "repos/$REPO/releases" \
-              --jq '[.[][] | select(.draft == false and ([.assets[].name] | index("t2d-web-base.tar.gz") != null))][0].tag_name // ""')
+            TAG=$(gh api --paginate --slurp "repos/$REPO/releases" | \
+              jq -r '[.[][] | select(.draft == false and ([.assets[].name] | index("t2d-web-base.tar.gz") != null))][0].tag_name // ""')
           fi
           if [ -z "$TAG" ]; then
             echo "::notice::No GitHub Release with t2d-web-base.tar.gz found yet; deploying UI preview without web/base/."
