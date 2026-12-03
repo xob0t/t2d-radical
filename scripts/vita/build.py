@@ -84,6 +84,20 @@ def owned(args):
     return out
 
 
+def _check_backend_support(radical, backend):
+    """Checks that the selected Radical checkout supports `--backend <backend>`."""
+    if backend == "il2cpp":
+        return
+    build_py = Path(radical) / "tools" / "recovered" / "build.py"
+    try:
+        text = build_py.read_text(encoding="utf-8")
+    except OSError as exc:
+        sys.exit(f"can't read {build_py} to verify --backend {backend} support: {exc}")
+    if "'--backend'" not in text and '"--backend"' not in text:
+        sys.exit(f"Radical at {radical} does not support --backend {backend} yet "
+                 f"(update Radical to include xob0t/radical#72)")
+
+
 def build(a, rest):
     # Radical's armv7 target (its docs/vita-game.md), and a host that reads the pack's manifest format.
     # Only building the texture pack invokes PC radical.exe (--probe programs); Vita-only builds don't need it.
@@ -91,6 +105,7 @@ def build(a, rest):
                              exe=not a.no_stage and not a.no_texture_pack)
     game = ["--game", a.game] if a.game else []
     backend = getattr(a, "backend", "il2cpp") or "il2cpp"
+    _check_backend_support(radical, backend)
     backend_args = ["--backend", backend] if backend != "il2cpp" else []
     cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"] + backend_args + game + list(a.stages) + rest
     rc = subprocess.run(cmd).returncode
@@ -224,7 +239,7 @@ def main(argv=None):
     a = ap.parse_args(args)
     bad = owned(rest)
     if bad:
-        sys.exit(f"{', '.join(bad)}: --arch and --game are this wrapper's (armv7; give --game before --)")
+        sys.exit(f"{', '.join(bad)}: --arch, --game and --backend are this wrapper's (armv7; give them before --)")
     if a.run:
         if a.stages or rest or a.no_stage or a.no_texture_pack:
             sys.exit("--run takes no stages and no build options")
