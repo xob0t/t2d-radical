@@ -141,6 +141,17 @@ class Locate(unittest.TestCase):
         self.assertIn("vita_target API 7; this repo is written for 8", str(e.exception))
         ran.assert_not_called()
 
+    def test_pages_deploys_the_pinned_web_base(self):
+        """web/app.js requires the base's cg/ (web-base-v3 on): the Pages workflow deploys the base release
+        web/base-release.txt names, not the newest release, so an older or not-yet-matching base isn't deployed."""
+        tag = (REPO / "web" / "base-release.txt").read_text(encoding="utf-8").strip()
+        self.assertRegex(tag, r"^web-base-v[0-9]+$")
+        self.assertGreaterEqual(int(tag.rsplit("v", 1)[1]), 3)
+        workflow = (REPO / ".github" / "workflows" / "web-builder.yml").read_text(encoding="utf-8")
+        self.assertIn("web/base-release.txt", workflow)
+        self.assertNotIn("[0].tag_name", workflow)
+        self.assertIn("cg/cg-programs.txt", (REPO / "web" / "app.js").read_text(encoding="utf-8"))
+
     def test_stale_exe(self):
         root = self.fake_radical("stale", dict(locate.API))
         with self.assertRaises(SystemExit) as e:

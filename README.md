@@ -61,7 +61,7 @@ python -I scripts/vita/build.py --backend dn2cpp --run --frames 2400 --seconds 3
 python -I scripts/vita/stage_web.py --backend dn2cpp --bundle        # stage site + pack work/web-base/t2d-web-base.tar.gz (+ .sha256); add --serve to test locally
 ```
 
-Uploading `t2d-web-base.tar.gz` and `t2d-web-base.tar.gz.sha256` to a new `web-base-*` GitHub Release automatically triggers the Pages workflow to verify and deploy the updated base.
+The Pages workflow deploys the base release that `web/base-release.txt` names, not simply the newest one, so a base and the `web/` change that needs it go live together. Upload `t2d-web-base.tar.gz` and `t2d-web-base.tar.gz.sha256` to the next `web-base-vN` GitHub Release and name it in `web/base-release.txt`. If the new base needs a `web/` change that isn't on `main` yet, keep the release a draft until that change merges, then publish it. Publishing triggers the workflow, which verifies and deploys the pinned base.
 
 ### PC (shipped and recovered builds)
 

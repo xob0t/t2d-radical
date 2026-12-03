@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       base_release_tag:
-        description: 'Optional GitHub Release tag holding t2d-web-base.tar.gz (blank = latest release with that asset)'
+        description: 'Optional GitHub Release tag holding t2d-web-base.tar.gz (blank = the one web/base-release.txt names)'
         required: false
         default: ''
 
@@ -94,23 +94,26 @@ jobs:
           INPUT_TAG: ${{ inputs.base_release_tag }}
         run: |
           set -euo pipefail
-          TAG=""
-          if [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          elif [ "$EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ]; then
-            HAS_ASSET=$(gh api "repos/$REPO/releases/tags/$RELEASE_TAG" \
-              --jq '[.assets[].name] | index("t2d-web-base.tar.gz") != null')
-            if [ "$HAS_ASSET" = "true" ]; then
-              TAG="$RELEASE_TAG"
-            fi
-          fi
+          # The base this commit's web/ is written for: web/base-release.txt, changed in the same commit as a web/
+          # change that needs a new base (web-base-v3 carries cg/, which web/app.js requires). Not the newest release:
+          # a base published before its web/ change lands must not be deployed with the old web/. A release event
+          # redeploys the pinned base; the workflow_dispatch input overrides it.
+          TAG="$INPUT_TAG"
           if [ -z "$TAG" ]; then
-            TAG=$(gh api --paginate --slurp "repos/$REPO/releases" | \
-              jq -r '[.[][] | select(.draft == false and ([.assets[].name] | index("t2d-web-base.tar.gz") != null))][0].tag_name // ""')
+            TAG=$(tr -d '[:space:]' < t2d-radical/web/base-release.txt)
           fi
-          if [ -z "$TAG" ]; then
-            echo "::notice::No GitHub Release with t2d-web-base.tar.gz found yet; deploying UI preview without web/base/."
-            exit 0
+          if ! printf '%s' "$TAG" | grep -Eq '^web-base-v[0-9]+$'; then
+            echo "::error::web/base-release.txt names '$TAG', not a web-base-vN tag"
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "$TAG" ]; then
+            echo "::notice::Release $RELEASE_TAG published; deploying the pinned base $TAG (web/base-release.txt)."
+          fi
+          HAS_ASSET=$(gh api "repos/$REPO/releases/tags/$TAG" \
+            --jq '.draft == false and ([.assets[].name] | index("t2d-web-base.tar.gz") != null)' 2>/dev/null || echo false)
+          if [ "$HAS_ASSET" != "true" ]; then
+            echo "::error::Release $TAG (web/base-release.txt) isn't published with t2d-web-base.tar.gz; publish it, or pass base_release_tag."
+            exit 1
           fi
           echo "Downloading dn2cpp web-base bundle from release $TAG"
           mkdir -p base-dl
