@@ -11,6 +11,10 @@ Radical's pipeline isn't run past its option parsing.
   older than its sources; it reports which checkout it took.
 - The port needs Radical's pipeline 4 (store-agnostic build identity without steam_api64.dll checks, plus
   vita.gc_time_slice_ms from pipeline 3), so an older Radical (pipeline 3 or earlier) is refused by its version.
+- locate is Radical's tools/port_locate.py (port_helpers 1), loaded from the Radical found; the game pack names no
+  repair engine, so it takes Radical's (tools/recovered/engine).
+- Coverage: make-save and harness_cases.py give the TEST-ONLY call harness T2D's allowlist (RADICAL_TEST_CALLS_ALLOW,
+  coverage/test-calls-allow.txt: the three SaveStats signatures); harness_cases.py also runs without one.
 
 Everything is written under work/tests/wrapper.
 """
@@ -106,7 +110,9 @@ class Locate(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             self.locate_in(self.fake_radical("no-api"), exe=False)
         self.assertIn("no tools/api.json", str(e.exception))
-        old = self.fake_radical("old-api", {"pipeline": 1, "run_harness": 2})
+        # port_helpers is checked whatever a tool needs (Radical's port_locate.py), so the fakes carry this repo's.
+        old = self.fake_radical("old-api", {"pipeline": 1, "run_harness": locate.API["run_harness"],
+                                            "port_helpers": locate.API["port_helpers"]})
         with self.assertRaises(SystemExit) as e:
             self.locate_in(old, exe=False)
         self.assertIn("pipeline API 1", str(e.exception))
@@ -114,7 +120,7 @@ class Locate(unittest.TestCase):
         old_harness = self.fake_radical("old-harness", dict(locate.API, run_harness=1))
         with self.assertRaises(SystemExit) as e:
             self.locate_in(old_harness, needs=("run_harness",), exe=False)
-        self.assertIn("run_harness API 1; this repo is written for 2", str(e.exception))
+        self.assertIn(f"run_harness API 1; this repo is written for {locate.API['run_harness']}", str(e.exception))
         good = self.fake_radical("good-api", dict(locate.API))
         self.assertEqual(self.locate_in(good, needs=("pipeline", "run_harness"), exe=False), good.resolve())
 
@@ -127,19 +133,45 @@ class Locate(unittest.TestCase):
             self.locate_in(old, needs=("pipeline",), exe=False)
         self.assertIn("pipeline API 3; this repo is written for 4", str(e.exception))
 
-    def test_wrapper_needs_vita_target_8(self):
-        """The game pack names vita.cg_programs: a Radical with pipeline 4 but a vita_target before 8 (no Cg program
-        registry) is refused before the build runs, with the version in the message."""
+    def test_wrapper_needs_vita_target_9(self):
+        """The game pack names vita.cg_programs (vita_target 8), and the Vita builds with dn2cpp alone (9): a Radical
+        with pipeline 4 but an older vita_target is refused before the build runs, with the version in the message."""
         pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
         self.assertIn("cg_programs", pack["vita"])
-        self.assertGreaterEqual(locate.API["vita_target"], 8)
-        old = self.fake_radical("vita-target-7", dict(locate.API, vita_target=7))
+        self.assertEqual(locate.API["vita_target"], 9)
+        old = self.fake_radical("vita-target-8", dict(locate.API, vita_target=8))
         with mock.patch.dict(os.environ, {"RADICAL_ROOT": str(old)}), \
                 mock.patch.object(wrapper.subprocess, "run", side_effect=AssertionError("ran")) as ran, \
                 self.assertRaises(SystemExit) as e:
             wrapper.main(["repair"])
-        self.assertIn("vita_target API 7; this repo is written for 8", str(e.exception))
+        self.assertIn("vita_target API 8; this repo is written for 9", str(e.exception))
         ran.assert_not_called()
+
+    def test_port_helpers(self):
+        """locate is Radical's port_locate.py, loaded from the Radical checkout it finds; the pack takes Radical's repair
+        engine (no toolchain.engine), which port_helpers 1 brought."""
+        self.assertEqual(locate.API["port_helpers"], 1)
+        self.assertEqual(Path(locate.port_locate.__file__).name, "port_locate.py")
+        self.assertIsInstance(locate.LOCATOR, locate.port_locate.Locator)
+        pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
+        self.assertNotIn("engine", pack["toolchain"])
+        self.assertNotIn("${T2D_PORT}/tools/downgrade/repairs\"", json.dumps(pack))
+        old = self.fake_radical("no-port-helpers", {k: v for k, v in locate.API.items() if k != "port_helpers"})
+        with self.assertRaises(SystemExit) as e:
+            self.locate_in(old, needs=("port_helpers",), exe=False)
+        self.assertIn("port_helpers API none; this repo is written for 1", str(e.exception))
+
+    def test_env_aliases(self):
+        """tools/port.py reads the checkouts' variables through locate: RADICAL and T2D_VITA_PORT are deprecated aliases,
+        and an alias naming another checkout than the variable is an error."""
+        a, b = fresh("alias-a"), fresh("alias-b")
+        with mock.patch.dict(os.environ, {"RADICAL_ROOT": str(a), "RADICAL": str(b)}), self.assertRaises(SystemExit):
+            locate.radical_env()
+        with mock.patch.dict(os.environ, {"T2D_PORT": str(a), "T2D_VITA_PORT": str(a)}):
+            self.assertEqual(locate.port_env(), (str(a), "T2D_PORT"))
+        env = {k: v for k, v in os.environ.items() if k not in ("T2D_PORT", "T2D_VITA_PORT")}
+        with mock.patch.dict(os.environ, dict(env, T2D_VITA_PORT=str(b)), clear=True), mock.patch("sys.stderr"):
+            self.assertEqual(locate.port_env(), (str(b), "T2D_VITA_PORT"))
 
     def test_pages_deploys_the_pinned_web_base(self):
         """web/app.js requires the base's cg/ (web-base-v3 on): the Pages workflow deploys the base release
@@ -178,7 +210,7 @@ class Locate(unittest.TestCase):
         except SystemExit as e:
             self.skipTest(f"no Radical here ({e})")
         r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import locate; "
-                            "locate._reported.clear(); locate.radical(exe=False)", str(REPO / "scripts")],
+                            "locate.radical(exe=False)", str(REPO / "scripts")],
                            capture_output=True, text=True, timeout=60, env=dict(os.environ, RADICAL_ROOT=str(root)))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"radical: {root} (git ", r.stderr)
@@ -216,7 +248,8 @@ class CoverageSteamAppId(unittest.TestCase):
             @staticmethod
             def run_radical(exe, game, work, schemas, frames, env, timeout=1800,
                             game_assembly=None, il2cpp_data=None, steam_appid=None):
-                seen.append({"game_assembly": game_assembly, "il2cpp_data": il2cpp_data, "steam_appid": steam_appid})
+                seen.append({"game_assembly": game_assembly, "il2cpp_data": il2cpp_data, "steam_appid": steam_appid,
+                             "env": dict(env)})
                 return 0
 
         class StubNrbf:
@@ -254,12 +287,38 @@ class CoverageSteamAppId(unittest.TestCase):
     def test_harness_cases_steam_appid(self):
         mod, seen = self.load_with_stub_common("coverage/harness_cases.py", "t2d_cov_harness_cases")
         out = fresh("cov-harness")
-        with mock.patch.object(mod, "CASES", {"allowed": "frame 30 call X Y\n"}), \
+        with mock.patch.object(mod, "CASES", {"allowed": ("frame 30 call X Y\n", mod.ALLOW),
+                                              "no-allowlist": ("frame 30 call X Y\n", None)}), \
                 mock.patch.object(sys, "argv", ["harness_cases.py", "--out", str(out)]), \
                 mock.patch("sys.stdout"):
             mod.main()
-        self.assertEqual(len(seen), 1)
+        self.assertEqual(len(seen), 2)
         self.assertEqual(seen[0]["steam_appid"], 1718460)
+        self.assertEqual(seen[0]["env"]["RADICAL_TEST_CALLS_ALLOW"], f"@{REPO / 'coverage' / 'test-calls-allow.txt'}")
+        self.assertNotIn("RADICAL_TEST_CALLS_ALLOW", seen[1]["env"])
+
+    def test_test_calls_allowlist(self):
+        """make-save names T2D's three SaveStats methods in RADICAL_TEST_CALLS_ALLOW (Radical allows none by itself),
+        each by its exact signature, and every call its calls file makes is one of them."""
+        ss = "com.bitmapbureau.terminator.savedata.SaveStats"
+        allow = REPO / "coverage" / "test-calls-allow.txt"
+        entries = [ln.strip() for ln in allow.read_text(encoding="utf-8").splitlines()
+                   if ln.strip() and not ln.lstrip().startswith("#")]
+        self.assertEqual(entries, [f"{ss}.setHighestRankThisLevel(iiib)", f"{ss}.setCheatsUnlocked(bb)",
+                                   f"{ss}.saveStats()"])
+        mod, seen = self.load_with_stub_common("coverage/run_levels.py", "t2d_cov_make_save")
+        out = fresh("cov-make-save")
+        args = mock.Mock(out=out, exe=Path("e"), game="g", schemas=Path("s"), game_assembly=None, il2cpp_data=None)
+        mod.make_save(args)  # no save is written by the stub: it returns 1, after the run
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["env"]["RADICAL_TEST_CALLS_ALLOW"], f"@{allow}")
+        kinds = {"setHighestRankThisLevel": "iiib", "setCheatsUnlocked": "bb", "saveStats": ""}
+        for line in (out / "save" / "unlock-calls.txt").read_text(encoding="utf-8").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            tok = line.split()
+            self.assertEqual(tok[3], ss)
+            self.assertEqual(len(tok) - 5, len(kinds[tok[4]]), line)
 
 
 if __name__ == "__main__":

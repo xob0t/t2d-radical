@@ -4,10 +4,11 @@ summarise what the run logged (exceptions, icall stubs, warnings, frame CPU time
 
 How a level is reached (see docs/coverage.md):
   1. `make-save` (once): a sandbox save in which every level counts as completed, written by the
-     game's own save code. The TEST-ONLY call harness (RADICAL_TEST_CALLS, runtime/player/
+     game's own save code. The TEST-ONLY call harness (RADICAL_TEST_CALLS, Radical's runtime/player/
      test_calls.h) calls SaveStats.setHighestRankThisLevel(d, level, 5) for every difficulty and
      level, SaveStats.setCheatsUnlocked(true) (the flag the game's own menu cheat code sets), then
-     SaveStats.saveStats(). Nothing else uses the harness.
+     SaveStats.saveStats(). Radical allows no call by itself: the run names those three methods in
+     RADICAL_TEST_CALLS_ALLOW (coverage/test-calls-allow.txt). Nothing else uses the harness.
   2. Each level run is a plain run with an input script and no harness: title -> Options -> the
      game's Cheat Menu (Infinite Health and Infinite Time on) -> Start -> Select Mode -> Level
      Training -> No Problemo -> the level select, Right/Left to the level -> its briefing -> play.
@@ -27,8 +28,9 @@ IL (recovered/build.py, docs/recovered.md) instead of the game's own GameAssembl
 Outputs (all under work/, never committed): <out>/<NN-slug>/run/{radical.log,icall-report.txt},
 <out>/<NN-slug>/render/shot-*.png, <out>/<NN-slug>/result.json and <out>/summary.md. --out must be
 inside the repo's work/ folder, and only folders this tool created (they carry common.MARKER) are
-ever deleted. Child processes get a clean environment (common.child_env): the harness variable
-reaches make-save only. Exit code: 0 if every child exited 0 (and make-save wrote its save), else 1.
+ever deleted. Child processes get a clean environment (common.child_env): the harness variables
+(RADICAL_TEST_CALLS and RADICAL_TEST_CALLS_ALLOW) reach make-save only. Exit code: 0 if every child
+exited 0 (and make-save wrote its save), else 1.
 """
 
 import argparse
@@ -54,6 +56,8 @@ common.set_work(locate.WORK)  # output stays under this repo's work/
 
 REPO = locate.REPO
 SAVE_CLASS = "com.bitmapbureau.terminator.savedata.SaveStats"
+# The methods make-save's calls may use (RADICAL_TEST_CALLS_ALLOW): Radical allows none by itself (run_harness 3).
+TEST_CALLS_ALLOW = REPO / "coverage" / "test-calls-allow.txt"
 
 # Level Training's list, in its order: Game.initGame(5) sets Game.levelIDs to this (story order).
 # Names are the game's level names (Script.levelName text) as the level select shows them.
@@ -219,14 +223,15 @@ def run_radical(args, work, frames, env):
 def make_save(args):
     save = common.fresh_dir(args.out / "save")
     calls = ["# TEST-ONLY: every level completed (rank 5) on every difficulty, cheats unlocked,",
-             "# written by the game's own SaveStats code (the harness's allowlist)."]
+             "# written by the game's own SaveStats code (the methods coverage/test-calls-allow.txt allows)."]
     for d in range(4):
         for level_id in range(19):
             calls.append(f"frame 30 call {SAVE_CLASS} setHighestRankThisLevel {d} {level_id} 5 false")
     calls.append(f"frame 30 call {SAVE_CLASS} setCheatsUnlocked true false")
     calls.append(f"frame 31 call {SAVE_CLASS} saveStats")
     (save / "unlock-calls.txt").write_text("\n".join(calls) + "\n")
-    env = common.child_env(RADICAL_TEST_CALLS=save / "unlock-calls.txt")
+    env = common.child_env(RADICAL_TEST_CALLS=save / "unlock-calls.txt",
+                           RADICAL_TEST_CALLS_ALLOW=f"@{TEST_CALLS_ALLOW}")
     rc, secs = run_radical(args, save, 40, env)
     stats = list((save / "sandbox").rglob("Terminator_SaveStats.dat"))
     print(f"make-save: rc {rc}, {secs:.1f} s, save: {stats[0] if stats else 'MISSING'}")
@@ -248,7 +253,7 @@ def run_level(args, pos):
         shots = [start + k for k in (60, 600, 1500, 3000, 4500, 6000, 9000, 12000, 15000) if start + k < end]
     shots.append(end)
     wav = d / "audio.wav"
-    # A plain run: common.child_env drops RADICAL_TEST_CALLS and every other inherited RADICAL_*.
+    # A plain run: common.child_env drops RADICAL_TEST_CALLS(_ALLOW) and every other inherited RADICAL_*.
     env = common.child_env(RADICAL_INPUT_SCRIPT=d / "input.txt",
                            RADICAL_RENDER_SHOT=",".join(str(x) for x in [start - 200] + shots),
                            RADICAL_AUDIO=f"wav:{wav}")

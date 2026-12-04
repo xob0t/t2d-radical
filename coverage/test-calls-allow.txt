@@ -1,0 +1,7 @@
+# The methods T2D's coverage runs let Radical's TEST-ONLY call harness call (RADICAL_TEST_CALLS_ALLOW=@<this file>;
+# Radical's docs/run-harness.md and runtime/player/test_calls.h). Radical allows nothing by itself: without this list
+# every call is refused. Each entry is Namespace.Class.method(<kinds>), one kind per parameter: i int32, b bool.
+# coverage/run_levels.py make-save builds the sandbox save with these, and coverage/harness_cases.py checks the guards.
+com.bitmapbureau.terminator.savedata.SaveStats.setHighestRankThisLevel(iiib)
+com.bitmapbureau.terminator.savedata.SaveStats.setCheatsUnlocked(bb)
+com.bitmapbureau.terminator.savedata.SaveStats.saveStats()

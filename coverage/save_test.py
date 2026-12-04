@@ -46,6 +46,9 @@ common.set_work(locate.WORK)  # output stays under this repo's work/
 import nrbf  # noqa: E402
 
 REPO = locate.REPO
+# RADICAL_RENDER_SHOT's camera-target PNG of T2D's RenderCamera (UnityMain.cam_rt, 398x224): Radical names each camera
+# target shot-<frame>-rt-<camera GameObject>.png (run_harness 3; it was shot-<frame>-cam_rt.png).
+RT_SHOT = "rt-RenderCamera"
 PRODUCT_DIR = Path("sandbox") / "Bitmap Bureau" / "Terminator 2D_ NO FATE"
 
 
@@ -203,7 +206,7 @@ def digest(p):
 
 
 def slider_row(png, y0=80, y1=95, x0=200, x1=320):
-    """The Music slider's knob column in a 398x224 cam_rt shot: the brightest column of the row."""
+    """The Music slider's knob column in a 398x224 RenderCamera shot (RT_SHOT): the brightest column of the row."""
     from PIL import Image
     im = Image.open(png).convert("L")
     best, best_x = -1, -1
@@ -215,7 +218,7 @@ def slider_row(png, y0=80, y1=95, x0=200, x1=320):
 
 
 def glyphs(png, box=(270, 44, 330, 122)):
-    """The Controls menu's key glyph column in a 398x224 cam_rt shot, as raw pixels."""
+    """The Controls menu's key glyph column in a 398x224 RenderCamera shot (RT_SHOT), as raw pixels."""
     from PIL import Image
     return Image.open(png).convert("RGB").crop(box).tobytes()
 
@@ -297,8 +300,8 @@ def main():
         print("  FAIL: run B lost the music volume")
         ok = False
     try:
-        xa = slider_row(a / "render" / f"shot-{shot_a}-cam_rt.png")
-        xb = slider_row(b / "render" / f"shot-{shot_b}-cam_rt.png")
+        xa = slider_row(a / "render" / f"shot-{shot_a}-{RT_SHOT}.png")
+        xb = slider_row(b / "render" / f"shot-{shot_b}-{RT_SHOT}.png")
         print(f"  Music slider knob column: run A {xa}, run B {xb}")
         if xa != xb:
             print("  FAIL: the slider is drawn elsewhere in run B")
@@ -306,9 +309,9 @@ def main():
     except Exception as e:  # PIL missing or shots missing
         print(f"  slider check skipped: {e}")
     try:
-        before_a = glyphs(a / "render" / f"shot-{shot_keys_a}-cam_rt.png")
-        after_a = glyphs(a / "render" / f"shot-{shot_rebound}-cam_rt.png")
-        seen_b = glyphs(b / "render" / f"shot-{shot_keys_b}-cam_rt.png")
+        before_a = glyphs(a / "render" / f"shot-{shot_keys_a}-{RT_SHOT}.png")
+        after_a = glyphs(a / "render" / f"shot-{shot_rebound}-{RT_SHOT}.png")
+        seen_b = glyphs(b / "render" / f"shot-{shot_keys_b}-{RT_SHOT}.png")
         print(f"  Controls glyphs: run A changed them {before_a != after_a}; run B shows run A's rebound ones {seen_b == after_a}")
         if before_a == after_a or seen_b != after_a:
             print("  FAIL: the rebinding didn't show, or run B didn't load it")

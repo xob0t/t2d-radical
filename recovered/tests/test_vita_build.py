@@ -4,8 +4,10 @@
 
 - --run takes no stages, no build options and no --no-stage; --frames, --env, --input, --clear-saves and --keep-cache
   are for --run only. Both are refused before Radical is looked for.
-- --arch and --game are the wrapper's: any spelling of them after -- is refused, so the stage step and the build step
-  always get the same game and the build is always armv7.
+- --arch, --game and --backend are the wrapper's: any spelling of them after -- is refused, so the stage step and the
+  build step always get the same game and the build is always armv7 with dn2cpp.
+- dn2cpp is the Vita's only AOT backend (Radical's vita_target 9): it is the default, --backend il2cpp is refused, and
+  recovered/build.py always gets --backend dn2cpp; the VPK is work/recovered-build/armv7-dn2cpp/vpk.
 - The pack's vita section names the title ID, title and data folder that stage_data.py stages to and the VPK reads.
 - The texture pack is built with --reuse and --radical set to the checkout the wrapper took (review finding 4).
 """
@@ -65,14 +67,17 @@ class Options(unittest.TestCase):
         a, rest = b.call_args[0]
         self.assertEqual((a.stages, a.no_stage, rest), (["link", "vpk"], True, ["--vita-jobs", "4"]))
 
-    def test_backend_dn2cpp_option_and_vpk_path(self):
+    def test_backend_is_dn2cpp_only(self):
         self.refused(["vpk", "--", "--backend", "dn2cpp"], "are this wrapper's")
-        with mock.patch.object(vita_build, "build") as b:
-            vita_build.main(["--backend", "dn2cpp", "--no-stage", "vpk"])
-        a, _rest = b.call_args[0]
-        self.assertEqual(a.backend, "dn2cpp")
-        self.assertTrue(str(vita_build.vpk_path("dn2cpp")).replace("\\", "/").endswith("armv7-dn2cpp/vpk/radical_vita_game.vpk"))
-        self.assertEqual(vita_build.vpk_path("il2cpp"), vita_build.VPK)
+        for argv in (["--backend", "il2cpp", "vpk"], ["--backend=il2cpp", "--no-stage"], ["--run", "--backend", "il2cpp"],
+                     ["--backend", "x"]):
+            with self.subTest(argv=argv):
+                self.refused(argv, "builds with --backend dn2cpp only")
+        for argv in (["--backend", "dn2cpp", "--no-stage", "vpk"], ["--no-stage", "vpk"]):
+            with self.subTest(argv=argv), mock.patch.object(vita_build, "build") as b:
+                vita_build.main(argv)
+            self.assertEqual(b.call_args[0][0].backend, "dn2cpp")
+        self.assertTrue(str(vita_build.VPK).replace("\\", "/").endswith("armv7-dn2cpp/vpk/radical_vita_game.vpk"))
 
 
 class PackCommand(unittest.TestCase):
@@ -177,45 +182,21 @@ class PackCommand(unittest.TestCase):
         self.assertEqual(calls[0][calls[0].index("--vita-livearea") + 1], "C:/custom-la")
         self.assertIn("--vita-trophy", calls[0])
 
-    def test_build_forwards_dn2cpp_backend_and_checks_radical_support(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            rad = Path(td)
-            bdir = rad / "tools" / "recovered"
-            bdir.mkdir(parents=True)
-            # Without --backend in Radical's build.py, --backend dn2cpp is refused clearly.
-            (bdir / "build.py").write_text("ap.add_argument('--arch')\n", encoding="utf-8")
-            a = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True,
-                                              no_texture_pack=False, backend="dn2cpp",
-                                              no_livearea=True, no_trophies=True)
-            with mock.patch.object(vita_build.locate, "radical", return_value=rad):
-                with self.assertRaises(SystemExit) as ctx:
-                    vita_build.build(a, [])
-            self.assertIn("--backend dn2cpp", str(ctx.exception.code))
-
-            # With --backend supported in Radical's build.py, build() forwards --backend dn2cpp.
-            (bdir / "build.py").write_text("ap.add_argument('--arch')\nap.add_argument('--backend')\n", encoding="utf-8")
-            calls = []
-            with mock.patch.object(vita_build.locate, "radical", return_value=rad), \
-                    mock.patch.object(vita_build.subprocess, "run",
-                                      side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
-                vita_build.build(a, ["--vita-jobs", "4"])
-            self.assertEqual(len(calls), 1)
-            cmd = calls[0]
-            self.assertIn("--arch", cmd)
-            self.assertEqual(cmd[cmd.index("--backend") + 1], "dn2cpp")
-            self.assertEqual(cmd[-3:], ["vpk", "--vita-jobs", "4"])
-
-            # Default il2cpp omits --backend.
-            calls.clear()
-            a_il2 = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True,
-                                                  no_texture_pack=False, backend="il2cpp",
-                                                  no_livearea=True, no_trophies=True)
-            with mock.patch.object(vita_build.locate, "radical", return_value=rad), \
-                    mock.patch.object(vita_build.subprocess, "run",
-                                      side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
-                vita_build.build(a_il2, [])
-            self.assertNotIn("--backend", calls[0])
+    def test_build_always_forwards_dn2cpp(self):
+        a = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True, no_texture_pack=False,
+                                          backend="dn2cpp", no_livearea=True, no_trophies=True)
+        calls = []
+        with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/rad")) as loc, \
+                mock.patch.object(vita_build.subprocess, "run",
+                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            vita_build.build(a, ["--vita-jobs", "4"])
+        # vita_target 9 (the locate API check) is what guarantees Radical's build.py takes --backend dn2cpp.
+        self.assertIn("vita_target", loc.call_args.kwargs["needs"])
+        self.assertEqual(len(calls), 1)
+        cmd = calls[0]
+        self.assertEqual(cmd[cmd.index("--arch") + 1], "armv7")
+        self.assertEqual(cmd[cmd.index("--backend") + 1], "dn2cpp")
+        self.assertEqual(cmd[-3:], ["vpk", "--vita-jobs", "4"])
 
 
 class Pack(unittest.TestCase):
@@ -256,12 +237,23 @@ class VpkPack(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("t2d_vita_save_test", REPO / "coverage" / "vita_save_test.py")
         vst = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(vst)
+        self.assertTrue(str(vst.VPK).replace("\\", "/").endswith("armv7-dn2cpp/vpk/radical_vita_game.vpk"))
         old_vpk = self.vpk("platform WindowsPlayer\n", meta=b"\x00Utils\x00initUtils\x00")
         self.assertTrue(vst.vpk_has_full_screen(old_vpk))
         new_vpk = self.vpk("platform WindowsPlayer\n", meta=b"\x00Utils\x00ApplyHostTarget\x00")
         self.assertFalse(vst.vpk_has_full_screen(new_vpk))
         android_vpk = self.vpk("platform Android\n", meta=b"\x00Utils\x00initUtils\x00")
         self.assertFalse(vst.vpk_has_full_screen(android_vpk))
+        # A dn2cpp VPK has no global-metadata.dat: its link map beside it names the hook's function, if it is there.
+        dn2cpp_vpk = self.vpk("platform WindowsPlayer\n")
+        link_map = dn2cpp_vpk.with_suffix(".map")
+        link_map.unlink(missing_ok=True)
+        self.assertFalse(vst.vpk_has_full_screen(dn2cpp_vpk))
+        link_map.write_bytes(b" .text._Z42Utils_ApplyHostTarget_m7918398001092336751v\n")
+        self.assertFalse(vst.vpk_has_full_screen(dn2cpp_vpk))
+        link_map.write_bytes(b" .text._Z30Utils_initUtils_m1v\n")
+        self.assertTrue(vst.vpk_has_full_screen(dn2cpp_vpk))
+        link_map.unlink()
 
     def test_reads_radical_game_txt(self):
         f = self.vpk("# config\ntitle_id TNFR00001\ntexture_pack ux0:radical-data/t2d/texture-pack/manifest.bin\n")

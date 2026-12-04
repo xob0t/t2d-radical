@@ -12,8 +12,9 @@ The T2D Vita port, t2d-no-fate-vita (https://github.com/xob0t/t2d-no-fate-vita)
   - recovered/passes/Platform.cs: the platform pass, adapted from the port's
     tools/downgrade/compat/rewriter/PlatformRules.cs and PlatformPasses.cs;
   - recovered/rules: written in the style of the port's repair rules, for its repair
-    engine (tools/downgrade/repairs), which the game pack compiles from the port's
-    checkout along with the port's own rules.
+    engine (tools/downgrade/repairs). The game pack compiles them with the port's own
+    rules, read from the port's checkout, and Radical's copy of that engine
+    (tools/recovered/engine there, copied unchanged from the port).
   - tools/atlas-repack, from the port at 5a6af17:
     - il.py and packs.py are copied from its tools/downgrade/atlas/il.py and packs.py;
     - frametable.py is adapted from its tools/downgrade/atlas/frametable.py;

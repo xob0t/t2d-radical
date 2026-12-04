@@ -14,8 +14,11 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
   manifest (under the name vita.texture_pack gives it) and exactly the pages it lists, each a regular file of the
   manifest's size, from a pack whose report.json names the checked build; a page whose SHA-256 isn't the manifest's
   stops send() before anything is sent.
-- Page groups (format 4) are read with the engine's checks: a group with a page twice or out of order, no pages, more
-  pages than the pack, or a bad name is refused before anything is sent (radical#30 review finding 6).
+- Page groups are read with the engine's checks: a group with a page twice or out of order (a named group may take
+  its pages in any order, but not twice), no pages, more pages than the pack, unknown flags, a bad or repeated name is
+  refused before anything is sent (radical#30 review finding 6).
+- Formats: Radical's tools read manifest format 8 only (xob0t/radical#100), so every fixture is format 8 and a format
+  3 to 7 manifest is refused before its pages are read; a pack goes only to the folder of its format (<name>-f8).
 - The manifest is read once: the pages sent are those its bytes list, report.json must record the SHA-256 of those
   bytes, and a manifest file changed after it was parsed stops send() (review finding 5).
 - Destinations apart: vita.data and vita.texture_pack (and the schemas) may not be one folder, one inside the other, or
@@ -30,10 +33,10 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
   gets the host's lock file and absolute paths (findings 1, 7); a dry run makes no connection (8); a lost rename
   reply, or a staging cut off between the renames, is settled from what is on the console (2); a running app or a run
   marker that can't be settled blocks publishing, and --keep prunes only this stager's verified versions (4).
-- Format 6 (radical#37's review, finding 2): report.json must hold source_identity, each source's size, SHA-256 and
-  XXH3-128 recomputed from the game's bytes, and they must be the manifest's records. A pack without it, with a
-  record of another manifest, or whose records' sizes and XXH3-128 were swapped (with a report carrying the swapped
-  manifest's SHA-256) is refused before anything is sent.
+- Source identity (radical#37's review, finding 2): report.json must hold source_identity, each source's size,
+  SHA-256 and XXH3-128 recomputed from the game's bytes, and they must be the manifest's records. A pack without it,
+  with a record of another manifest, or whose records' sizes and XXH3-128 were swapped (with a report carrying the
+  swapped manifest's SHA-256) is refused before anything is sent.
 
 Needs Radical (RADICAL_ROOT or ../radical), as the tool does. Everything is written under work/tests/stage-data.
 """
@@ -198,25 +201,55 @@ class Publish(unittest.TestCase):
         self.assertNotIn("rm -rf " + f"{stage.PORT_DEST}/Data;", s)
 
 
-def write_pack(d, pages, build="Steam build 24040403", groups=None):
-    """A texture pack in Radical's manifest format 3 (its tools/texture-pack/manifest.py reads it): the pages as
-    (name, bytes), RGBA 4444 of 4x4 texels each, no passes and no sources; and report.json naming the build. With
-    groups ((name bytes, page indices)), format 4 with those groups."""
-    version = 3 if groups is None else 4
-    data = b"RDTXPACK" + struct.pack("<IIIII", version, 0, len(pages), 0, 0)
-    if groups is not None:
-        data += struct.pack("<I", len(groups))
-    for name, body in pages:
-        n = name.encode("ascii")
-        data += struct.pack("<H", len(n)) + n + struct.pack("<HHB3xI", 4, 4, 1, len(body))
-        data += hashlib.sha256(body).digest()
-        (d / name).write_bytes(body)
-    for name, members in groups or ():
-        data += struct.pack("<H", len(name)) + name + struct.pack("<I", len(members))
+def page4(body):
+    """An uncompressed 4x4 RGBA 4444 page whose stored bytes are body (32 bytes for a page that checks)."""
+    return (4, 4, 32, body, 0)
+
+
+def write_pack(d, pages, sources=(), build="Steam build 24040403", groups=None, layout=None, proof=True, swap=False,
+               container="pages.bin"):
+    """A texture pack in Radical's manifest format 8, the one its tools/texture-pack/manifest.py reads, and its
+    report.json naming the build.
+    - pages: (width, height, texel bytes, stored bytes, codec) each, RGBA 4444 (page4 makes a 4x4 one), their stored
+      bytes in one container (`container`) laid out in `layout` (default: their order);
+    - sources: each source's encoded bytes, one 64x64 source a frame on page 0;
+    - groups: (name bytes, page indices[, flags]) each, flags 1 for a named group;
+    - proof: report.json's source_identity made by Radical's source_proof from `sources` (the game's bytes); swap:
+      sources 0 and 1 swap their records' size and XXH3-128 (their SHA-256 and frames stay), as a packer bug might,
+      with the report made of the swapped manifest (and no proof can be made of it)."""
+    layout = layout if layout is not None else list(range(len(pages)))
+    offsets, box = {}, b""
+    for i in layout:
+        offsets[i] = len(box)
+        box += pages[i][3]
+    xxh = [bytes.fromhex(stage.tp_manifest.xxh3_128_hex(b)) for b in sources]
+    sizes = [len(b) for b in sources]
+    if swap:
+        sizes[0], sizes[1], xxh[0], xxh[1] = sizes[1], sizes[0], xxh[1], xxh[0]
+    groups = list(groups or ())
+    n = container.encode("ascii")
+    data = b"RDTXPACK" + struct.pack("<IIIIIII", 8, len(sources), len(pages), 0, 0, len(groups), 1)
+    data += struct.pack("<H", len(n)) + n + struct.pack("<Q", len(box))
+    for i, (w, h, size, body, codec) in enumerate(pages):
+        data += struct.pack("<HHBBHIIQ", w, h, 1, codec, 0, size, len(body), offsets[i]) + hashlib.sha256(body).digest()
+    for k, b in enumerate(sources):
+        data += struct.pack("<Q", sizes[k]) + hashlib.sha256(b).digest() + xxh[k]
+        data += struct.pack("<HHB3xI", 64, 64, 2, 1) + struct.pack("<HHHHHBx", 0, 0, 4, 4, 0, 0)
+    for g in groups:
+        name, members, flags = g if len(g) == 3 else (*g, 0)
+        data += struct.pack("<H", len(name)) + name + struct.pack("<II", flags, len(members))
         data += struct.pack(f"<{len(members)}H", *members)
+    (d / container).write_bytes(box)
     (d / "manifest.bin").write_bytes(data)
-    (d / "report.json").write_text(json.dumps({"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest()}),
-                                   encoding="utf-8")
+    report = {"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest()}
+    if proof and swap:
+        stage.tp_manifest.source_proof(data, list(sources))  # raises: no proof of swapped records
+    elif proof:
+        try:
+            report["source_identity"] = stage.tp_manifest.source_proof(data, list(sources))
+        except ValueError:
+            pass  # a manifest Radical refuses has no proof to make; the stager refuses the manifest first
+    (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
     return d / "manifest.bin"
 
 
@@ -239,45 +272,48 @@ class TexturePack(unittest.TestCase):
 
     def test_files(self):
         d = fresh("tp-good")
-        m = write_pack(d, [("p000.bin", b"a" * 32), ("p001.bin", b"b" * 32)])
+        m = write_pack(d, [page4(b"a" * 32), page4(b"b" * 32)])
         (d / "memory.md").write_text("not a page", encoding="utf-8")
+        (d / "p000.bin").write_bytes(b"a page file an old pack left")
         files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD)
-        self.assertEqual([n for _, n in files], ["manifest.bin", "p000.bin", "p001.bin"])
+        self.assertEqual([n for _, n in files], ["manifest.bin", "pages.bin"])
         self.assertEqual(want, {"manifest.bin": hashlib.sha256(m.read_bytes()).hexdigest(),
-                                "p000.bin": hashlib.sha256(b"a" * 32).hexdigest(),
-                                "p001.bin": hashlib.sha256(b"b" * 32).hexdigest()})
+                                "pages.bin": hashlib.sha256(b"a" * 32 + b"b" * 32).hexdigest()})
 
     def test_files_refused(self):
         d = fresh("tp-build")
-        m = write_pack(d, [("p000.bin", b"a" * 32)], build="Steam build 1")
+        m = write_pack(d, [page4(b"a" * 32)], build="Steam build 1")
         self.assertIn("built for", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
         d = fresh("tp-size")
-        m = write_pack(d, [("p000.bin", b"a" * 32)])
-        (d / "p000.bin").write_bytes(b"a" * 31)
+        m = write_pack(d, [page4(b"a" * 32)])
+        (d / "pages.bin").write_bytes(b"a" * 31)
         self.assertIn("the manifest says", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
         d = fresh("tp-missing")
-        m = write_pack(d, [("p000.bin", b"a" * 32)])
-        (d / "p000.bin").unlink()
+        m = write_pack(d, [page4(b"a" * 32)])
+        (d / "pages.bin").unlink()
         with self.assertRaises((SystemExit, FileNotFoundError)):
             stage.texture_pack_files(m, "manifest.bin", self.BUILD)
         d = fresh("tp-report")
-        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        m = write_pack(d, [page4(b"a" * 32)])
         (d / "report.json").unlink()
         self.assertIn("report.json", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
         d = fresh("tp-name")
-        m = write_pack(d, [("manifest.bin", b"a" * 32)])
+        m = write_pack(d, [page4(b"a" * 32)], container="manifest.bin")
         self.assertIn("file name", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD))
         self.assertIn("no texture pack", self.exits(stage.texture_pack_files, d / "nothing.bin", "manifest.bin",
                                                     self.BUILD))
 
     def test_groups(self):
-        two = [("p000.bin", b"a" * 32), ("p001.bin", b"b" * 32)]
+        two = [page4(b"a" * 32), page4(b"b" * 32)]
         d = fresh("tp-groups")
-        files, _ = stage.texture_pack_files(write_pack(d, two, groups=[(b"set-0", [0, 1]), (b"lang-JP", [1])]),
-                                            "manifest.bin", self.BUILD)
-        self.assertEqual([n for _, n in files], ["manifest.bin", "p000.bin", "p001.bin"])
+        files, _ = stage.texture_pack_files(
+            write_pack(d, two, groups=[(b"set-0", [0, 1]), (b"lang-JP", [1]), (b"app:Title", [1, 0], 1)]),
+            "manifest.bin", self.BUILD)
+        self.assertEqual([n for _, n in files], ["manifest.bin", "pages.bin"])
         for k, bad in enumerate(([(b"set-0", [0, 0])], [(b"set-0", [1, 0])], [(b"set-0", [])], [(b"set-0", [0, 1, 1])],
-                                 [(b"set 0", [0])], [(b"", [0])], [(b"x" * 65, [0])], [(b"set-0", [2])])):
+                                 [(b"set 0", [0])], [(b"", [0])], [(b"x" * 65, [0])], [(b"set-0", [2])],
+                                 [(b"app:Title", [0, 0], 1)], [(b"set-0", [0], 2)],
+                                 [(b"set-0", [0]), (b"set-0", [1])])):
             with self.subTest(groups=bad):
                 d = fresh(f"tp-groups-bad-{k}")
                 self.assertIn("not a texture pack manifest Radical's tools read",
@@ -286,9 +322,9 @@ class TexturePack(unittest.TestCase):
 
     def test_changed_page_stops_send(self):
         d = fresh("tp-sha")
-        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        m = write_pack(d, [page4(b"a" * 32)])
         files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD)
-        (d / "p000.bin").write_bytes(b"c" * 32)  # same size, other bytes
+        (d / "pages.bin").write_bytes(b"c" * 32)  # same size, other bytes
 
         def ssh(*a, **k):
             raise AssertionError("nothing may be sent")
@@ -298,25 +334,9 @@ class TexturePack(unittest.TestCase):
                                                             dry_run=False, expect=want))
 
 
-def write_pack5(d, pages, build="Steam build 24040403"):
-    """A format 5 pack: pages as (name, width, height, texels, file bytes, codec), RGBA 4444, one group of them all."""
-    data = b"RDTXPACK" + struct.pack("<IIIIII", 5, 0, len(pages), 0, 0, 1)
-    for name, w, h, texels, body, codec in pages:
-        n = name.encode("ascii")
-        data += struct.pack("<H", len(n)) + n + struct.pack("<HHBBHII", w, h, 1, codec, 0, len(texels), len(body))
-        data += hashlib.sha256(body).digest()
-        (d / name).write_bytes(body)
-    data += struct.pack("<H", 3) + b"all" + struct.pack("<I", len(pages)) + struct.pack(f"<{len(pages)}H",
-                                                                                       *range(len(pages)))
-    (d / "manifest.bin").write_bytes(data)
-    (d / "report.json").write_text(json.dumps({"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest()}),
-                                   encoding="utf-8")
-    return d / "manifest.bin"
-
-
 class Formats(unittest.TestCase):
     """Review of t2d-radical#9: a VPK always finds a pack it reads (finding 1), and the stager refuses every pack
-    Radical refuses (finding 2)."""
+    Radical refuses (finding 2). Radical's tools read format 8 only (xob0t/radical#100), so an older pack is refused."""
     BUILD = "Steam build 24040403"
 
     def exits(self, f, *args, **kw):
@@ -326,24 +346,38 @@ class Formats(unittest.TestCase):
 
     def test_endpoint_format(self):
         p = stage.PORT_DEST
-        self.assertEqual(stage.endpoint_format(f"{p}/texture-pack-f5"), 5)
+        self.assertEqual(stage.endpoint_format(f"{p}/texture-pack-f8"), 8)
         self.assertEqual(stage.endpoint_format(f"{p}/texture-pack-f12"), 12)
-        for none in (f"{p}/texture-pack", f"{p}/texture-pack.f5", f"{p}/texture-pack-f05", f"{p}/texture-pack-f",
-                     f"{p}/-f5", None):
+        for none in (f"{p}/texture-pack", f"{p}/texture-pack.f8", f"{p}/texture-pack-f08", f"{p}/texture-pack-f",
+                     f"{p}/-f8", None):
             with self.subTest(remote=none):
                 self.assertIsNone(stage.endpoint_format(none))
 
     def test_format_must_be_the_destinations(self):
-        texels = bytes(32)
-        d = fresh("tp-f5")
-        m = write_pack5(d, [("p000.bin", 4, 4, texels, texels, 0)])
-        files, _ = stage.texture_pack_files(m, "manifest.bin", self.BUILD, 5)
-        self.assertEqual([n for _, n in files], ["manifest.bin", "p000.bin"])
-        self.assertIn("for format 4", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 4))
-        d = fresh("tp-f4")
-        m = write_pack(d, [("p000.bin", b"a" * 32)], groups=[(b"all", [0])])
-        self.assertIn("is manifest format 4, and its destination is for format 5",
-                      self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+        d = fresh("tp-f8")
+        m = write_pack(d, [page4(bytes(32))])
+        files, _ = stage.texture_pack_files(m, "manifest.bin", self.BUILD, 8)
+        self.assertEqual([n for _, n in files], ["manifest.bin", "pages.bin"])
+        self.assertIn("is manifest format 8, and its destination is for format 7",
+                      self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 7))
+
+    def test_older_formats_refused(self):
+        """A manifest of format 3 to 7 (or any but 8) is refused as Radical's tools refuse it, before its pages are
+        read, whatever folder it is for: no VPK of this port reads one."""
+        for version in (3, 4, 5, 6, 7, 9):
+            with self.subTest(version=version):
+                d = fresh(f"tp-old-f{version}")
+                m = write_pack(d, [page4(bytes(32))])
+                data = bytearray(m.read_bytes())
+                struct.pack_into("<I", data, 8, version)
+                m.write_bytes(bytes(data))
+                r = json.loads((d / "report.json").read_text(encoding="utf-8"))
+                r["manifest_sha256"] = hashlib.sha256(data).hexdigest()
+                (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
+                for fmt in (None, version, 8):
+                    why = self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, fmt)
+                    self.assertIn("not a texture pack manifest Radical's tools read", why)
+                    self.assertIn(f"unsupported texture pack format {version}", why)
 
     def test_main_refuses_a_folder_with_no_format(self):
         pack = mock.Mock()
@@ -372,8 +406,8 @@ class Formats(unittest.TestCase):
     def test_console_pack_goes_to_its_format_folder(self):
         """The console's pack part goes to the folder of its format, as green's does (console_send, then Radical's
         device.publish and device.prune per folder)."""
-        self.assertEqual(stage.console_path(f"{stage.PORT_DEST}/texture-pack-f5"),
-                         "ux0:radical-data/t2d/texture-pack-f5")
+        self.assertEqual(stage.console_path(f"{stage.PORT_DEST}/texture-pack-f8"),
+                         "ux0:radical-data/t2d/texture-pack-f8")
         pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))["vita"]["texture_pack"]
         remote, _ = stage.texture_pack_remote(pack)
         self.assertEqual((stage.console_path(remote), stage.endpoint_format(remote)),
@@ -383,8 +417,8 @@ class Formats(unittest.TestCase):
         # A 3x1 page (6 bytes of RGBA 4444: 3 x 1 x 2), whose byte count is right but whose side isn't a power of
         # two: Radical refuses the manifest, and so does the stager.
         d = fresh("tp-3x1")
-        m = write_pack5(d, [("p000.bin", 3, 1, bytes(6), bytes(6), 0)])
-        self.assertIn("power of two", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+        m = write_pack(d, [(3, 1, 6, bytes(6), 0)])
+        self.assertIn("power of two", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8))
 
     def test_lz4_pages_decode_to_their_size(self):
         try:
@@ -394,33 +428,33 @@ class Formats(unittest.TestCase):
         texels = bytes(range(256)) * 2  # 16x16 RGBA 4444
         block = lz4.block.compress(texels, mode="high_compression", compression=12, store_size=False)
         d = fresh("tp-lz4-good")
-        m = write_pack5(d, [("p000.bin", 16, 16, texels, block, 1)])
-        stage.texture_pack_files(m, "manifest.bin", self.BUILD, 5)
+        m = write_pack(d, [(16, 16, len(texels), block, 1)])
+        stage.texture_pack_files(m, "manifest.bin", self.BUILD, 8)
         # A block whose digest the manifest declares, that decodes to fewer bytes than the page: the 16x16 page's
         # 512 bytes declared, a block of 496 given. Radical refuses it at its first draw; the stager before sending.
         short = lz4.block.compress(texels[:496], mode="high_compression", compression=12, store_size=False)
         d = fresh("tp-lz4-short")
-        m = write_pack5(d, [("p000.bin", 16, 16, texels, short, 1)])
+        m = write_pack(d, [(16, 16, len(texels), short, 1)])
         self.assertIn("decodes to 496 bytes, not 512", self.exits(stage.texture_pack_files, m, "manifest.bin",
-                                                                   self.BUILD, 5))
+                                                                   self.BUILD, 8))
         d = fresh("tp-lz4-cut")
-        m = write_pack5(d, [("p000.bin", 16, 16, texels, block[:-3], 1)])
-        self.assertIn("does not decode", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+        m = write_pack(d, [(16, 16, len(texels), block[:-3], 1)])
+        self.assertIn("does not decode", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8))
         with mock.patch.object(stage.tp_manifest, "lz4_decoder", return_value=None):
             d = fresh("tp-lz4-nodecoder")
-            m = write_pack5(d, [("p000.bin", 16, 16, texels, block, 1)])
-            self.assertIn("no lz4 package", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+            m = write_pack(d, [(16, 16, len(texels), block, 1)])
+            self.assertIn("no lz4 package", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8))
 
     def test_size_on_the_open_file(self):
         texels = bytes(32)
         d = fresh("tp-size-open")
-        m = write_pack5(d, [("p000.bin", 4, 4, texels, texels, 0)])
-        (d / "p000.bin").write_bytes(texels + b"\0")
-        self.assertIn("33 bytes, not 32", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 5))
+        m = write_pack(d, [page4(texels)])
+        (d / "pages.bin").write_bytes(texels + b"\0")
+        self.assertIn("33 bytes, not 32", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8))
 
     def test_hold_takes_the_vpks_folder(self):
         pack = mock.Mock()
-        pack.vita.texture_pack = "ux0:radical-data/t2d/texture-pack-f5/manifest.bin"
+        pack.vita.texture_pack = "ux0:radical-data/t2d/texture-pack-f8/manifest.bin"
         commands = []
 
         class Proc:
@@ -455,7 +489,7 @@ class ManifestDigest(unittest.TestCase):
 
     def test_report_must_record_the_manifest_parsed(self):
         d = fresh("tp-digest-report")
-        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        m = write_pack(d, [page4(b"a" * 32)])
         r = json.loads((d / "report.json").read_text(encoding="utf-8"))
         r["manifest_sha256"] = "0" * 64
         (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
@@ -466,13 +500,13 @@ class ManifestDigest(unittest.TestCase):
 
     def test_manifest_changed_after_it_was_parsed_stops_send(self):
         d = fresh("tp-digest-swap")
-        m = write_pack(d, [("p000.bin", b"a" * 32)])
+        m = write_pack(d, [page4(b"a" * 32)])
         files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD)
-        # Another manifest, of pages that are all there, in its place: the pages checked would be the old one's.
+        # Another manifest, whose container is there too, in its place: the pages checked would be the old one's.
         other = fresh("tp-digest-other")
-        m2 = write_pack(other, [("p000.bin", b"a" * 32), ("p001.bin", b"b" * 32)])
+        m2 = write_pack(other, [page4(b"a" * 32), page4(b"b" * 32)])
         (d / "manifest.bin").write_bytes(m2.read_bytes())
-        (d / "p001.bin").write_bytes(b"b" * 32)
+        (d / "pages.bin").write_bytes((other / "pages.bin").read_bytes())
 
         def ssh(*a, **k):
             raise AssertionError("nothing may be sent")
@@ -482,61 +516,12 @@ class ManifestDigest(unittest.TestCase):
                                                             dry_run=False, expect=want))
 
 
-def write_pack6(d, sources, build="Steam build 24040403", proof=True, swap=False):
-    """A format 6 pack of the given sources' encoded bytes, one frame each on one 4x4 RGBA 4444 page, and its
-    report.json. proof: report.json's source_identity made by Radical's source_proof from `sources` (the game's bytes);
-    swap: sources 0 and 1 swap their records' size and XXH3-128 (their SHA-256 and frames stay), as a packer bug
-    might, with the report made of the swapped manifest."""
-    xxh = [bytes.fromhex(stage.tp_manifest.xxh3_128_hex(b)) for b in sources]
-    sizes = [len(b) for b in sources]
-    if swap:
-        sizes[0], sizes[1], xxh[0], xxh[1] = sizes[1], sizes[0], xxh[1], xxh[0]
-    body = b"t" * 32
-    data = b"RDTXPACK" + struct.pack("<IIIIII", 6, len(sources), 1, 0, 0, 0)
-    data += struct.pack("<H", 8) + b"p000.bin" + struct.pack("<HHBBHII", 4, 4, 1, 0, 0, 32, 32)
-    data += hashlib.sha256(body).digest()
-    for k, b in enumerate(sources):
-        data += struct.pack("<Q", sizes[k]) + hashlib.sha256(b).digest() + xxh[k]
-        data += struct.pack("<HHB3xI", 64, 64, 2, 1) + struct.pack("<HHHHHBx", 0, 0, 4, 4, 0, 0)
-    (d / "p000.bin").write_bytes(body)
-    (d / "manifest.bin").write_bytes(data)
-    report = {"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest()}
-    if proof:
-        report["source_identity"] = stage.tp_manifest.source_proof(data, sources)
-    (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
-    return d / "manifest.bin"
-
-
-def write_pack7(d, sources, bodies, layout=None, build="Steam build 24040403"):
-    """A format 7 pack: the pages' stored bytes (uncompressed 4x4 RGBA 4444, 32 bytes each) in one container,
-    pages.bin, laid out in `layout` (default: their order); each source one frame on page 0; and its report.json with
-    the source proof."""
-    layout = layout if layout is not None else list(range(len(bodies)))
-    offsets, box = {}, b""
-    for i in layout:
-        offsets[i] = len(box)
-        box += bodies[i]
-    data = b"RDTXPACK" + struct.pack("<IIIIIII", 7, len(sources), len(bodies), 0, 0, 0, 1)
-    data += struct.pack("<H", 9) + b"pages.bin" + struct.pack("<Q", len(box))
-    for i, body in enumerate(bodies):
-        data += struct.pack("<HHBBHIIQ", 4, 4, 1, 0, 0, 32, len(body), offsets[i]) + hashlib.sha256(body).digest()
-    for b in sources:
-        data += struct.pack("<Q", len(b)) + hashlib.sha256(b).digest() + bytes.fromhex(stage.tp_manifest.xxh3_128_hex(b))
-        data += struct.pack("<HHB3xI", 64, 64, 2, 1) + struct.pack("<HHHHHBx", 0, 0, 4, 4, 0, 0)
-    (d / "pages.bin").write_bytes(box)
-    (d / "manifest.bin").write_bytes(data)
-    report = {"build": build, "manifest_sha256": hashlib.sha256(data).hexdigest(),
-              "source_identity": stage.tp_manifest.source_proof(data, sources)}
-    (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
-    return d / "manifest.bin"
-
-
 class Container(unittest.TestCase):
-    """Format 7: the pack is its manifest and one container, each page checked at its range, and the container sent
-    with the SHA-256 of the bytes its pages were checked in."""
+    """The pack is its manifest and one container, each page checked at its range, and the container sent with the
+    SHA-256 of the bytes its pages were checked in."""
     BUILD = "Steam build 24040403"
     SOURCES = [b"\x89PNG A" + b"a" * 200]
-    BODIES = [b"a" * 32, b"b" * 32, b"c" * 32]
+    PAGES = [page4(b"a" * 32), page4(b"b" * 32), page4(b"c" * 32)]
 
     def exits(self, f, *args, **kw):
         with self.assertRaises(SystemExit) as e:
@@ -544,55 +529,51 @@ class Container(unittest.TestCase):
         return str(e.exception.code)
 
     def test_files(self):
-        d = fresh("tp7-good")
-        m = write_pack7(d, self.SOURCES, self.BODIES, layout=[2, 0, 1])
-        (d / "p000.bin").write_bytes(b"a page file a format 6 pack left")
-        files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD, 7)
+        d = fresh("tp8-good")
+        m = write_pack(d, self.PAGES, self.SOURCES, layout=[2, 0, 1])
+        (d / "p000.bin").write_bytes(b"a page file an old pack left")
+        files, want = stage.texture_pack_files(m, "manifest.bin", self.BUILD, 8)
         self.assertEqual([n for _, n in files], ["manifest.bin", "pages.bin"])
         box = (d / "pages.bin").read_bytes()
         self.assertEqual(box, b"c" * 32 + b"a" * 32 + b"b" * 32)
         self.assertEqual(want, {"manifest.bin": hashlib.sha256(m.read_bytes()).hexdigest(),
                                 "pages.bin": hashlib.sha256(box).hexdigest()})
-        # The folder's format must be the manifest's.
-        self.assertIn("format 7", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 6))
 
     def test_refused(self):
-        d = fresh("tp7-flipped")
-        m = write_pack7(d, self.SOURCES, self.BODIES)
+        d = fresh("tp8-flipped")
+        m = write_pack(d, self.PAGES, self.SOURCES)
         box = bytearray((d / "pages.bin").read_bytes())
         box[40] ^= 1  # page 1
         (d / "pages.bin").write_bytes(bytes(box))
-        why = self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 7)
+        why = self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8)
         self.assertIn("page 1", why)
         self.assertIn("SHA-256", why)
         self.assertIn("1 pages fail", why)
-        d = fresh("tp7-long")
-        m = write_pack7(d, self.SOURCES, self.BODIES)
+        d = fresh("tp8-long")
+        m = write_pack(d, self.PAGES, self.SOURCES)
         (d / "pages.bin").write_bytes((d / "pages.bin").read_bytes() + b"\0")
-        self.assertIn("3 pages fail", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 7))
-        d = fresh("tp7-missing")
-        m = write_pack7(d, self.SOURCES, self.BODIES)
+        self.assertIn("3 pages fail", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8))
+        d = fresh("tp8-missing")
+        m = write_pack(d, self.PAGES, self.SOURCES)
         (d / "pages.bin").unlink()
         with self.assertRaises((SystemExit, FileNotFoundError)):
-            stage.texture_pack_files(m, "manifest.bin", self.BUILD, 7)
+            stage.texture_pack_files(m, "manifest.bin", self.BUILD, 8)
 
-    def test_no_proof_names_format_7(self):
-        """radical#39's review, finding 8: a format 7 pack without its source proof is named as format 7."""
-        d = fresh("tp7-no-proof")
-        m = write_pack7(d, self.SOURCES, self.BODIES)
-        r = json.loads((d / "report.json").read_text(encoding="utf-8"))
-        del r["source_identity"]
-        (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
-        why = self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 7)
-        self.assertIn("format 7, and its report.json", why)
+    def test_no_proof_names_the_format(self):
+        """radical#39's review, finding 8: a pack without its source proof is named with its format."""
+        d = fresh("tp8-no-proof")
+        m = write_pack(d, self.PAGES, self.SOURCES, proof=False)
+        why = self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8)
+        self.assertIn("format 8, and its report.json", why)
         self.assertIn("no record of the source check", why)
 
 
 class SourceIdentity(unittest.TestCase):
-    """radical#37's review, finding 2: from format 6 the engine checks only a source's size and XXH3-128, so the stager
-    requires the pack's proof that those are the game's bytes' and the manifest's."""
+    """radical#37's review, finding 2: the engine checks only a source's size and XXH3-128, so the stager requires the
+    pack's proof that those are the game's bytes' and the manifest's."""
     BUILD = "Steam build 24040403"
     SOURCES = [b"\x89PNG A" + b"a" * 200, b"\x89PNG B" + b"b" * 300]
+    PAGES = [page4(b"t" * 32)]
 
     def exits(self, f, *args, **kw):
         with self.assertRaises(SystemExit) as e:
@@ -600,38 +581,37 @@ class SourceIdentity(unittest.TestCase):
         return str(e.exception.code)
 
     def test_proof_accepted(self):
-        m = write_pack6(fresh("tp6-good"), self.SOURCES)
-        files, _ = stage.texture_pack_files(m, "manifest.bin", self.BUILD, 6)
-        self.assertEqual([n for _, n in files], ["manifest.bin", "p000.bin"])
+        m = write_pack(fresh("tp8-proof-good"), self.PAGES, self.SOURCES)
+        files, _ = stage.texture_pack_files(m, "manifest.bin", self.BUILD, 8)
+        self.assertEqual([n for _, n in files], ["manifest.bin", "pages.bin"])
 
     def test_no_proof(self):
-        m = write_pack6(fresh("tp6-no-proof"), self.SOURCES, proof=False)
+        m = write_pack(fresh("tp8-no-proof-2"), self.PAGES, self.SOURCES, proof=False)
         self.assertIn("no record of the source check", self.exits(stage.texture_pack_files, m, "manifest.bin",
-                                                                  self.BUILD, 6))
+                                                                  self.BUILD, 8))
+        # A pack without sources still needs the record: every format 8 pack carries one.
+        m = write_pack(fresh("tp8-no-sources-no-proof"), self.PAGES, proof=False)
+        self.assertIn("no record of the source check", self.exits(stage.texture_pack_files, m, "manifest.bin",
+                                                                  self.BUILD, 8))
 
     def test_swapped_records(self):
         # The packer can't make a proof of the swapped records from the game's bytes...
         with self.assertRaises(ValueError):
-            write_pack6(fresh("tp6-swapped-proof"), self.SOURCES, swap=True)
+            write_pack(fresh("tp8-swapped-proof"), self.PAGES, self.SOURCES, swap=True)
         # ...and a report of the swapped manifest (its SHA-256 matching) without one, or with the good pack's, is
         # refused.
-        d = fresh("tp6-swapped")
-        m = write_pack6(d, self.SOURCES, swap=True, proof=False)
-        self.assertIn("no record", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 6))
-        good = json.loads((write_pack6(fresh("tp6-good-for-swap"), self.SOURCES).parent / "report.json")
+        d = fresh("tp8-swapped")
+        m = write_pack(d, self.PAGES, self.SOURCES, swap=True, proof=False)
+        self.assertIn("no record", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8))
+        good = json.loads((write_pack(fresh("tp8-good-for-swap"), self.PAGES, self.SOURCES).parent / "report.json")
                           .read_text(encoding="utf-8"))["source_identity"]
         r = json.loads((d / "report.json").read_text(encoding="utf-8"))
         r["source_identity"] = good
         (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
-        self.assertIn("not this one", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 6))
+        self.assertIn("not this one", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8))
         r["source_identity"] = dict(good, manifest_sha256=r["manifest_sha256"])
         (d / "report.json").write_text(json.dumps(r), encoding="utf-8")
-        self.assertIn("source 0", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 6))
-
-    def test_format5_needs_none(self):
-        d = fresh("tp5-no-proof")
-        m = write_pack5(d, [("p000.bin", 4, 4, b"t" * 32, b"t" * 32, 0)])
-        stage.texture_pack_files(m, "manifest.bin", self.BUILD, 5)
+        self.assertIn("source 0", self.exits(stage.texture_pack_files, m, "manifest.bin", self.BUILD, 8))
 
 
 class Apart(unittest.TestCase):
@@ -1036,7 +1016,7 @@ class ConsoleCommandLine(unittest.TestCase):
 
     def test_refused_hosts_take_no_lock(self):
         with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran")), \
-                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
+                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "RADICAL_LOCKS": ""}):
             for host in ("192.168.1.151", "192.168.1.13", "green"):
                 with self.subTest(host=host), self.assertRaises(SystemExit) as e:
                     stage.main(["--console", host, "--dry-run"])
@@ -1053,17 +1033,22 @@ class ConsoleCommandLine(unittest.TestCase):
             calls.append((cmd, env))
             return subprocess.CompletedProcess(cmd, 0)
         with mock.patch.object(stage.subprocess, "run", fake_run), \
-                mock.patch.object(stage, "rubinite", lambda: Path("C:/rubinite")), \
                 mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
                 mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b")), \
                 mock.patch.object(stage, "data_files", return_value=[]), \
                 mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
-                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "VITA_DEVICE_LOCK": "C:/elsewhere/vita-device-151.lock"}):
+                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "RADICAL_LOCKS": "",
+                                                   "VITA_DEVICE_LOCK": "C:/elsewhere/vita-device-151.lock"}):
             stage.main(self.args("--schemas", str(rel), "--game", "rel-game", "--texture-pack", "tp/manifest.bin",
                                  "--no-texture-pack"))
         self.assertEqual(len(calls), 2)  # data, schemas
+        # The host's own lock file, as Radical binds it (vita-port-kit's shared vita-device.lock for .139), whatever
+        # VITA_DEVICE_LOCK said; taken through Radical's own lock.py, not another checkout's.
+        want_lock = stage.console_device().lock_file("192.168.1.139")
         for cmd, env in calls:
-            self.assertEqual(Path(env["VITA_DEVICE_LOCK"]), Path.home() / ".t3" / "vita-device.lock")
+            self.assertEqual(Path(env["VITA_DEVICE_LOCK"]), want_lock)
+            self.assertEqual(Path(cmd[2]), stage.RADICAL / "tools" / "vita-console" / "lock.py")
+            self.assertEqual(cmd[3:5], ["run", "vita-device"])
             inner = cmd[cmd.index("--") + 1:]
             for opt, want in (("--schemas", rel), ("--game", Path("rel-game")), ("--texture-pack", Path("tp/manifest.bin"))):
                 got = Path(inner[inner.index(opt) + 1])
@@ -1082,7 +1067,7 @@ class ConsoleCommandLine(unittest.TestCase):
                 mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b")), \
                 mock.patch.object(stage, "data_files", return_value=[]), \
                 mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
-                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
+                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "RADICAL_LOCKS": ""}):
             with self.assertRaises(SystemExit) as e:
                 stage.main(self.args("--schemas", str(schemas), "--game", "C:/game/x",
                                      "--texture-pack", str(schemas / "missing-manifest.bin")))
@@ -1108,7 +1093,7 @@ class ConsoleCommandLine(unittest.TestCase):
                         mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b")), \
                         mock.patch.object(stage, "data_files", return_value=[]), \
                         mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
-                        mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
+                        mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "RADICAL_LOCKS": ""}):
                     with self.assertRaises(SystemExit) as e:
                         stage.main(self.args("--schemas", str(schemas), "--game", "C:/game/x", "--no-texture-pack"))
                 self.assertIn(want_msg, str(e.exception.code))
@@ -1125,7 +1110,7 @@ class ConsoleCommandLine(unittest.TestCase):
                 mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b")), \
                 mock.patch.object(stage, "data_files", return_value=[]), \
                 mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
-                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": ""}):
+                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "RADICAL_LOCKS": ""}):
             stage.main(self.args("--dry-run", "--no-texture-pack", "--game", "C:/game/x", "--schemas", str(schemas)))
         self.assertEqual(dry.call_count, 2)  # data and schemas, listed locally
         self.assertTrue(all(call.args[2] for call in dry.call_args_list))  # dry_run

@@ -509,8 +509,9 @@ def _serve(site_dir, host='127.0.0.1', port_num=8080):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--out', default=str(DEFAULT_OUT), help='output subfolder under work/ (default work/web-site)')
-    ap.add_argument('--backend', choices=('il2cpp', 'dn2cpp'), default='il2cpp',
-                    help='default VPK backend when --vpk is omitted (il2cpp or dn2cpp)')
+    ap.add_argument('--backend', choices=('il2cpp', 'dn2cpp'), default='dn2cpp',
+                    help='default VPK backend when --vpk is omitted: dn2cpp (scripts/vita/build.py builds only that '
+                         'since Radical vita_target 9), or il2cpp for an older VPK')
     ap.add_argument('--vpk', help='prebuilt radical_vita_game.vpk (default work/recovered-build/armv7[-dn2cpp]/vpk/radical_vita_game.vpk)')
     ap.add_argument('--asm', help='recover stage Assembly-CSharp.dll (default work/recovered/rewind/assemblies/Assembly-CSharp.dll)')
     ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install for build identity and shader probe checks')

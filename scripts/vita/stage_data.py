@@ -8,25 +8,24 @@ t2d). It replaces Radical's tools/vita-engine/stage_data.sh, which had no build 
 
 First Radical's build identity check, as the recovered build makes it (Radical's tools/recovered/build.py check_game,
 with this repo's game pack): GameAssembly.dll and global-metadata.dat must match a build the pack lists, by SHA-256. If
-it fails, nothing is read or sent. Then Terminator 2D NO FATE_Data without il2cpp_data and Plugins (the engine-only probes run no
-managed code; the Vita build reads its own il2cpp_data from its VPK) goes where the game pack's vita.data says,
+it fails, nothing is read or sent. Then Terminator 2D NO FATE_Data without il2cpp_data and Plugins (the engine-only
+probes run no managed code; the Vita build's code is dn2cpp's C++, compiled into its VPK) goes where the game pack's vita.data says,
 ux0:radical-data/t2d/Data (/opt/vita3k/data/Vita3K/ux0/radical-data/t2d/Data on green), and the 6000.0.60f1 and
 6000.0.51f1 schemas (the game's, and its built-in resources') to radical-data/typetrees. Every file is resolved, and
 must be a regular file inside the data folder: a link or junction out of it stops the copy. --dry-run checks and
 lists, and sends nothing.
 
 The texture pack (docs/atlas-repack.md; Radical's docs/texture-pack.md): the manifest tools/atlas-repack/pack.py
-wrote (work/texture-pack/rgba4444/manifest.bin by default) and the files it lists (formats 7 and 8: its container,
-pages.bin; before: a file a page), and nothing else, go to the folder of the pack's vita.texture_pack
-(ux0:radical-data/t2d/texture-pack-f8), the manifest under that path's file name. The game host opens it from there
-(radical-game.txt's texture_pack). The manifest is read once: the files to send are the ones those bytes list, the
+wrote (work/texture-pack/rgba4444/manifest.bin by default) and the files it lists (its container, pages.bin), and
+nothing else, go to the folder of the pack's vita.texture_pack (ux0:radical-data/t2d/texture-pack-f8), the manifest
+under that path's file name. The game host opens it from there (radical-game.txt's texture_pack). The manifest is read once: the files to send are the ones those bytes list, the
 SHA-256 of those bytes is what the manifest file must still have when it is sent (and on green), and the pack's
 report.json must record that SHA-256 (manifest_sha256) and name the build the build identity check just passed. The manifest
-must pass Radical's checks (its tools/texture-pack/manifest.py makes the engine's), and be the format its folder names:
-vita.texture_pack's folder is <name>-f<N> (texture-pack-f8), and only a format N manifest is published there, so a VPK
+must pass Radical's checks (its tools/texture-pack/manifest.py makes the engine's, and reads format 8 only), and be
+the format its folder names: vita.texture_pack's folder is <name>-f<N> (texture-pack-f8), and only a format N manifest is published there, so a VPK
 always finds a pack its host reads (docs/vita.md, "One folder per manifest format"). Each page is checked as Radical
 checks it (Radical's verify_pack): each file a regular file in the manifest's folder, opened once, its size on that
-handle the manifest's; each page's stored bytes (its range of the container, or its file) of the manifest's SHA-256;
+handle the manifest's; each page's stored bytes (its range of the container) of the manifest's SHA-256;
 and an LZ4 block decoded to exactly the page's texels. Each file is then sent with the SHA-256 of the very bytes its
 pages were checked in, so a file changed since can't be sent. Otherwise nothing is sent: the pack is checked before the
 data and the schemas go. --no-texture-pack leaves the staged pack as it is.
@@ -60,11 +59,11 @@ On a PS Vita console (--console HOST, the console's address, with no default): t
 (ux0:radical-data/t2d/Data, ux0:radical-data/typetrees, ux0:radical-data/t2d/texture-pack-f8), the same checks, over
 vitacompanion's FTP, with Radical's console tools (tools/vita-console: device.py and its console agent).
 - The host and its lock: Radical's device.py drives only 192.168.1.139 and binds it to its own lock file
-  (~/.t3/vita-device.lock); 192.168.1.151, or a typo, stops this before any lock is taken. Each part (the data, the
-  schemas, the pack) is staged by this script again inside that lock (rubinite-vita's `lock.py run vita-device`,
-  started with VITA_DEVICE_LOCK set to the host's lock file; RUBINITE_VITA names that checkout, else
-  <home>/.t3/projects/rubinite-vita), one at a time, and every path option goes to it resolved. Inside, device.py
-  checks the lock receipt before every connection.
+  (device.lock_file: vita-port-kit's shared <LOCALAPPDATA>/vita-port-kit/vita-device.lock, the one every port's
+  lock takes); 192.168.1.151, or a typo, stops this before any lock is taken. Each part (the data, the schemas, the
+  pack) is staged by this script again inside that lock (Radical's `tools/vita-console/lock.py run vita-device`,
+  started with VITA_DEVICE_LOCK set to the host's lock file), one at a time, and every path option goes to it
+  resolved. Inside, device.py checks the lock receipt before every connection.
 - --dry-run is local: the checks and what would go where, with no lock and no connection. --dry-run --probe also
   reads, inside the lock, what is staged and how much of ux0: is free (the console agent answers that, and is
   installed and launched for it if it isn't there); nothing is written.
@@ -262,19 +261,19 @@ def checked_disjoint(dests):
 
 
 def texture_pack_files(manifest_path, name, build_name, fmt=None):
-    """The texture pack to send: [(file, name)], the manifest first (as `name`), then every file it lists (formats 7
-    and 8: its containers; before: a file a page); and {name: SHA-256} for the manifest and those files, which send() checks
-    against what it hashes. The manifest is read once: its files are the ones those bytes list, and its own entry is
-    the SHA-256 of those bytes, so the file sent must be the one parsed. It must pass Radical's manifest checks (its
-    tools/texture-pack/manifest.py makes the engine's), and be format `fmt` if given (the destination's,
-    endpoint_format). The manifest and each file must be a regular file right in the manifest's folder (no link out of
-    it), and each page is checked as the engine checks it before upload (Radical's verify_pack): its file opened once,
-    its size on that handle the manifest's, the page's stored bytes (its range of a container, or its file) of the
-    manifest's SHA-256, and an LZ4 page's block decoded to exactly the page's texels (the lz4 package is needed for
-    that). Each file's entry is the SHA-256 of the bytes its pages were checked in. The pack's report.json
-    (tools/atlas-repack/pack.py) must record that manifest SHA-256 and name build_name, the build the build identity check
-    passed; from format 6 it must also hold source_identity, each source's size, SHA-256 and XXH3-128 recomputed from
-    the game's bytes, which must be the manifest's source records (check_source_proof)."""
+    """The texture pack to send: [(file, name)], the manifest first (as `name`), then every file it lists (its
+    containers); and {name: SHA-256} for the manifest and those files, which send() checks against what it hashes. The
+    manifest is read once: its files are the ones those bytes list, and its own entry is the SHA-256 of those bytes, so
+    the file sent must be the one parsed. It must pass Radical's manifest checks (its tools/texture-pack/manifest.py
+    makes the engine's, and reads format 8 only), and be format `fmt` if given (the destination's, endpoint_format).
+    The manifest and each file must be a regular file right in the manifest's folder (no link out of it), and each
+    page is checked as the engine checks it before upload (Radical's verify_pack): its container opened once, its size
+    on that handle the manifest's, the page's stored bytes (its range of the container) of the manifest's SHA-256, and
+    an LZ4 page's block decoded to exactly the page's texels (the lz4 package is needed for that). Each file's entry is
+    the SHA-256 of the bytes its pages were checked in. The pack's report.json (tools/atlas-repack/pack.py) must record
+    that manifest SHA-256 and name build_name, the build the build identity check passed, and hold source_identity,
+    each source's size, SHA-256 and XXH3-128 recomputed from the game's bytes, which must be the manifest's source
+    records (check_source_proof)."""
     manifest_path = Path(manifest_path)
     if not manifest_path.is_file():
         sys.exit(f"no texture pack at {manifest_path}: build it with python -I -B tools/atlas-repack/pack.py "
@@ -299,23 +298,20 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
     if report.get("manifest_sha256") != digest:
         sys.exit(f"texture pack {folder}: its report.json records manifest SHA-256 {report.get('manifest_sha256')!r}, "
                  f"the manifest is {digest}: the two aren't one build of the pack; rebuild it")
-    # From format 6 the engine identifies a source by its size and XXH3-128 alone, so a record with another's would
-    # give an atlas the other's pages. The pack must show those were recomputed from the game's own bytes and are the
-    # manifest's records (pack.py's source_identity, Radical's check_source_proof).
-    try:
-        fmt6 = tp_manifest.version_of(data) >= 6
-        why = tp_manifest.check_source_proof(data, report.get("source_identity")) if fmt6 else None
-    except (ValueError, struct.error, UnicodeDecodeError) as e:
-        sys.exit(f"{m}: not a texture pack manifest Radical's tools read: {e}")
-    if why:
-        sys.exit(f"texture pack {folder}: format {tp_manifest.version_of(data)}, and its report.json doesn't show each "
-                 f"source's size, SHA-256 and XXH3-128 were checked against the game's bytes ({why}); rebuild it with "
-                 "tools/atlas-repack/pack.py")
+    # The engine identifies a source by its size and XXH3-128 alone, so a record with another's would give an atlas
+    # the other's pages. The pack must show those were recomputed from the game's own bytes and are the manifest's
+    # records (pack.py's source_identity, Radical's check_source_proof). A manifest of a format Radical's tools don't
+    # read (anything but 8) stops here too.
     try:
         version = tp_manifest.version_of(data)
         pages, _, sources = tp_manifest.read(data)
+        why = tp_manifest.check_source_proof(data, report.get("source_identity"))
     except (ValueError, struct.error, UnicodeDecodeError) as e:
         sys.exit(f"{m}: not a texture pack manifest Radical's tools read: {e}")
+    if why:
+        sys.exit(f"texture pack {folder}: format {version}, and its report.json doesn't show each source's size, "
+                 f"SHA-256 and XXH3-128 were checked against the game's bytes ({why}); rebuild it with "
+                 "tools/atlas-repack/pack.py")
     if fmt is not None and version != fmt:
         sys.exit(f"{m} is manifest format {version}, and its destination is for format {fmt}: a VPK that names that "
                  f"folder reads format {fmt}. Publish a format {version} pack to a folder of its own (vita.texture_pack "
@@ -341,7 +337,7 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
                  f"{len(bad)} pages fail; nothing was sent")
     for file, _size in listed:
         want[file] = digests[file]  # the bytes its pages were checked in
-    boxes = f" in {len(listed)} container{'s' if len(listed) != 1 else ''}" if version >= 7 else ""
+    boxes = f" in {len(listed)} container{'s' if len(listed) != 1 else ''}"
     print(f"texture pack {m}: format {version}, {len(sources)} sources, {len(pages)} pages{boxes}, "
           f"{sum(p['bytes'] for p in pages) / 2**20:.1f} MiB of texels in "
           f"{sum(p['stored'] for p in pages) / 2**20:.1f} MiB stored ({lz4_pages} LZ4, each decoded to its size), "
@@ -509,7 +505,8 @@ def send(files, remote, dry_run, force=False, expect=None, keep=KEEP):
 # the console, the folder in place goes aside as <dest>.v-<its digest> and the new one takes its name, and a lost FTP
 # reply, or a staging cut off between the two renames, is finished or undone from what is there (device.reconcile, run
 # by every staging and every console run before anything else). Each destination is staged inside the console's own
-# lock (rubinite-vita's lock.py run vita-device, started with device.wrapper_env), which every console run takes too;
+# lock (Radical's tools/vita-console/lock.py run vita-device, started with device.wrapper_env), which every console run
+# takes too;
 # publishing also waits for no app to run (device.require_idle: run markers settled, perf, quit). An interrupted upload
 # resumes in its .tmp-console folder (files of the right size are kept, and every file is hashed on the console anyway).
 CONSOLE_MARGIN = 256 << 20  # free space left on ux0: after the upload, besides a cluster per file
@@ -537,11 +534,34 @@ def console_device():
     return module
 
 
-def rubinite():
-    p = Path(os.environ.get("RUBINITE_VITA") or Path.home() / ".t3" / "projects" / "rubinite-vita")
-    if not (p / "tools" / "downgrade" / "lock.py").is_file():
-        sys.exit(f"no rubinite-vita at {p} (its tools/downgrade/lock.py holds the console's lock); set RUBINITE_VITA")
-    return p
+# The locks a run is inside: Radical's lock.py names them in RADICAL_LOCKS, a vita-port-kit port's in RUB_LOCKS.
+LOCK_RECEIPTS = ("RADICAL_LOCKS", "RUB_LOCKS")
+
+
+def lock_tool():
+    """Radical's tools/vita-console/lock.py: the console's lock (vita-device) and green's instances' (vita3k-<n>)."""
+    f = RADICAL / "tools" / "vita-console" / "lock.py"
+    if not f.is_file():
+        sys.exit(f"{RADICAL} has no tools/vita-console/lock.py: the console's and green's locks need Radical's own "
+                 "lock (vita_target 9); update Radical")
+    return f
+
+
+def lock_command(holder, name="vita-device", wait=3600):
+    """`lock.py run <name> <holder> --wait <wait> --`: put the command to run inside the lock after it. For vita-device,
+    run it with console_lock_env(host), so it takes that host's own lock file."""
+    return [sys.executable, "-I", str(lock_tool()), "run", name, holder, "--wait", str(wait), "--"]
+
+
+def console_lock_command(holder):
+    """lock_command for the console (vita-device), for scripts/vita/build.py --run --console."""
+    return lock_command(holder)
+
+
+def inside_lock(name="vita-device"):
+    """Whether this process runs inside lock.py run <name>: Radical's (RADICAL_LOCKS) or a vita-port-kit port's
+    (RUB_LOCKS; both take the same lock files, and device.py accepts either receipt)."""
+    return any(name in (os.environ.get(v) or "").split(",") for v in LOCK_RECEIPTS)
 
 
 def console_lock_env(host):
@@ -691,19 +711,18 @@ def console_send(c, files, remote, dry_run, force=False, expect=None, keep=KEEP)
 def console_main(a):
     """--console, outside the lock: each part is staged by this script again inside the console's own lock (lock.py
     run vita-device, with Radical's device.wrapper_env for the host), so the lock is held for one destination at a
-    time. The paths are resolved here: the wrapper runs in rubinite-vita's checkout. Returns False when this process
-    stages itself: inside the lock, or a dry run without --probe (all local)."""
-    if "vita-device" in (os.environ.get("RUB_LOCKS") or "").split(","):
+    time. The paths are resolved here, so the run inside doesn't depend on a working directory. Returns False when
+    this process stages itself: inside the lock, or a dry run without --probe (all local)."""
+    if inside_lock():
         return False
     env = console_lock_env(a.console)  # the host is checked before anything else
     if a.dry_run and not a.probe:
         return False
     parts = [a.only] if a.only else [p for p in CONSOLE_PARTS if p != "pack" or not a.no_texture_pack]
     for part in parts:
-        cmd = ["uv", "run", "tools/downgrade/lock.py", "run", "vita-device",
-               f"t2d-radical stage_data: {part} to {a.console}", "--wait", "3600", "--",
-               sys.executable, "-I", str(Path(__file__).resolve())] + console_args(a) + ["--only", part]
-        rc = subprocess.run(cmd, cwd=rubinite(), env=env).returncode
+        cmd = lock_command(f"t2d-radical stage_data: {part} to {a.console}")
+        cmd += [sys.executable, "-I", str(Path(__file__).resolve())] + console_args(a) + ["--only", part]
+        rc = subprocess.run(cmd, env=env).returncode
         if rc != 0:
             sys.exit(f"staging {part} to {a.console} failed (exit {rc})")
     return True
@@ -840,7 +859,7 @@ def main(argv=None):
     # For --console outside the lock, refuse an unknown host (e.g. .151) before reading anything; then validate all
     # parts locally (game, schemas, texture pack, data files) before spawning the locked per-part uploads, so a bad
     # texture pack stops before data or schemas are uploaded and published.
-    if a.console and "vita-device" not in (os.environ.get("RUB_LOCKS") or "").split(","):
+    if a.console and not inside_lock():
         console_lock_env(a.console)
     try:
         pack = packs.load(REPO / "recovered", dict(os.environ, T2D_PORT=str(locate.port())))

@@ -5,13 +5,16 @@
     python -I scripts/vita/build.py --run [--frames N] [--seconds S] [--env RADICAL_NAME=value]... [--instance N]
 
 Building, in order:
-1. recovered/build.py --arch armv7: Radical's recovered-IL pipeline with this repo's game pack, for the Vita target
-   (Radical's docs/vita-game.md): repair, then UnityLinker and il2cpp.exe for 32-bit ARM, the package, and the VPK
-   compiled with vitasdk on green. Stages and other options are passed on (for example `link il2cpp package vpk` after
-   a PC build has made the repaired IL, or `--rewind-output <dir>`). --arch and --game are this wrapper's: the build is
-   armv7, and --game, given once, goes to both steps. Any spelling of them after -- (--arch x64, --arch=x64, a prefix
-   such as --ar or --gam) is refused, as recovered/build.py refuses --pack and --work.
-The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk. Its radical-game.txt names the texture pack's
+1. recovered/build.py --arch armv7 --backend dn2cpp: Radical's recovered-IL pipeline with this repo's game pack, for
+   the Vita target (Radical's docs/vita-game.md): repair, then UnityLinker and dn2cpp (Radical's clean-room IL-to-C++17
+   backend, the Vita's only one since Radical's vita_target 9) for 32-bit ARM, the package, and the VPK compiled with
+   vitasdk on green. Stages and other options are passed on (for example `link il2cpp package vpk` after
+   a PC build has made the repaired IL, or `--rewind-output <dir>`). --arch, --game and --backend are this wrapper's:
+   the build is armv7 with dn2cpp, and --game, given once, goes to both steps. Any spelling of them after -- (--arch
+   x64, --arch=x64, a prefix such as --ar or --gam) is refused, as recovered/build.py refuses --pack and --work.
+   --backend dn2cpp is the default and the only choice; --backend il2cpp (Unity's libil2cpp Vita track, retired in
+   Radical's vita_target 9) is refused.
+The VPK is work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk. Its radical-game.txt names the texture pack's
    manifest on the Vita (the pack's vita.texture_pack, ux0:radical-data/t2d/texture-pack-f8/manifest.bin: a folder
    for the manifest format the packer writes), which the game host opens before the first scene.
 2. The texture pack: tools/atlas-repack/pack.py --reuse (RGBA 4444, the Vita's format; it reads the recover stage's
@@ -29,8 +32,8 @@ The VPK is work/recovered-build/armv7/vpk/radical_vita_game.vpk. Its radical-gam
 --no-texture-pack skips step 2 and leaves the staged pack as it is; the VPK still names it, and a run without it
 stops (the host refuses to run untextured: the atlases don't fit).
 
---run runs that VPK headless on Vita3K on green under the shared instance lock (Radical's tools/recovered/vita_emu.sh;
-rubinite-vita's docs/console-queue.md), with --frames, --env and --input (an input script) passed to the game host's
+--run runs that VPK headless on Vita3K on green under the shared instance lock (Radical's tools/recovered/vita_emu.sh,
+which takes vita3k-<n> through Radical's tools/vita-console/lock.py), with --frames, --env and --input (an input script) passed to the game host's
 run.txt. Before it starts, it takes a hold on the texture pack's published version in the folder the VPK's own
 radical-game.txt names (stage_data.py hold_texture_pack: under the pack's staging lock, the version the link names,
 held with a shared flock on green until the run ends; an older VPK holds the folder of its own format) and
@@ -57,20 +60,15 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import locate  # noqa: E402
 
-AOT_BACKENDS = ("il2cpp", "dn2cpp")
-RECOVERED_PRE_VPK_STAGES = ("recover", "repair", "link", "il2cpp", "package")
-VPK = locate.WORK / "recovered-build" / "armv7" / "vpk" / "radical_vita_game.vpk"
+# The Vita's AOT backend: dn2cpp, its only one since Radical's vita_target 9 (libil2cpp's Vita track is retired).
+BACKEND = "dn2cpp"
+RECOVERED_PRE_VPK_STAGES = ("recover", "repair", "link", "il2cpp", "package")  # "il2cpp" runs dn2cpp under dn2cpp
+VPK = locate.WORK / "recovered-build" / "armv7-dn2cpp" / "vpk" / "radical_vita_game.vpk"
 TEXTURE_PACK = locate.WORK / "texture-pack" / "rgba4444" / "manifest.bin"  # tools/atlas-repack/pack.py's default
 LIVEAREA_DIR = locate.WORK / "livearea"
 TROPHY_TRP = locate.WORK / "trophies" / "TROPHY.TRP"
 TROPHY_COMM_ID = "TNFR00001_00"
 OWNED = ("arch", "game", "backend")  # this wrapper's options: never forwarded
-
-
-def vpk_path(backend="il2cpp"):
-    if backend == "dn2cpp":
-        return locate.WORK / "recovered-build" / "armv7-dn2cpp" / "vpk" / "radical_vita_game.vpk"
-    return VPK
 
 
 def owned(args):
@@ -86,20 +84,6 @@ def owned(args):
         if any(o.startswith(name) for o in OWNED):
             out.append(a)
     return out
-
-
-def _check_backend_support(radical, backend):
-    """Checks that the selected Radical checkout supports `--backend <backend>`."""
-    if backend == "il2cpp":
-        return
-    build_py = Path(radical) / "tools" / "recovered" / "build.py"
-    try:
-        text = build_py.read_text(encoding="utf-8")
-    except OSError as exc:
-        sys.exit(f"can't read {build_py} to verify --backend {backend} support: {exc}")
-    if "'--backend'" not in text and '"--backend"' not in text:
-        sys.exit(f"Radical at {radical} does not support --backend {backend} yet "
-                 f"(update Radical to include xob0t/radical#72)")
 
 
 def _has_opt(args, name):
@@ -202,10 +186,8 @@ def build(a, rest):
     radical = locate.radical(needs=tuple(needs),
                              exe=not a.no_stage and not a.no_texture_pack)
     game = ["--game", a.game] if a.game else []
-    backend = getattr(a, "backend", "il2cpp") or "il2cpp"
-    _check_backend_support(radical, backend)
-    backend_args = ["--backend", backend] if backend != "il2cpp" else []
-    base_cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7"] + backend_args + game
+    base_cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7", "--backend", BACKEND]
+    base_cmd += game
 
     if want_livearea or want_trophies:
         pre_vpk = list(RECOVERED_PRE_VPK_STAGES) if not a.stages else [s for s in a.stages if s != "vpk"]
@@ -250,12 +232,13 @@ def pack_command(radical, game):
 
 
 def run_console(a, radical, vpk=None):
-    """--run --console HOST: Radical's tools/vita-console/run.py on the console, inside its lock (rubinite-vita's
-    lock.py run vita-device). The host pins the texture pack staged there by its manifest's SHA-256."""
+    """--run --console HOST: Radical's tools/vita-console/run.py on the console, inside its lock (Radical's
+    tools/vita-console/lock.py run vita-device, with the host's own lock file). The host pins the texture pack staged
+    there by its manifest's SHA-256."""
     tool = radical / "tools" / "vita-console" / "run.py"
     if not tool.is_file():
         sys.exit(f"{radical} has no tools/vita-console/run.py: running on a console needs Radical's console tools")
-    vpk_file = vpk if vpk is not None else vpk_path(getattr(a, "backend", "il2cpp") or "il2cpp")
+    vpk_file = vpk if vpk is not None else VPK
     cmd = [sys.executable, "-I", str(tool), "--host", a.console, "game", "--vpk", str(vpk_file),
            "--out", str(locate.WORK / "vita" / "console"), "--seconds", str(a.seconds)]
     if a.frames is not None:
@@ -268,18 +251,15 @@ def run_console(a, radical, vpk=None):
     cmd += ["--clear-saves"] if a.clear_saves else []
     stage = stage_data()
     env = stage.console_lock_env(a.console)  # Radical's binding of the host to its lock file; .151 or a typo exits
-    lock = ["uv", "run", "tools/downgrade/lock.py", "run", "vita-device", f"t2d-radical: game run on {a.console}",
-            "--wait", "3600", "--"]
-    sys.exit(subprocess.run(lock + cmd, cwd=stage.rubinite(), env=env).returncode)
+    lock = stage.console_lock_command(f"t2d-radical: game run on {a.console}")
+    sys.exit(subprocess.run(lock + cmd, env=env).returncode)
 
 
 def run(a):
     radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)
-    backend = getattr(a, "backend", "il2cpp") or "il2cpp"
-    vpk_file = vpk_path(backend)
+    vpk_file = VPK
     if not vpk_file.is_file():
-        hint = f" --backend {backend}" if backend != "il2cpp" else ""
-        sys.exit(f"no {vpk_file}: build it first (python -I scripts/vita/build.py{hint})")
+        sys.exit(f"no {vpk_file}: build it first (python -I scripts/vita/build.py)")
     if a.console:
         return run_console(a, radical, vpk=vpk_file)
     bash = shutil.which("bash")
@@ -340,8 +320,8 @@ def main(argv=None):
         args, rest = args[:i], args[i + 1:]
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     ap.add_argument("stages", nargs="*", help="recovered/build.py's stages (default: all, vpk included)")
-    ap.add_argument("--backend", choices=AOT_BACKENDS, default="il2cpp",
-                    help="AOT backend: il2cpp (default) or dn2cpp (clean-room MIT IL-to-C++17 + bdwgc)")
+    ap.add_argument("--backend", default=BACKEND,
+                    help="AOT backend: dn2cpp, the default and the only one (clean-room MIT IL-to-C++17 + bdwgc)")
     ap.add_argument("--game", help="the T2D install (default: the pack's game.install)")
     ap.add_argument("--no-stage", action="store_true", help="don't build the texture pack or stage anything on green")
     ap.add_argument("--no-texture-pack", action="store_true",
@@ -361,6 +341,9 @@ def main(argv=None):
     ap.add_argument("--input", help="an input script (Radical's runtime/input/script.cpp) for the run")
     ap.add_argument("--clear-saves", action="store_true", help="start the run with no saves on the instance")
     a = ap.parse_args(args)
+    if a.backend != BACKEND:
+        sys.exit(f"--backend {a.backend}: the PS Vita builds with --backend {BACKEND} only (Radical's vita_target 9 "
+                 "retired the libil2cpp Vita track)")
     bad = owned(rest)
     if bad:
         sys.exit(f"{', '.join(bad)}: --arch, --game and --backend are this wrapper's (armv7; give them before --)")

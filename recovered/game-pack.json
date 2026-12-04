@@ -16,7 +16,6 @@
   "toolchain": {
     "rewind": "${T2D_PORT}/tools/external/rewind/src/Rewind.Cli/bin/Release/net10.0/rewind.exe",
     "signatures": "${T2D_PORT}/tools/rewind/signatures/unity-6000.0.60f1-windows-x64.sig",
-    "engine": "${T2D_PORT}/tools/downgrade/repairs",
     "cecil": "${T2D_PORT}/tools/external/mono.cecil-0.10.0-beta6/Mono.Cecil.dll",
     "unity": "${T2D_PORT}/tools/external/unity-6000.0.60f1/Editor/Data"
   },

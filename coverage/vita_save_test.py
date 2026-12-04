@@ -22,7 +22,6 @@ runs are headless on green, with no sound. Results go under work/vita/saves/{a,b
 
 import argparse
 import importlib.util
-import os
 import re
 import shutil
 import subprocess
@@ -35,7 +34,7 @@ import save_test  # noqa: E402  (the menu scripts and the bindings reader; it pu
 
 locate = save_test.locate
 nrbf = save_test.nrbf
-VPK = locate.WORK / "recovered-build" / "armv7" / "vpk" / "radical_vita_game.vpk"
+VPK = locate.WORK / "recovered-build" / "armv7-dn2cpp" / "vpk" / "radical_vita_game.vpk"  # scripts/vita/build.py's
 PRODUCT = "Terminator 2D_ NO FATE"  # Unity's product name with ':' made '_' (hosts/vita/game_main.cpp)
 OUT = locate.WORK / "vita" / "saves"
 
@@ -51,11 +50,17 @@ def vpk_has_full_screen(vpk):
     """Whether the VPK's Options menu lists Full Screen.
     T2D's Utils.setFullScreen() enables FULL_SCREEN on desktop platforms (WindowsPlayer/LinuxPlayer/OSXPlayer), and
     recovered/passes/Platform.cs clears it on the Vita at run time via Utils.ApplyHostTarget() (Radical.Runtime.Target).
-    An older VPK with a desktop platform and no ApplyHostTarget hook still shows Full Screen."""
+    An older VPK with a desktop platform and no ApplyHostTarget hook still shows Full Screen. An il2cpp VPK names the
+    hook in its global-metadata.dat; a dn2cpp VPK (the only kind since Radical's vita_target 9) has no metadata, and
+    its link map beside it (radical_vita_game.map) names the hook's C++ function. Without either, the hook is taken as
+    there: every dn2cpp build of this port has it."""
     try:
         with zipfile.ZipFile(vpk) as z:
             cfg = z.read("radical-game.txt").decode("utf-8")
-            meta = z.read("il2cpp_data/Metadata/global-metadata.dat")
+            try:
+                meta = z.read("il2cpp_data/Metadata/global-metadata.dat")
+            except KeyError:
+                meta = None
     except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError) as e:
         sys.exit(f"{vpk}: unreadable VPK metadata ({e})")
     platform = ""
@@ -65,7 +70,12 @@ def vpk_has_full_screen(vpk):
             platform = value.strip()
     if platform not in ("WindowsPlayer", "LinuxPlayer", "OSXPlayer"):
         return False
-    return b"\x00ApplyHostTarget\x00" not in meta
+    if meta is not None:
+        return b"\x00ApplyHostTarget\x00" not in meta
+    link_map = Path(vpk).with_suffix(".map")
+    if link_map.is_file():
+        return b"Utils_ApplyHostTarget_" not in link_map.read_bytes()
+    return False
 
 
 def script_b():
@@ -113,15 +123,14 @@ def main(argv=None):
     vita_build = _load_vita_build()
     stage = vita_build.stage_data()
     # Hold the Vita3K instance lock across BOTH runs (A and B) so no other session can touch the instance's saves
-    # between them. Inside the lock, vita_emu.sh is invoked with --inner (the lock is already held).
+    # between them: Radical's tools/vita-console/lock.py, the lock vita_emu.sh takes. Inside the lock, vita_emu.sh is
+    # invoked with --inner (the lock is already held).
     lock_name = f"vita3k-{args.instance}"
-    held_locks = (os.environ.get("RUB_LOCKS") or "").split(",")
-    if lock_name not in held_locks:
-        cmd = ["uv", "run", "tools/downgrade/lock.py", "run", lock_name,
-               "t2d-radical: vita save test", "--wait", "1800", "--",
-               sys.executable, "-I", str(Path(__file__).resolve()),
-               "--instance", str(args.instance), "--seconds", str(args.seconds)]
-        return subprocess.run(cmd, cwd=stage.rubinite()).returncode
+    if not stage.inside_lock(lock_name):
+        cmd = stage.lock_command("t2d-radical: vita save test", name=lock_name, wait=1800)
+        cmd += [sys.executable, "-I", str(Path(__file__).resolve()),
+                "--instance", str(args.instance), "--seconds", str(args.seconds)]
+        return subprocess.run(cmd).returncode
 
     vpk_pack = vita_build.vpk_texture_pack(VPK)
     full_screen = vpk_has_full_screen(VPK)

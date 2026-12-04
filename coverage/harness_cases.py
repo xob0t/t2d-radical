@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Checks the TEST-ONLY call harness's guards end to end: call files it must refuse (exit 2 before
-the first frame) and one it must run (the save gets written).
+"""Checks the TEST-ONLY call harness's guards end to end: call files and allowlists it must refuse
+(exit 2 before the first frame) and one it must run (the save gets written).
+
+Radical allows no call by itself (run_harness 3): each run names the methods it may call in
+RADICAL_TEST_CALLS_ALLOW. Every case gets coverage/test-calls-allow.txt (T2D's three SaveStats
+signatures) unless it is about the allowlist: with none, with one that leaves a called method out,
+with a malformed entry or with a missing file, the allowed calls are refused too.
 
   python -I coverage/harness_cases.py [--game <T2D folder>] [--exe <radical>/build/radical.exe]
 
@@ -24,17 +29,24 @@ import common  # noqa: E402
 common.set_work(locate.WORK)  # output stays under this repo's work/
 
 SS = "com.bitmapbureau.terminator.savedata.SaveStats"
+ALLOW = f"@{locate.REPO / 'coverage' / 'test-calls-allow.txt'}"  # RADICAL_TEST_CALLS_ALLOW: T2D's allowlist
+ALLOWED = f"frame 30 call {SS} setCheatsUnlocked true false\nframe 31 call {SS} saveStats\n"
+# name: (calls file, RADICAL_TEST_CALLS_ALLOW, or None to leave it unset). Only "allowed" may run.
 CASES = {
-    "not-allowlisted": "frame 30 call UnityEngine.Application Quit\n",
-    "not-allowlisted-savestats": f"frame 30 call {SS} initStats\n",
-    "wrong-signature": f"frame 30 call {SS} setCheatsUnlocked 1 false\n",
-    "int-out-of-range": f"frame 30 call {SS} setHighestRankThisLevel 0 3000000000 5 false\n",
-    "double-arg": f"frame 30 call {SS} setHighestRankThisLevel 0 1e100 5 false\n",
-    "frame-overflow": f"frame 99999999999999999999 call {SS} saveStats\n",
-    "frame-trailing-text": f"frame 30x call {SS} saveStats\n",
-    "frame-negative": f"frame -1 call {SS} saveStats\n",
-    "string-arg": f'frame 30 call {SS} saveStats "x"\n',
-    "allowed": f"frame 30 call {SS} setCheatsUnlocked true false\nframe 31 call {SS} saveStats\n",
+    "not-allowlisted": ("frame 30 call UnityEngine.Application Quit\n", ALLOW),
+    "not-allowlisted-savestats": (f"frame 30 call {SS} initStats\n", ALLOW),
+    "wrong-signature": (f"frame 30 call {SS} setCheatsUnlocked 1 false\n", ALLOW),
+    "int-out-of-range": (f"frame 30 call {SS} setHighestRankThisLevel 0 3000000000 5 false\n", ALLOW),
+    "double-arg": (f"frame 30 call {SS} setHighestRankThisLevel 0 1e100 5 false\n", ALLOW),
+    "frame-overflow": (f"frame 99999999999999999999 call {SS} saveStats\n", ALLOW),
+    "frame-trailing-text": (f"frame 30x call {SS} saveStats\n", ALLOW),
+    "frame-negative": (f"frame -1 call {SS} saveStats\n", ALLOW),
+    "string-arg": (f'frame 30 call {SS} saveStats "x"\n', ALLOW),
+    "no-allowlist": (ALLOWED, None),
+    "allowlist-missing-a-method": (ALLOWED, f"{SS}.setCheatsUnlocked(bb)"),
+    "allowlist-bad-entry": (ALLOWED, f"{SS}.saveStats"),
+    "allowlist-missing-file": (ALLOWED, f"@{locate.WORK / 'coverage' / 'no-such-allowlist.txt'}"),
+    "allowed": (ALLOWED, ALLOW),
 }
 
 
@@ -47,13 +59,15 @@ def main():
     args = ap.parse_args()
     out = common.fresh_dir(args.out)
     ok = True
-    for name, text in CASES.items():
+    for name, (text, allow) in CASES.items():
         work = out / name
         work.mkdir()
         (work / "calls.txt").write_text(text)
+        extra = {"RADICAL_TEST_CALLS": work / "calls.txt"}
+        if allow is not None:
+            extra["RADICAL_TEST_CALLS_ALLOW"] = allow
         rc = common.run_radical(args.exe.resolve(), args.game, work, args.schemas.resolve(), 40,
-                                common.child_env(RADICAL_TEST_CALLS=work / "calls.txt"),
-                                steam_appid=port.STEAM_APP_ID)
+                                common.child_env(**extra), steam_appid=port.STEAM_APP_ID)
         log = (work / "run" / "radical.log").read_text(errors="replace") if (work / "run" / "radical.log").exists() else ""
         why = next((ln[2:].strip() for ln in log.splitlines() if ln.startswith("E test-calls")), "")
         saved = any((work / "sandbox").rglob("Terminator_SaveStats.dat"))

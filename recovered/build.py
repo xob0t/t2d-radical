@@ -4,8 +4,9 @@
 
 It runs Radical's tools/recovered/build.py with --pack recovered (game-pack.json here) and --work work (this repo's
 work/), with T2D_PORT set to the T2D Vita port's checkout, which the pack's toolchain paths name. Radical and the port
-are found as scripts/locate.py says (RADICAL_ROOT, T2D_PORT, or the sibling checkouts), and Radical must have the
-pipeline API this repo is written for. Everything else is passed on: stages, --arch,
+are found as scripts/locate.py says (RADICAL_ROOT, T2D_PORT, or the sibling checkouts, through Radical's
+tools/port_locate.py), and Radical must have the pipeline and vita_target APIs this repo is written for. The pack names
+no repair engine: Radical's own (tools/recovered/engine) is used. Everything else is passed on: stages, --arch,
 --config, --game, --recovered InControl, --rewind-output.
 
 --pack and --work are this wrapper's. Any spelling of them is refused: --pack, --pack=x, and every prefix argparse

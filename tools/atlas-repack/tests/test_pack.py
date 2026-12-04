@@ -658,7 +658,7 @@ class PortVariable(unittest.TestCase):
 
     def test_t2d_vita_port_is_a_deprecated_alias(self):
         err = io.StringIO()
-        port._locate()._reported.discard('T2D_VITA_PORT')
+        port._locate().LOCATOR._reported.discard('T2D_VITA_PORT')  # warned once per process
         with self.env(T2D_VITA_PORT=str(self.a)), contextlib.redirect_stderr(err):
             self.assertEqual(port.vita_port(), self.a)
         self.assertIn('deprecated', err.getvalue())
