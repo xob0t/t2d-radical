@@ -133,18 +133,19 @@ class Locate(unittest.TestCase):
             self.locate_in(old, needs=("pipeline",), exe=False)
         self.assertIn("pipeline API 3; this repo is written for 4", str(e.exception))
 
-    def test_wrapper_needs_vita_target_9(self):
-        """The game pack names vita.cg_programs (vita_target 8), and the Vita builds with dn2cpp alone (9): a Radical
-        with pipeline 4 but an older vita_target is refused before the build runs, with the version in the message."""
+    def test_wrapper_needs_vita_target_10(self):
+        """The game pack names vita.cg_programs (vita_target 8), the Vita builds with dn2cpp alone (9), and the Vita
+        host and the consoles come from Radical's local config (10): a Radical with pipeline 4 but an older vita_target
+        is refused before the build runs, with the version in the message."""
         pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
         self.assertIn("cg_programs", pack["vita"])
-        self.assertEqual(locate.API["vita_target"], 9)
-        old = self.fake_radical("vita-target-8", dict(locate.API, vita_target=8))
+        self.assertEqual(locate.API["vita_target"], 10)
+        old = self.fake_radical("vita-target-9", dict(locate.API, vita_target=9))
         with mock.patch.dict(os.environ, {"RADICAL_ROOT": str(old)}), \
                 mock.patch.object(wrapper.subprocess, "run", side_effect=AssertionError("ran")) as ran, \
                 self.assertRaises(SystemExit) as e:
             wrapper.main(["repair"])
-        self.assertIn("vita_target API 8; this repo is written for 9", str(e.exception))
+        self.assertIn("vita_target API 9; this repo is written for 10", str(e.exception))
         ran.assert_not_called()
 
     def test_port_helpers(self):

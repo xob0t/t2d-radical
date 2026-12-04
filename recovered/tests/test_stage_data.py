@@ -1,13 +1,13 @@
 """Tests for scripts/vita/stage_data.py's destinations, manifest and publication, on synthetic files only. Nothing is
-sent: ssh is replaced, and green's verify step runs here on a local folder.
+sent: ssh is replaced, and the Vita host's verify step runs here on a local folder.
 
     python -I -m unittest discover -s recovered/tests -v
 
 - Destinations: only ux0:radical-data/t2d/... (vita.data, matched whole by Radical's pack pattern) and
   radical-data/typetrees; ux0:data/..., another port's folder, "..", a trailing newline or a path that isn't
   normalized are refused before anything is read.
-- The manifest names every file with its size and SHA-256; VERIFY (green's check) passes the exact copy and refuses a
-  missing, extra, changed or same-size-changed file.
+- The manifest names every file with its size and SHA-256; VERIFY (the Vita host's check) passes the exact copy and
+  refuses a missing, extra, changed or same-size-changed file.
 - send() unpacks into a version folder of its own, verifies it, and only then replaces the destination's link, all
   under the destination's lock; a copy that doesn't verify replaces nothing.
 - The texture pack: vita.texture_pack must be a file path inside ux0:radical-data/t2d/; the files sent are the
@@ -29,8 +29,8 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
 - --console: a copy is published only after the console agent's hashes match the manifest (a damaged file is sent
   again once, then the copy is removed), a version that is already there isn't sent, ux0: without room gets nothing,
   and publishing renames the folder in place aside and keeps the newest --keep versions (a fake console).
-- --console, the console review (xob0t/t2d-radical#10): a host other than 192.168.1.139 takes no lock, and the wrapper
-  gets the host's lock file and absolute paths (findings 1, 7); a dry run makes no connection (8); a lost rename
+- --console, the console review (xob0t/t2d-radical#10): a host the local config doesn't list takes no lock, and the
+  wrapper gets the host's lock file and absolute paths (findings 1, 7); a dry run makes no connection (8); a lost rename
   reply, or a staging cut off between the renames, is settled from what is on the console (2); a running app or a run
   marker that can't be settled blocks publishing, and --keep prunes only this stager's verified versions (4).
 - Source identity (radical#37's review, finding 2): report.json must hold source_identity, each source's size,
@@ -38,7 +38,9 @@ sent: ssh is replaced, and green's verify step runs here on a local folder.
   with a record of another manifest, or whose records' sizes and XXH3-128 were swapped (with a report carrying the
   swapped manifest's SHA-256) is refused before anything is sent.
 
-Needs Radical (RADICAL_ROOT or ../radical), as the tool does. Everything is written under work/tests/stage-data.
+Needs Radical (RADICAL_ROOT or ../radical), as the tool does. Everything is written under work/tests/stage-data. The
+tests use a local config of their own there (RADICAL_LOCAL_CONFIG; Radical's docs/local-config.md): a placeholder Vita
+host, and one console, CONSOLE (TEST-NET), bound to a lock file under work/tests.
 """
 
 import hashlib
@@ -60,6 +62,43 @@ OUT = REPO / "work" / "tests" / "stage-data"
 _spec = importlib.util.spec_from_file_location("t2d_stage_data", REPO / "scripts" / "vita" / "stage_data.py")
 stage = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(stage)
+
+# The tests' own local config (Radical's docs/local-config.md): placeholders only, nothing of a real PC.
+CONSOLE = "192.0.2.10"         # the one console it lists
+OTHER_CONSOLE = "192.0.2.11"   # a console it doesn't list
+VITA_HOST = "vita-host.example"
+VITA_ROOT = "/srv/vita-test"
+CONFIG = OUT / "local.json"
+_env = None
+_main = stage.main
+
+
+def _main_then_vita_host_paths(argv=None):
+    """stage.main, after which the destinations are the Vita host's again (--console switches them to console paths)."""
+    try:
+        return _main(argv)
+    finally:
+        stage.use_console_paths(False)
+
+
+stage.main = _main_then_vita_host_paths
+
+
+def setUpModule():
+    global _env
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps({
+        "consoles": {CONSOLE: {"lock": str(OUT / "locks" / "console-a.lock")}},
+        "vita_host": {"ssh": VITA_HOST, "root": VITA_ROOT},
+    }), encoding="utf-8")
+    _env = mock.patch.dict(stage.os.environ, {"RADICAL_LOCAL_CONFIG": str(CONFIG)})
+    _env.start()
+    for k in ("RADICAL_VITA_HOST", "RADICAL_VITA_ROOT", "VITA_DEVICE_LOCK"):
+        stage.os.environ.pop(k, None)
+
+
+def tearDownModule():
+    _env.stop()
 
 
 def fresh(name):
@@ -395,17 +434,17 @@ class Formats(unittest.TestCase):
             # The console's pack part (run inside its lock with --only pack) is refused the same way (a local dry run:
             # nothing connects to the console).
             self.assertIn("names no manifest format",
-                          self.exits(stage.main, ["--console", "192.168.1.139", "--dry-run", "--only", "pack"]))
+                          self.exits(stage.main, ["--console", CONSOLE, "--dry-run", "--only", "pack"]))
             # --no-texture-pack, or a console part that isn't the pack, leaves the pack alone and needs no format: it
             # goes on to the game's check.
-            for argv in (["--no-texture-pack"], ["--console", "192.168.1.139", "--dry-run", "--only", "data"]):
+            for argv in (["--no-texture-pack"], ["--console", CONSOLE, "--dry-run", "--only", "data"]):
                 with self.subTest(argv=argv), self.assertRaises(AssertionError) as e:
                     stage.main(argv)
                 self.assertIn("the game was read", str(e.exception))
 
     def test_console_pack_goes_to_its_format_folder(self):
-        """The console's pack part goes to the folder of its format, as green's does (console_send, then Radical's
-        device.publish and device.prune per folder)."""
+        """The console's pack part goes to the folder of its format, as the Vita host's does (console_send, then
+        Radical's device.publish and device.prune per folder)."""
         self.assertEqual(stage.console_path(f"{stage.PORT_DEST}/texture-pack-f8"),
                          "ux0:radical-data/t2d/texture-pack-f8")
         pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))["vita"]["texture_pack"]
@@ -724,7 +763,7 @@ class FakeConsole:
     fail_rename: {(a, b): "before" | "after"}: the connection is lost before or after that rename lands, once."""
 
     def __init__(self, free=4 << 30, corrupt=()):
-        self.host, self.files, self.dirs, self.free = "192.168.1.139", {}, set(), free
+        self.host, self.files, self.dirs, self.free = CONSOLE, {}, set(), free
         self.corrupt, self.puts, self.hashed = set(corrupt), [], 0
         self.app, self.stuck, self.fail_rename, self.commands = "none", False, {}, []
 
@@ -816,7 +855,7 @@ class FakeConsole:
 
 
 class ConsoleCase(unittest.TestCase):
-    REMOTE = f"{stage.PORT_DEST}/Data"
+    REMOTE = property(lambda self: f"{stage.PORT_DEST}/Data")  # the local config is read when a test runs
     DEST = "ux0:radical-data/t2d/Data"
 
     def setUp(self):
@@ -1012,15 +1051,34 @@ class ConsoleCommandLine(unittest.TestCase):
     resolved; a dry run stays local."""
 
     def args(self, *extra):
-        return ["--console", "192.168.1.139", *extra]
+        return ["--console", CONSOLE, *extra]
 
     def test_refused_hosts_take_no_lock(self):
         with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran")), \
                 mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "RADICAL_LOCKS": ""}):
-            for host in ("192.168.1.151", "192.168.1.13", "green"):
+            for host in (OTHER_CONSOLE, "192.0.2.1", VITA_HOST):
                 with self.subTest(host=host), self.assertRaises(SystemExit) as e:
                     stage.main(["--console", host, "--dry-run"])
                 self.assertIn("refusing console", str(e.exception.code))
+
+    def test_no_local_config_refuses_every_host(self):
+        """Without a local config there is no console to drive and no Vita host: both stop before a lock or ssh."""
+        with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran")), \
+                mock.patch.object(stage.subprocess, "Popen", side_effect=AssertionError("ssh ran")), \
+                mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "RADICAL_LOCKS": "",
+                                                   "RADICAL_LOCAL_CONFIG": str(OUT / "no-such-config.json")}):
+            with self.assertRaises(SystemExit) as e:
+                stage.main(["--console", CONSOLE, "--dry-run"])
+            self.assertIn("refusing console", str(e.exception.code))
+            for f in (stage.vita_host, stage.ux0):
+                with self.subTest(f=f.__name__), self.assertRaises(SystemExit) as e:
+                    f()
+                self.assertIn("local config", str(e.exception.code))
+
+    def test_vita_host_from_the_local_config(self):
+        self.assertEqual(stage.vita_host(), VITA_HOST)
+        self.assertEqual(stage.UX0, f"{VITA_ROOT}/data/Vita3K/ux0")
+        self.assertEqual(stage.radical_dir(), f"{VITA_ROOT}/radical")
 
     def test_wrapper_gets_the_hosts_lock_and_absolute_paths(self):
         calls = []
@@ -1038,13 +1096,14 @@ class ConsoleCommandLine(unittest.TestCase):
                 mock.patch.object(stage, "data_files", return_value=[]), \
                 mock.patch.object(stage.build, "install_root", return_value=Path("C:/game")), \
                 mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "RADICAL_LOCKS": "",
-                                                   "VITA_DEVICE_LOCK": "C:/elsewhere/vita-device-151.lock"}):
+                                                   "VITA_DEVICE_LOCK": "C:/elsewhere/another-console.lock"}):
             stage.main(self.args("--schemas", str(rel), "--game", "rel-game", "--texture-pack", "tp/manifest.bin",
                                  "--no-texture-pack"))
         self.assertEqual(len(calls), 2)  # data, schemas
-        # The host's own lock file, as Radical binds it (vita-port-kit's shared vita-device.lock for .139), whatever
+        # The host's own lock file, as Radical binds it (the local config's lock for CONSOLE), whatever
         # VITA_DEVICE_LOCK said; taken through Radical's own lock.py, not another checkout's.
-        want_lock = stage.console_device().lock_file("192.168.1.139")
+        want_lock = stage.console_device().lock_file(CONSOLE)
+        self.assertEqual(want_lock, OUT / "locks" / "console-a.lock")
         for cmd, env in calls:
             self.assertEqual(Path(env["VITA_DEVICE_LOCK"]), want_lock)
             self.assertEqual(Path(cmd[2]), stage.RADICAL / "tools" / "vita-console" / "lock.py")

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Do T2D's saves round-trip on the Vita? Two runs of the Vita build (scripts/vita/build.py) on Vita3K on green, through
-the game's own menus, driven by input scripts (Radical's runtime/input/script.cpp), as coverage/save_test.py does on PC.
+"""Do T2D's saves round-trip on the Vita? Two runs of the Vita build (scripts/vita/build.py) on Vita3K on the Vita
+host (Radical's local config names it), through the game's own menus, driven by input scripts (Radical's
+runtime/input/script.cpp), as coverage/save_test.py does on PC.
 
 Run A, from no saves (--clear-saves): save_test.py's run A script. Options -> Controls -> Melee rebound from V to K,
 Audio -> Music down 5 steps, Back out of the options (the game saves its settings), then Start -> Story Mode -> Hasta La
@@ -17,7 +18,8 @@ volume, Melee on K, and the stats byte for byte.
   python -I coverage/vita_save_test.py [--instance 44] [--seconds 420]
 
 Each run must pass Radical's vita_emu.sh checks too (RESULT exit 0 in this run's log, every frame completed). The
-runs are headless on green, with no sound. Results go under work/vita/saves/{a,b}/<run>/. PASS or FAIL, exit 0 or 1.
+runs are headless on the Vita host, with no sound. Results go under work/vita/saves/{a,b}/<run>/. PASS or FAIL,
+exit 0 or 1.
 """
 
 import argparse
@@ -108,7 +110,7 @@ def run(radical, held, name, script, frames, shots, args, clear, inner=False):
     m = re.findall(r"^results: (.+)$", r.stdout, re.M)
     verdict = [line for line in (r.stdout + r.stderr).splitlines() if line.startswith(("PASS:", "FAIL:"))]
     print(f"  vita_emu.sh exit {r.returncode}: {verdict[-1] if verdict else 'no verdict'}", flush=True)
-    # vita_emu.sh prints a bash path (/c/Users/...); the run folder is its last part, under out.
+    # vita_emu.sh prints a bash path (/c/...); the run folder is its last part, under out.
     return r.returncode, out / m[-1].strip().replace("\\", "/").rsplit("/", 1)[-1] if m else None
 
 

@@ -1,6 +1,8 @@
 # Working in this repo
 
-This is the T2D port on Radical. Radical, the engine, is `xob0t/radical` and is checked out at `C:\Users\admin\.t3\projects\radical`. Read Radical's `AGENTS.md` and `docs/plan.md` first. Its sections on the user's PC, content, shared hardware, and building and running apply here too.
+This is the T2D port on Radical. Radical, the engine, is `xob0t/radical`, checked out as a sibling `radical` (or wherever `RADICAL_ROOT` points). Read Radical's `AGENTS.md` and `docs/plan.md` first. Its sections on the user's PC, content, shared hardware, and building and running apply here too.
+
+Facts about one PC (which consoles and Vita host it uses, their locks, who else shares them) aren't in this repo. The tools read them from Radical's local config (Radical's `docs/local-config.md`); notes for agents on that PC go in `AGENTS.local.md` at the checkout's root, which is gitignored and which `CLAUDE.md` includes when it is there.
 
 ## Where code goes
 

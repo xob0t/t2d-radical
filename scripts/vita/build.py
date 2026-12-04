@@ -1,4 +1,4 @@
-"""Builds T2D for the PS Vita under Radical, and optionally runs it on Vita3K on green.
+"""Builds T2D for the PS Vita under Radical, and optionally runs it on Vita3K on the Vita host.
 
     python -I scripts/vita/build.py [--game "<T2D folder>"] [--no-stage] [--no-texture-pack]
                                     [--no-livearea] [--no-trophies] [stage ...] [-- more options for build.py]
@@ -8,7 +8,7 @@ Building, in order:
 1. recovered/build.py --arch armv7 --backend dn2cpp: Radical's recovered-IL pipeline with this repo's game pack, for
    the Vita target (Radical's docs/vita-game.md): repair, then UnityLinker and dn2cpp (Radical's clean-room IL-to-C++17
    backend, the Vita's only one since Radical's vita_target 9) for 32-bit ARM, the package, and the VPK compiled with
-   vitasdk on green. Stages and other options are passed on (for example `link il2cpp package vpk` after
+   vitasdk on the Vita host. Stages and other options are passed on (for example `link il2cpp package vpk` after
    a PC build has made the repaired IL, or `--rewind-output <dir>`). --arch, --game and --backend are this wrapper's:
    the build is armv7 with dn2cpp, and --game, given once, goes to both steps. Any spelling of them after -- (--arch
    x64, --arch=x64, a prefix such as --ar or --gam) is refused, as recovered/build.py refuses --pack and --work.
@@ -25,25 +25,27 @@ The VPK is work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk. Its radi
    built again.
 3. scripts/vita/stage_data.py: Radical's build identity check on the install (GameAssembly.dll and global-metadata.dat
    matching a build in game-pack.json by SHA-256), then T2D's data folder, Radical's schemas and the texture pack to
-   green's ux0:radical-data, where the pack's vita section says (ux0:radical-data/t2d/Data,
+   the Vita host's ux0:radical-data, where the pack's vita section says (ux0:radical-data/t2d/Data,
    ux0:radical-data/t2d/texture-pack-f8). Nothing is sent if the check fails, and nothing that is already there
    unchanged.
 --no-stage skips steps 2 and 3 (the build itself makes the same build identity check before it reads the game).
 --no-texture-pack skips step 2 and leaves the staged pack as it is; the VPK still names it, and a run without it
 stops (the host refuses to run untextured: the atlases don't fit).
 
---run runs that VPK headless on Vita3K on green under the shared instance lock (Radical's tools/recovered/vita_emu.sh,
+--run runs that VPK headless on Vita3K on the Vita host under the shared instance lock (Radical's
+tools/recovered/vita_emu.sh,
 which takes vita3k-<n> through Radical's tools/vita-console/lock.py), with --frames, --env and --input (an input script) passed to the game host's
 run.txt. Before it starts, it takes a hold on the texture pack's published version in the folder the VPK's own
 radical-game.txt names (stage_data.py hold_texture_pack: under the pack's staging lock, the version the link names,
-held with a shared flock on green until the run ends; an older VPK holds the folder of its own format) and
+held with a shared flock on the Vita host until the run ends; an older VPK holds the folder of its own format) and
 passes that version's own folder and its manifest's SHA-256 to the host (RADICAL_TEXTURE_PACK and
 RADICAL_TEXTURE_PACK_SHA256). A pack published while the run goes doesn't reach it, and its version isn't deleted
 under it. An --env RADICAL_TEXTURE_PACK=... of its own (none, for example) takes no hold. The saves stay on the instance between runs; --clear-saves starts from none. The results go to
 work/vita/emu/<run>/: radical.log, icall-report.txt, screenshots, the saves and Vita3K's own log and screenshots. The
 run fails unless the game ended this run with exit 0 (and, with --frames, ran that many frames).
 
-Every run is hidden and silent by construction: Vita3K runs headless on green, and its audio goes nowhere.
+Every run is hidden and silent by construction: Vita3K runs headless on the Vita host, and its audio goes nowhere.
+The Vita host (an ssh destination and its folder) comes from Radical's local config (its docs/local-config.md).
 """
 
 import argparse
@@ -250,7 +252,7 @@ def run_console(a, radical, vpk=None):
     cmd += ["--keep-cache"] if a.keep_cache else []
     cmd += ["--clear-saves"] if a.clear_saves else []
     stage = stage_data()
-    env = stage.console_lock_env(a.console)  # Radical's binding of the host to its lock file; .151 or a typo exits
+    env = stage.console_lock_env(a.console)  # Radical's binding of the host to its lock file; an unlisted host exits
     lock = stage.console_lock_command(f"t2d-radical: game run on {a.console}")
     sys.exit(subprocess.run(lock + cmd, env=env).returncode)
 
@@ -323,7 +325,8 @@ def main(argv=None):
     ap.add_argument("--backend", default=BACKEND,
                     help="AOT backend: dn2cpp, the default and the only one (clean-room MIT IL-to-C++17 + bdwgc)")
     ap.add_argument("--game", help="the T2D install (default: the pack's game.install)")
-    ap.add_argument("--no-stage", action="store_true", help="don't build the texture pack or stage anything on green")
+    ap.add_argument("--no-stage", action="store_true",
+                    help="don't build the texture pack or stage anything on the Vita host")
     ap.add_argument("--no-texture-pack", action="store_true",
                     help="don't build or stage the texture pack (the staged one stays as it is)")
     ap.add_argument("--no-livearea", action="store_true",

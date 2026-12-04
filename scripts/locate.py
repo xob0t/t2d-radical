@@ -4,9 +4,9 @@ The work is Radical's tools/port_locate.py (its docs/game-pack.md, "Port helpers
 file finds and loads by path, then describes this port to:
 - Radical (xob0t/radical, the engine): RADICAL_ROOT, or else a checkout named `radical` next to this repo. RADICAL is
   a deprecated alias of RADICAL_ROOT, taken with a warning when RADICAL_ROOT isn't set; both set to different
-  checkouts is an error. Every tool here, the atlas repack's included (tools/port.py), finds Radical this way. In a
-  worktree under <home>/.t3/worktrees/t2d-radical/<name>, or under <projects>/t2d-radical/.claude/worktrees/<name>, the
-  search goes up the folders and also tries <folder>/projects/radical, so it finds <home>/.t3/projects/radical.
+  checkouts is an error. Every tool here, the atlas repack's included (tools/port.py), finds Radical this way. From
+  a worktree kept elsewhere, the search goes up the folders and also tries <folder>/projects/radical, so a worktree
+  in a folder beside the "projects" folder that holds the checkouts finds them.
 - The T2D Vita port (t2d-no-fate-vita, MIT; read-only): T2D_PORT (T2D_VITA_PORT is its deprecated alias), or else a
   checkout found the same way. It holds the toolchain the game pack names: Rewind and its signature library, the
   repair rules, Mono.Cecil and the extracted Unity 6000.0.60f1 editor; and the scene data (scenes.json) the texture
@@ -35,8 +35,10 @@ WORK = REPO / "work"
 # run_harness 3: RADICAL_TEST_CALLS calls only what RADICAL_TEST_CALLS_ALLOW names (coverage/test-calls-allow.txt), and
 # camera-target shots are shot-<frame>-rt-<camera>.png (T2D's: -rt-RenderCamera); 2 added steam_appid to
 # tools/coverage/common.py's run_radical() (xob0t/radical#101).
-# vita_target 9: dn2cpp is the Vita's only AOT backend and its default (scripts/vita/build.py builds with it alone), and
-# the console's and green's locks are Radical's own tools/vita-console/lock.py (xob0t/radical#102). 8 added the game
+# vita_target 10: the consoles, their lock files and the Vita host come from Radical's local config
+# (docs/local-config.md, tools/local_config.py), which scripts/vita/stage_data.py reads. 9 made dn2cpp the Vita's only
+# AOT backend and its default (scripts/vita/build.py builds with it alone), and the console's and the Vita host's locks
+# are Radical's own tools/vita-console/lock.py (xob0t/radical#102). 8 added the game
 # pack's vita.cg_programs (recovered/cg); 7 Radical.Trophy and LiveArea; 6 Radical.Runtime.Target(), which
 # recovered/passes/Platform.cs calls.
 # texture_pack 8: the manifest format tools/atlas-repack/pack.py writes, and the only one Radical's tools read
@@ -45,7 +47,7 @@ WORK = REPO / "work"
 # web_builder 4: carries the VPK's cg/ into the web base and names it in radical-game.txt.
 # port_helpers 1: tools/port_locate.py (this file's work), Radical's repair engine for a pack that names none
 # (game-pack.json's toolchain has no engine) and PlatformStubs (xob0t/radical#103).
-API = {"pipeline": 4, "run_harness": 3, "vita_target": 9, "texture_pack": 8, "web_builder": 4, "port_helpers": 1}
+API = {"pipeline": 4, "run_harness": 3, "vita_target": 10, "texture_pack": 8, "web_builder": 4, "port_helpers": 1}
 
 
 def _radical_root():

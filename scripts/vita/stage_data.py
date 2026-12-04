@@ -1,6 +1,7 @@
-"""Copies the user's own T2D data, Radical's type-tree schemas and T2D's texture pack to green's emulated ux0, for
-T2D's Vita build (scripts/vita/build.py) and Radical's Vita engine probes (Radical's tools/vita-engine/emu.sh --data
-t2d). It replaces Radical's tools/vita-engine/stage_data.sh, which had no build identity check.
+"""Copies the user's own T2D data, Radical's type-tree schemas and T2D's texture pack to the Vita host's emulated
+ux0, for T2D's Vita build (scripts/vita/build.py) and Radical's Vita engine probes (Radical's
+tools/vita-engine/emu.sh --data t2d). It replaces Radical's tools/vita-engine/stage_data.sh, which had no build
+identity check.
 
     python -I scripts/vita/stage_data.py [--game "<T2D folder>"] [--schemas <radical>/work/typetrees] [--dry-run]
                                          [--console <host>]
@@ -10,7 +11,7 @@ First Radical's build identity check, as the recovered build makes it (Radical's
 with this repo's game pack): GameAssembly.dll and global-metadata.dat must match a build the pack lists, by SHA-256. If
 it fails, nothing is read or sent. Then Terminator 2D NO FATE_Data without il2cpp_data and Plugins (the engine-only
 probes run no managed code; the Vita build's code is dn2cpp's C++, compiled into its VPK) goes where the game pack's vita.data says,
-ux0:radical-data/t2d/Data (/opt/vita3k/data/Vita3K/ux0/radical-data/t2d/Data on green), and the 6000.0.60f1 and
+ux0:radical-data/t2d/Data (<root>/data/Vita3K/ux0/radical-data/t2d/Data on the Vita host), and the 6000.0.60f1 and
 6000.0.51f1 schemas (the game's, and its built-in resources') to radical-data/typetrees. Every file is resolved, and
 must be a regular file inside the data folder: a link or junction out of it stops the copy. --dry-run checks and
 lists, and sends nothing.
@@ -19,7 +20,7 @@ The texture pack (docs/atlas-repack.md; Radical's docs/texture-pack.md): the man
 wrote (work/texture-pack/rgba4444/manifest.bin by default) and the files it lists (its container, pages.bin), and
 nothing else, go to the folder of the pack's vita.texture_pack (ux0:radical-data/t2d/texture-pack-f8), the manifest
 under that path's file name. The game host opens it from there (radical-game.txt's texture_pack). The manifest is read once: the files to send are the ones those bytes list, the
-SHA-256 of those bytes is what the manifest file must still have when it is sent (and on green), and the pack's
+SHA-256 of those bytes is what the manifest file must still have when it is sent (and on the Vita host), and the pack's
 report.json must record that SHA-256 (manifest_sha256) and name the build the build identity check just passed. The manifest
 must pass Radical's checks (its tools/texture-pack/manifest.py makes the engine's, and reads format 8 only), and be
 the format its folder names: vita.texture_pack's folder is <name>-f<N> (texture-pack-f8), and only a format N manifest is published there, so a VPK
@@ -39,10 +40,10 @@ How it publishes: a staged folder is a link to a version folder, <dest>.v-<diges
 A new version is unpacked into a folder of its own, checked file by file against the manifest sent with it (every
 name, size and SHA-256, and no other file), and only then put in place by renaming a new link over the old one, so a
 run never sees half of it. Each staging copies and verifies into a folder of its own (<version>.tmp-<random>); the
-publish (the rename, the link and the cleanup) runs under a lock on green per destination (flock, held by Radical's
-tools/recovered/vita.py remote_lock), so two publishes of one folder wait for each other, and a run can take its hold
-while a new version uploads. The cleanup leaves other stagings' .tmp- folders alone. A destination whose version
-record (.radical-stage) matches is not sent again; --force sends it anyway.
+publish (the rename, the link and the cleanup) runs under a lock on the Vita host per destination (flock, held by
+Radical's tools/recovered/vita.py remote_lock), so two publishes of one folder wait for each other, and a run can
+take its hold while a new version uploads. The cleanup leaves other stagings' .tmp- folders alone. A destination
+whose version record (.radical-stage) matches is not sent again; --force sends it anyway.
 
 Versions a run uses: a run reads one version from start to end. scripts/vita/build.py --run takes a hold on the
 texture pack before it starts (hold_texture_pack): under the destination's lock it reads which version the link names,
@@ -52,15 +53,19 @@ newest --keep versions stay (2 by default: the one in place and the one before i
 holds; the rest go, each only if an exclusive flock on its .hold can be taken at once. Holds are taken and versions
 deleted only under the destination's lock, so a version can't go between being chosen and being held.
 
-Nothing goes into a repository. The game folder is only read. green is shared: this only writes radical-data, which
-no instance's run deletes.
+Nothing goes into a repository. The game folder is only read. The Vita host may be shared: this only writes
+radical-data, which no instance's run deletes.
+
+The Vita host (an ssh destination) and its folder (<root>) come from the local config, outside this repository:
+Radical's tools/local_config.py and docs/local-config.md (vita_host.ssh and vita_host.root, or RADICAL_VITA_HOST and
+RADICAL_VITA_ROOT). Without them, staging to the Vita host stops before any ssh.
 
 On a PS Vita console (--console HOST, the console's address, with no default): the same destinations
 (ux0:radical-data/t2d/Data, ux0:radical-data/typetrees, ux0:radical-data/t2d/texture-pack-f8), the same checks, over
 vitacompanion's FTP, with Radical's console tools (tools/vita-console: device.py and its console agent).
-- The host and its lock: Radical's device.py drives only 192.168.1.139 and binds it to its own lock file
-  (device.lock_file: vita-port-kit's shared <LOCALAPPDATA>/vita-port-kit/vita-device.lock, the one every port's
-  lock takes); 192.168.1.151, or a typo, stops this before any lock is taken. Each part (the data, the schemas, the
+- The host and its lock: Radical's device.py drives only the consoles its local config lists (docs/local-config.md,
+  "consoles") and binds each to its own lock file (device.lock_file); any other address, a typo, or a missing config
+  stops this before any lock is taken. Each part (the data, the schemas, the
   pack) is staged by this script again inside that lock (Radical's `tools/vita-console/lock.py run vita-device`,
   started with VITA_DEVICE_LOCK set to the host's lock file), one at a time, and every path option goes to it
   resolved. Inside, device.py checks the lock receipt before every connection.
@@ -123,11 +128,82 @@ _tp_spec = importlib.util.spec_from_file_location("radical_texture_pack_manifest
 tp_manifest = importlib.util.module_from_spec(_tp_spec)
 _tp_spec.loader.exec_module(tp_manifest)
 
-HOST = "green"
-UX0 = "/opt/vita3k/data/Vita3K/ux0"
-DEST = f"{UX0}/radical-data"
-PORT_DEST = f"{DEST}/t2d"  # this port's staging subtree
-SCHEMAS_DEST = f"{DEST}/typetrees"
+# The Vita host (an ssh destination) and its emulated ux0: (<root>/data/Vita3K/ux0) come from the local config
+# (Radical's tools/local_config.py and docs/local-config.md), read when first needed: --help and a console staging
+# need no Vita host. UX0, DEST, PORT_DEST, SCHEMAS_DEST and HOST are module attributes computed on use (__getattr__).
+CONSOLE_UX0 = "/ux0"   # the destinations' internal prefix when staging to a console (console_path strips it)
+_console_paths = False  # main() sets it for --console
+_local_config = None
+
+
+def local_config():
+    """Radical's tools/local_config.py: the Vita host and its folder (docs/local-config.md)."""
+    global _local_config
+    if _local_config is None:
+        f = RADICAL / "tools" / "local_config.py"
+        if not f.is_file():
+            sys.exit(f"{RADICAL} has no tools/local_config.py: the Vita host comes from Radical's local config "
+                     "(its vita_target 10)")
+        spec = importlib.util.spec_from_file_location("radical_local_config", f)
+        _local_config = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_local_config)
+    return _local_config
+
+
+def vita_host():
+    """The Vita host's ssh destination (RADICAL_VITA_HOST, else the local config's vita_host.ssh); exits when unset."""
+    lc = local_config()
+    try:
+        return lc.vita_ssh()
+    except lc.Missing as e:
+        sys.exit(f"stage_data.py: {e}")
+
+
+def ux0():
+    """The emulated ux0: on the Vita host (<vita_host.root>/data/Vita3K/ux0), or CONSOLE_UX0 when staging to a
+    console."""
+    return CONSOLE_UX0 if _console_paths else f"{radical_root()}/data/Vita3K/ux0"
+
+
+def use_console_paths(console):
+    """For --console the destinations are console paths: the Vita host's folder isn't needed."""
+    global _console_paths
+    _console_paths = bool(console)
+
+
+def radical_root():
+    """The Vita host's folder (RADICAL_VITA_ROOT, else the local config's vita_host.root); exits when unset."""
+    lc = local_config()
+    try:
+        return lc.vita_root()
+    except lc.Missing as e:
+        sys.exit(f"stage_data.py: {e}")
+
+
+def radical_dir():
+    """<vita_host.root>/radical on the Vita host: Radical's builds and locks there (Radical's vita.py)."""
+    return f"{radical_root()}/radical"
+
+
+def dest():
+    return f"{ux0()}/radical-data"
+
+
+def port_dest():
+    return f"{dest()}/t2d"  # this port's staging subtree
+
+
+def schemas_dest():
+    return f"{dest()}/typetrees"
+
+
+def __getattr__(name):
+    lazy = {"HOST": vita_host, "UX0": ux0, "DEST": dest, "PORT_DEST": port_dest, "SCHEMAS_DEST": schemas_dest}
+    if name in lazy:
+        return lazy[name]()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 RECORD = ".radical-stage"
 MANIFEST = ".radical-stage.json"
 SCHEMAS = ("6000.0.60f1", "6000.0.51f1")
@@ -136,8 +212,8 @@ KEEP = 2  # versions kept per destination: the one in place and the one before i
 TEXTURE_PACK = locate.WORK / "texture-pack" / "rgba4444" / "manifest.bin"  # tools/atlas-repack/pack.py's default
 PAGE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
-# Run on green: python3 -c VERIFY <folder>. The folder must hold exactly the files its manifest lists, each with the
-# listed size and SHA-256; then the version record is written. Exit 0 or 1.
+# Run on the Vita host: python3 -c VERIFY <folder>. The folder must hold exactly the files its manifest lists, each with
+# the listed size and SHA-256; then the version record is written. Exit 0 or 1.
 VERIFY = r"""
 import hashlib, json, os, sys
 d = sys.argv[1]
@@ -209,25 +285,25 @@ def manifest(files):
 
 
 def remote_dir(vita_path):
-    """The folder on green for the pack's vita.data: a plain ux0: path (Radical's pack check, matched whole) inside
-    this port's staging subtree."""
+    """The folder on the Vita host for the pack's vita.data: a plain ux0: path (Radical's pack check, matched whole)
+    inside this port's staging subtree."""
     if not packs.VITA_DIR.fullmatch(vita_path or "") or not vita_path.startswith("ux0:"):
         sys.exit(f"the pack's vita.data {vita_path!r} is not a plain folder on ux0:")
-    remote = checked_dest(f"{UX0}/{vita_path[len('ux0:'):]}")
-    if not remote.startswith(PORT_DEST + "/"):
+    remote = checked_dest(f"{ux0()}/{vita_path[len('ux0:'):]}")
+    if not remote.startswith(port_dest() + "/"):
         sys.exit(f"the pack's vita.data {vita_path} is outside this port's staging folder (ux0:radical-data/t2d/)")
     return remote
 
 
 def texture_pack_remote(vita_path):
-    """The folder on green for the pack's vita.texture_pack (the manifest's path on the Vita), inside this port's
-    staging subtree, and the manifest's file name there."""
+    """The folder on the Vita host for the pack's vita.texture_pack (the manifest's path on the Vita), inside this
+    port's staging subtree, and the manifest's file name there."""
     if (not packs.VITA_DIR.fullmatch(vita_path or "") or not vita_path.startswith("ux0:") or "/" not in vita_path
             or ".." in vita_path.split("/")):
         sys.exit(f"the pack's vita.texture_pack {vita_path!r} is not a plain file path on ux0:")
     folder, name = vita_path.rsplit("/", 1)
-    remote = checked_dest(f"{UX0}/{folder[len('ux0:'):]}")
-    if not remote.startswith(PORT_DEST + "/"):
+    remote = checked_dest(f"{ux0()}/{folder[len('ux0:'):]}")
+    if not remote.startswith(port_dest() + "/"):
         sys.exit(f"the pack's vita.texture_pack {vita_path} is outside this port's staging folder "
                  "(ux0:radical-data/t2d/)")
     return remote, name
@@ -346,19 +422,21 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
 
 
 def checked_dest(remote):
-    """A destination on green: normalized, made of plain names, and one of this tool's (PORT_DEST/..., SCHEMAS_DEST)."""
+    """A destination on the Vita host: normalized, made of plain names, and one of this tool's (PORT_DEST/...,
+    SCHEMAS_DEST)."""
     norm = posixpath.normpath(remote)
     if norm != remote or not re.fullmatch(r"/[A-Za-z0-9_./-]+", remote) or ".." in remote.split("/"):
         sys.exit(f"refusing to stage to {remote!r}: not a plain path")
-    if not (remote == SCHEMAS_DEST or remote.startswith(PORT_DEST + "/")):
-        sys.exit(f"refusing to stage to {remote}: only {PORT_DEST}/... and {SCHEMAS_DEST} are this tool's")
+    if not (remote == schemas_dest() or remote.startswith(port_dest() + "/")):
+        sys.exit(f"refusing to stage to {remote}: only {port_dest()}/... and {schemas_dest()} are this tool's")
     return remote
 
 
 def ssh(command, stdin=None, check=True):
-    r = subprocess.run(["ssh", HOST, command], input=stdin, capture_output=True)
+    host = vita_host()
+    r = subprocess.run(["ssh", host, command], input=stdin, capture_output=True)
     if check and r.returncode != 0:
-        sys.exit(f"ssh {HOST}: exit {r.returncode}: {(r.stdout + r.stderr).decode('utf-8', 'replace').strip()}")
+        sys.exit(f"ssh {host}: exit {r.returncode}: {(r.stdout + r.stderr).decode('utf-8', 'replace').strip()}")
     return r.stdout.decode("utf-8", "replace")
 
 
@@ -399,7 +477,7 @@ exec cat >/dev/null
 
 class Held:
     def __init__(self, version, manifest, sha256):
-        self.version = version    # the version folder's name on green (texture-pack.v-<digest>)
+        self.version = version    # the version folder's name on the Vita host (texture-pack.v-<digest>)
         self.manifest = manifest  # its manifest's path on the Vita (ux0:.../texture-pack.v-<digest>/manifest.bin)
         self.sha256 = sha256      # the SHA-256 of that manifest
 
@@ -410,8 +488,9 @@ def hold_texture_pack(pack=None, vita_path=None):
     named). vita_path: the manifest's path on the Vita the VPK names (its radical-game.txt's texture_pack; "" for none),
     which build.py --run passes so the run holds the folder of the format its VPK reads, not the one the game pack
     names now; by default the game pack's vita.texture_pack. Under the destination's lock, the version the link names
-    is held with a shared flock on <version>.hold by a process on green that lives as long as this ssh session, then
-    the lock goes; a publish then neither touches nor deletes it. Exits if nothing verified is published."""
+    is held with a shared flock on <version>.hold by a process on the Vita host that lives as long as this ssh
+    session, then the lock goes; a publish then neither touches nor deletes it. Exits if nothing verified is
+    published."""
     if pack is None:
         try:
             pack = packs.load(REPO / "recovered", dict(os.environ, T2D_PORT=str(locate.port())))
@@ -423,15 +502,16 @@ def hold_texture_pack(pack=None, vita_path=None):
         yield None
         return
     remote, name = texture_pack_remote(vita_path)
-    lock = f"{vita.REMOTE}/locks/{lock_name(remote)}.lock"
+    host, locks = vita_host(), f"{radical_dir()}/locks"
+    lock = f"{locks}/{lock_name(remote)}.lock"
     env = " ".join(f"{k}={shlex.quote(v)}" for k, v in (("LOCK", lock), ("DEST", remote), ("NAME", name)))
-    proc = subprocess.Popen(["ssh", HOST, f"mkdir -p {shlex.quote(vita.REMOTE)}/locks && {env} bash -c {shlex.quote(HOLD)}"],
+    proc = subprocess.Popen(["ssh", host, f"mkdir -p {shlex.quote(locks)} && {env} bash -c {shlex.quote(HOLD)}"],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     line = proc.stdout.readline().decode("utf-8", "replace").split()
     if len(line) != 3 or line[0] != "HELD" or not re.fullmatch(r"[0-9a-f]{64}", line[2]):
         proc.kill()
         proc.wait()
-        sys.exit(f"no published texture pack to hold at {HOST}:{remote} ({' '.join(line) or 'no answer'}): stage it "
+        sys.exit(f"no published texture pack to hold at {host}:{remote} ({' '.join(line) or 'no answer'}): stage it "
                  "(scripts/vita/stage_data.py)")
     version, digest = line[1], line[2]
     folder = vita_path.rsplit("/", 1)[0].rsplit("/", 1)[0]
@@ -446,8 +526,8 @@ def hold_texture_pack(pack=None, vita_path=None):
 
 
 def lock_name(remote):
-    """The destination's lock on green (Radical's vita.remote_lock names it), shared by send() and the holds."""
-    return "stage-" + remote[len(DEST) + 1:].replace("/", "-")
+    """The destination's lock on the Vita host (Radical's vita.remote_lock names it), shared by send() and the holds."""
+    return "stage-" + remote[len(dest()) + 1:].replace("/", "-")
 
 
 def send(files, remote, dry_run, force=False, expect=None, keep=KEEP):
@@ -461,18 +541,19 @@ def send(files, remote, dry_run, force=False, expect=None, keep=KEEP):
             sys.exit(f"{e['name']}: SHA-256 {e['sha256'][:16]}..., not the {expect[e['name']][:16]}... its manifest "
                      "gives; nothing was sent")
     want = m["digest"]
+    host = vita_host()
     have = ssh(f"cat {shlex.quote(remote)}/{RECORD} 2>/dev/null || true").strip()
     if have == want and not force:
-        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {HOST}:{remote} (sha256 {want[:16]})")
+        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {host}:{remote} (sha256 {want[:16]})")
         return
-    print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {HOST}:{remote}")
+    print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {host}:{remote}")
     if dry_run:
         return
     version = f"{remote}.v-{want[:16]}"
     tmp = f"{version}.tmp-{secrets.token_hex(6)}"
     # The copy and its check go to a folder of this staging's own, outside the destination's lock, so a run can take
     # its hold (hold_texture_pack) while a new version uploads. Only the publish takes the lock.
-    proc = subprocess.Popen(["ssh", HOST, f"mkdir -p {shlex.quote(tmp)} && tar xf - -C {shlex.quote(tmp)}"],
+    proc = subprocess.Popen(["ssh", host, f"mkdir -p {shlex.quote(tmp)} && tar xf - -C {shlex.quote(tmp)}"],
                             stdin=subprocess.PIPE)
     with tarfile.open(fileobj=proc.stdin, mode="w|") as tar:
         for f, name in files:
@@ -484,13 +565,13 @@ def send(files, remote, dry_run, force=False, expect=None, keep=KEEP):
     proc.stdin.close()
     if proc.wait() != 0:
         ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
-        sys.exit(f"ssh {HOST}: the copy failed (exit {proc.returncode})")
-    r = subprocess.run(["ssh", HOST, f"python3 -c {shlex.quote(VERIFY)} {shlex.quote(tmp)}"])
+        sys.exit(f"ssh {host}: the copy failed (exit {proc.returncode})")
+    r = subprocess.run(["ssh", host, f"python3 -c {shlex.quote(VERIFY)} {shlex.quote(tmp)}"])
     if r.returncode != 0:
         ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
-        sys.exit(f"the copy on {HOST} didn't verify; nothing was replaced")
+        sys.exit(f"the copy on {host} didn't verify; nothing was replaced")
     try:
-        with vita.remote_lock(HOST, lock_name(remote)):
+        with vita.remote_lock(host, lock_name(remote)):
             print(ssh(publish_script(remote, version, tmp, keep)).strip())
     except vita.Failed as e:
         ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
@@ -498,8 +579,8 @@ def send(files, remote, dry_run, force=False, expect=None, keep=KEEP):
 
 
 # ---- A PS Vita console (--console HOST) ----
-# The same destinations as on green, as console paths; the same checks before anything is read or sent. A console has
-# no links, so the destination itself is the published version: a new version is uploaded over FTP into
+# The same destinations as on the Vita host, as console paths; the same checks before anything is read or sent. A
+# console has no links, so the destination itself is the published version: a new version is uploaded over FTP into
 # <dest>.v-<digest>.tmp-console, hashed file by file on the console by Radical's console agent
 # (tools/vita-console/device.py), and only then put in place by Radical's device.publish: the intent is journalled on
 # the console, the folder in place goes aside as <dest>.v-<its digest> and the new one takes its name, and a lost FTP
@@ -516,8 +597,8 @@ CONSOLE_OWNER = "t2d-radical scripts/vita/stage_data.py"  # the stager marker's 
 
 
 def console_path(remote):
-    """The console's path for a green destination (checked_dest's), ux0:radical-data/..."""
-    return "ux0:" + remote[len(UX0) + 1:]
+    """The console's path for a Vita host destination (checked_dest's), ux0:radical-data/..."""
+    return "ux0:" + remote[len(ux0()) + 1:]
 
 
 @functools.lru_cache(maxsize=None)
@@ -539,11 +620,12 @@ LOCK_RECEIPTS = ("RADICAL_LOCKS", "RUB_LOCKS")
 
 
 def lock_tool():
-    """Radical's tools/vita-console/lock.py: the console's lock (vita-device) and green's instances' (vita3k-<n>)."""
+    """Radical's tools/vita-console/lock.py: the console's lock (vita-device) and the Vita host's instances'
+    (vita3k-<n>)."""
     f = RADICAL / "tools" / "vita-console" / "lock.py"
     if not f.is_file():
-        sys.exit(f"{RADICAL} has no tools/vita-console/lock.py: the console's and green's locks need Radical's own "
-                 "lock (vita_target 9); update Radical")
+        sys.exit(f"{RADICAL} has no tools/vita-console/lock.py: the console's and the Vita host's locks need "
+                 "Radical's own lock (vita_target 9); update Radical")
     return f
 
 
@@ -566,7 +648,8 @@ def inside_lock(name="vita-device"):
 
 def console_lock_env(host):
     """The environment for lock.py run vita-device on host: Radical's binding of the host to its own lock file.
-    Exits for a host Radical's tools don't drive (192.168.1.151, a typo), before any lock is taken."""
+    Exits for a host Radical's tools don't drive (one the local config doesn't list, a typo), before any lock is
+    taken."""
     device = console_device()
     try:
         return device.wrapper_env(host)
@@ -830,8 +913,8 @@ def verify_schema(path, expected_version):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     ap.add_argument("--console", metavar="HOST",
-                    help="stage to this PS Vita console (its address; no default) instead of green, each part inside "
-                         "the console's lock")
+                    help="stage to this PS Vita console (its address; no default) instead of the Vita host, each "
+                         "part inside the console's lock")
     ap.add_argument("--only", choices=CONSOLE_PARTS, help=argparse.SUPPRESS)
     ap.add_argument("--game", help="the T2D install (default: the pack's game.install)")
     ap.add_argument("--schemas", type=Path, default=RADICAL / "work" / "typetrees")
@@ -856,11 +939,13 @@ def main(argv=None):
         sys.exit("--only is for --console")
     if a.probe and not (a.console and a.dry_run):
         sys.exit("--probe is for --console --dry-run")
-    # For --console outside the lock, refuse an unknown host (e.g. .151) before reading anything; then validate all
+    # For --console outside the lock, refuse an unknown host (one the local config doesn't list) before reading
+    # anything; then validate all
     # parts locally (game, schemas, texture pack, data files) before spawning the locked per-part uploads, so a bad
     # texture pack stops before data or schemas are uploaded and published.
     if a.console and not inside_lock():
         console_lock_env(a.console)
+    use_console_paths(a.console)
     try:
         pack = packs.load(REPO / "recovered", dict(os.environ, T2D_PORT=str(locate.port())))
         game = Path(a.game).resolve() if a.game else pack.install()
@@ -877,7 +962,7 @@ def main(argv=None):
     # Before anything is read or sent: no destination may replace another. The pack's destination is checked even
     # when it isn't staged this time, since it is still published beside the data.
     other_pack = texture_pack_remote(pack.vita.texture_pack)[0] if pack.vita.texture_pack else None
-    checked_disjoint([data_remote, SCHEMAS_DEST, other_pack])
+    checked_disjoint([data_remote, schemas_dest(), other_pack])
     pack_format = endpoint_format(pack_remote) if stage_pack else None
     if stage_pack and pack_format is None:
         sys.exit(f"the pack's vita.texture_pack {pack.vita.texture_pack} names no manifest format: its folder must be "
@@ -893,9 +978,9 @@ def main(argv=None):
     if "schemas" in parts:
         for v, s in zip(SCHEMAS, schemas):
             verify_schema(s, v)
-    # The pack is checked whole (its format, every page as the engine reads it) before anything is sent, to green or
-    # to a console (console_send publishes it with Radical's device.publish, and --keep prunes with device.prune, per
-    # folder: texture-pack-f8's versions are texture-pack-f8.v-..., apart from texture-pack's).
+    # The pack is checked whole (its format, every page as the engine reads it) before anything is sent, to the Vita
+    # host or to a console (console_send publishes it with Radical's device.publish, and --keep prunes with
+    # device.prune, per folder: texture-pack-f8's versions are texture-pack-f8.v-..., apart from texture-pack's).
     if stage_pack:
         files, want = texture_pack_files(a.texture_pack, pack_name, checked.build, pack_format)
     root = build.install_root(game)
@@ -926,7 +1011,7 @@ def main(argv=None):
         if "data" in parts:
             to(dfiles, data_remote, a.dry_run, a.force, keep=a.keep)
         if "schemas" in parts:
-            to([(s.resolve(), s.name) for s in schemas], SCHEMAS_DEST, a.dry_run, a.force, keep=a.keep)
+            to([(s.resolve(), s.name) for s in schemas], schemas_dest(), a.dry_run, a.force, keep=a.keep)
         if stage_pack:
             to(files, pack_remote, a.dry_run, a.force, expect=want, keep=a.keep)
     except Exception as e:

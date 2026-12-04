@@ -7,7 +7,7 @@ Radical (the engine, xob0t/radical) is found, first match wins:
      which this file once read instead, is a deprecated alias: taken with a warning when RADICAL_ROOT isn't set, and
      an error when the two name different checkouts;
   3. a checkout named "radical" next to this repo's checkout, or in a "projects" folder above it (this repo may be
-     a worktree under <home>/.t3/worktrees/t2d-radical/<name>, with the checkouts in <home>/.t3/projects).
+     a worktree kept outside the folder that holds the checkouts).
 Tools that run radical.exe require its build/radical.exe to exist (cmake -G Ninja -B build && cmake --build build).
 
 The T2D Vita port (t2d-no-fate-vita, MIT), read in place for its scene data: --vita-port, then T2D_PORT (T2D_VITA_PORT
