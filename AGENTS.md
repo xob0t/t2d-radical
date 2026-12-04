@@ -26,6 +26,7 @@ This is the T2D port on Radical. Radical, the engine, is `xob0t/radical` and is 
 
 - The repo is the private `xob0t/t2d-radical`, and its default branch is `main`.
 - Work in your own git worktree, on a branch named `<area>/<short-topic>`. Push it, and open a PR against `main` with `gh pr create`. In the PR, say what changed, how you verified it, and what's left. The orchestrator reviews and merges.
+- If a PR changes what is drawn and you already have before/after screenshots from verifying it, attach them to the PR with `gh pr create --attach <file>` or `gh pr edit <n> --attach <file>` (alt text after `#`, e.g. `--attach "after.png#TitleMenu after"`). Never commit screenshots to the branch. Don't take screenshots only for the PR.
 
 ## Content
 
