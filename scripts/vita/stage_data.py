@@ -625,7 +625,7 @@ def lock_tool():
     f = RADICAL / "tools" / "vita-console" / "lock.py"
     if not f.is_file():
         sys.exit(f"{RADICAL} has no tools/vita-console/lock.py: the console's and the Vita host's locks need "
-                 "Radical's own lock (vita_target 9); update Radical")
+                 "Radical's own lock (this port needs vita_target 10); update Radical")
     return f
 
 
