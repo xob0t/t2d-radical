@@ -26,18 +26,20 @@ The prebuilt Vita base (`eboot.bin`, title ID `TNFR00001`) is built with Radical
 
 Measured, not estimated. Each figure names the build it comes from.
 
-**PS Vita** (a retail console at stock clocks: CPU 444 MHz, GPU 222 MHz; level 1 played by an input script, 7,200 frames; Radical `main` of 2026-12-05, which the next release will carry):
+**PS Vita**, the v0.4.0 release build (dn2cpp; Radical `238c068`, port `98a3e4f`) on a retail console at stock clocks (CPU 444 MHz, GPU 222 MHz). An input script plays from the title into level 1: 4,000 frames, starting with an empty shader cache. Level 1 is frames 2,700–4,000.
 
 | | |
 |---|---|
-| Frame rate in level 1 | 60 fps: frame time p50 16.47 ms, p99 16.89 ms |
-| Audio | no dropouts (0 ms of output silence over the run); a sound starts at most 85 ms after the game asks for it, p99 64 ms |
-| Start-up | the first frame about 4 s after launch |
-| Memory in level 1 | C heap about 43–54 MiB, managed heap about 13 MiB, textures resident 32–43 MiB of a 64 MiB budget |
-| Level 1 → level 2 load | about 1 s |
-| Garbage collection | a pause of about 60 ms roughly every 30 s; an incremental collector in review brings the longest pause to 3.7 ms |
+| Frame rate in level 1 | 60 fps: frame time p50 16.47 ms, p99 16.90 ms |
+| Audio | no dropouts in level 1, and one 0.1 ms gap over the whole run (title, menus, cutscene and level 1); a sound starts at most 85 ms after the game asks for it (64 ms in level 1) |
+| Start-up | the first frame 6.4 s after launch, 1.4 s of it compiling shaders (first launch only); frame 100 at 14 s, after the game's 12 texture atlases are identified |
+| Memory in level 1 | C heap about 51–66 MiB, managed heap about 13 MiB, textures resident 52–55 MiB of a 64 MiB budget |
+| Scene cuts | one pause of about 0.75 s when Start skips the opening cutscene into level 1 (texture pages loaded at the cut) |
+| Garbage collection | a pause of about 60 ms roughly every 30 s (61 and 62 ms, 36 s apart, in this run); an incremental collector in review brings the longest pause to 3.7 ms |
 
-The current release, v0.3.0 (2026-12-03), predates the audio fixes above and can stutter in busy scenes. Known issue: one playtest hung while loading level 2 (the music kept playing); it hasn't been reproduced yet.
+Longer runs of the same audio fixes on Radical `main` before the release (level 1, 7,200 frames): 0 ms of output silence, frame time p50 16.47 ms and p99 16.89 ms, and level 1 → level 2 loading in about 1 s.
+
+The current release, v0.4.0 (2026-12-05), carries these audio fixes; v0.3.0 could stutter in busy scenes. Known issue: one playtest hung while loading level 2 (the music kept playing); it hasn't been reproduced yet.
 
 **PC** (x64, Direct3D 11, deterministic timing; 2026-11-29): all 19 levels play. A frame's own CPU work is about 1.4–1.6 ms (p50) and 3.7–3.8 ms (p99) in Desert Town and Cyberdyne HQ, with 30–50 draw calls a frame; see [docs/performance.md](docs/performance.md).
 
