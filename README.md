@@ -22,6 +22,25 @@ Build a ready-to-install PS Vita VPK from your own PC install of Terminator 2D: 
 
 The prebuilt Vita base (`eboot.bin`, title ID `TNFR00001`) is built with Radical's clean-room zero-Unity `dn2cpp` AOT runtime and open `vitasdk` — **no Unity `libil2cpp`, no `global-metadata.dat`, no Sony SDK, and no game files** are in this repo. GitHub Pages fetches and SHA-256/manifest-verifies `t2d-web-base.tar.gz` from [GitHub Releases](https://github.com/xob0t/t2d-radical/releases) at deploy time.
 
+## Performance
+
+Measured, not estimated. Each figure names the build it comes from.
+
+**PS Vita** (a retail console at stock clocks: CPU 444 MHz, GPU 222 MHz; level 1 played by an input script, 7,200 frames; Radical `main` of 2026-12-05, which the next release will carry):
+
+| | |
+|---|---|
+| Frame rate in level 1 | 60 fps: frame time p50 16.47 ms, p99 16.89 ms |
+| Audio | no dropouts (0 ms of output silence over the run); a sound starts at most 85 ms after the game asks for it, p99 64 ms |
+| Start-up | the first frame about 4 s after launch |
+| Memory in level 1 | C heap about 43–54 MiB, managed heap about 13 MiB, textures resident 32–43 MiB of a 64 MiB budget |
+| Level 1 → level 2 load | about 1 s |
+| Garbage collection | a pause of about 60 ms roughly every 30 s; an incremental collector in review brings the longest pause to 3.7 ms |
+
+The current release, v0.3.0 (2026-12-03), predates the audio fixes above and can stutter in busy scenes. Known issue: one playtest hung while loading level 2 (the music kept playing); it hasn't been reproduced yet.
+
+**PC** (x64, Direct3D 11, deterministic timing; 2026-11-29): all 19 levels play. A frame's own CPU work is about 1.4–1.6 ms (p50) and 3.7–3.8 ms (p99) in Desert Town and Cyberdyne HQ, with 30–50 draw calls a frame; see [docs/performance.md](docs/performance.md).
+
 ---
 
 ## What's in this repo
@@ -47,7 +66,7 @@ Nothing from the game is in this repo. The recovered pipeline, atlas repack, Vit
 If you only want to play on PS Vita, use the **[Browser VPK Builder](https://xob0t.github.io/t2d-radical/)** above — you do not need to build anything from source.
 
 To develop or rebuild `eboot.bin`, the recovered PC build, or a new Release base bundle, you need:
-- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must match the API versions this repo expects (`tools/api.json`: `pipeline` 4, `run_harness` 3, `vita_target` 9, `texture_pack` 8, `web_builder` 4, `port_helpers` 1), and `build/radical.exe` must be up to date with its sources (`ninja -n` clean). `scripts/locate.py` verifies this with Radical's own `tools/port_locate.py` and prints the checkout, revision, and versions; the recovered build records all three repos' revisions in `work/recovered/sources.json`.
+- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must match the API versions this repo expects (`tools/api.json`: `pipeline` 4, `run_harness` 3, `vita_target` 10, `texture_pack` 8, `web_builder` 4, `port_helpers` 1), and `build/radical.exe` must be up to date with its sources (`ninja -n` clean). `scripts/locate.py` verifies this with Radical's own `tools/port_locate.py` and prints the checkout, revision, and versions; the recovered build records all three repos' revisions in `work/recovered/sources.json`.
 - **The T2D Vita port** (`t2d-no-fate-vita`), for the recovered-IL toolchain only: next to this repo, or `T2D_PORT` (read-only). Provides the Rewind fork and 6000.0.60f1 signature library, the repair rules, Mono.Cecil 0.10.0-beta6, the UnityEngine reference assemblies and the scene data (`scenes.json`). The repair engine is Radical's copy (`tools/recovered/engine`). The Vita VPK is always built with `dn2cpp` (zero-Unity): Radical retired the `libil2cpp` Vita track.
 - **The game**: your own install of T2D (build `24040403`). Radical is store-agnostic and does not check Steam or any other store; `recovered/passes/Platform.cs` stubs Steamworks in the recovered build.
 
@@ -61,7 +80,7 @@ python -I scripts/vita/build.py --run --frames 2400 --seconds 300 --env RADICAL_
 python -I scripts/vita/stage_web.py --backend dn2cpp --bundle        # stage site + pack work/web-base/t2d-web-base.tar.gz (+ .sha256); add --serve to test locally
 ```
 
-The Pages workflow deploys the base release that `web/base-release.txt` names, not simply the newest one, so a base and the `web/` change that needs it go live together. Upload `t2d-web-base.tar.gz` and `t2d-web-base.tar.gz.sha256` to the next `web-base-vN` GitHub Release and name it in `web/base-release.txt`. If the new base needs a `web/` change that isn't on `main` yet, keep the release a draft until that change merges, then publish it. Publishing triggers the workflow, which verifies and deploys the pinned base.
+The Pages workflow deploys the base release that `web/base-release.txt` names, not simply the newest one, so a base and the `web/` change that needs it go live together. Releases use semantic versions, `vMAJOR.MINOR.PATCH` (pre-1.0 while the port is in early development: a minor bump for new features or fixes players notice, a patch bump for small fixes). Upload `t2d-web-base.tar.gz` and `t2d-web-base.tar.gz.sha256` to the next `vX.Y.Z` GitHub Release and name it in `web/base-release.txt`. Write release notes for players: what changed, what's known not to work, and how to install; keep build hashes and revisions in a short "Build details" section at the end. If the new base needs a `web/` change that isn't on `main` yet, keep the release a draft until that change merges, then publish it. Publishing triggers the workflow, which verifies and deploys the pinned base.
 
 ### PC (shipped and recovered builds)
 

@@ -175,11 +175,11 @@ class Locate(unittest.TestCase):
             self.assertEqual(locate.port_env(), (str(b), "T2D_VITA_PORT"))
 
     def test_pages_deploys_the_pinned_web_base(self):
-        """web/app.js requires the base's cg/ (web-base-v3 on): the Pages workflow deploys the base release
+        """web/app.js requires the base's cg/ (v0.3.0 on): the Pages workflow deploys the base release
         web/base-release.txt names, not the newest release, so an older or not-yet-matching base isn't deployed."""
         tag = (REPO / "web" / "base-release.txt").read_text(encoding="utf-8").strip()
-        self.assertRegex(tag, r"^web-base-v[0-9]+$")
-        self.assertGreaterEqual(int(tag.rsplit("v", 1)[1]), 3)
+        self.assertRegex(tag, r"^v[0-9]+\.[0-9]+\.[0-9]+$")
+        self.assertGreaterEqual(tuple(int(x) for x in tag[1:].split(".")), (0, 3, 0))
         workflow = (REPO / ".github" / "workflows" / "web-builder.yml").read_text(encoding="utf-8")
         self.assertIn("web/base-release.txt", workflow)
         self.assertNotIn("[0].tag_name", workflow)

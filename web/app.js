@@ -340,10 +340,10 @@ async function loadPinnedBaseManifest() {
   // as it is, where the base's radical-game.txt names them (cg_programs app0:/cg/cg-programs.txt).
   const cgEntries = Object.keys(files).filter((p) => p.startsWith('cg/')).sort().map((p) => [p, p]);
   if (!files['cg/cg-programs.txt']) {
-    // A base exported before T2D's Cg programs left Radical (web-base-v2 and older): its eboot.bin still has them
+    // A base exported before T2D's Cg programs left Radical (v0.2.0 and older): its eboot.bin still has them
     // built in, and this builder would pack a VPK the base can't describe. web/base-release.txt names the base it needs.
     throw new Error('This site\'s Vita base is too old for this builder: base/base-manifest.json has no ' +
-      'cg/cg-programs.txt (T2D\'s shader programs), which bases from web-base-v3 on carry. The site was deployed ' +
+      'cg/cg-programs.txt (T2D\'s shader programs), which bases from v0.3.0 on carry. The site was deployed ' +
       'with an older base release than web/base-release.txt names; redeploy it (or, locally, run ' +
       'python -I scripts/vita/stage_web.py again).');
   }

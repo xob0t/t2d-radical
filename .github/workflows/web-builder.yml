@@ -97,15 +97,15 @@ jobs:
         run: |
           set -euo pipefail
           # The base this commit's web/ is written for: web/base-release.txt, changed in the same commit as a web/
-          # change that needs a new base (web-base-v3 carries cg/, which web/app.js requires). Not the newest release:
+          # change that needs a new base (v0.3.0 and later carry cg/, which web/app.js requires). Not the newest release:
           # a base published before its web/ change lands must not be deployed with the old web/. A release event
           # redeploys the pinned base; the workflow_dispatch input overrides it.
           TAG="$INPUT_TAG"
           if [ -z "$TAG" ]; then
             TAG=$(tr -d '[:space:]' < t2d-radical/web/base-release.txt)
           fi
-          if ! printf '%s' "$TAG" | grep -Eq '^web-base-v[0-9]+$'; then
-            echo "::error::web/base-release.txt names '$TAG', not a web-base-vN tag"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::web/base-release.txt names '$TAG', not a vMAJOR.MINOR.PATCH release tag"
             exit 1
           fi
           if [ "$EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "$TAG" ]; then
