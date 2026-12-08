@@ -204,6 +204,8 @@ def build(a, rest):
         vpk_extra = []
         if livearea_dir is not None:
             vpk_extra += ["--vita-livearea", str(livearea_dir)]
+        elif getattr(a, "no_livearea", False) and not _has_opt(rest, "vita-livearea"):
+            vpk_extra += ["--no-livearea"]
         if trophy_trp is not None:
             vpk_extra += ["--vita-trophy", f"{TROPHY_COMM_ID}={trophy_trp}"]
         vpk_rest = _strip_opt(rest, "rewind-output") if pre_vpk else rest
@@ -211,7 +213,8 @@ def build(a, rest):
         if rc != 0:
             sys.exit(rc)
     else:
-        cmd = base_cmd + list(a.stages) + rest
+        extra = ["--no-livearea"] if (getattr(a, "no_livearea", False) and not _has_opt(rest, "vita-livearea")) else []
+        cmd = base_cmd + extra + list(a.stages) + rest
         rc = subprocess.run(cmd).returncode
         if rc != 0:
             sys.exit(rc)

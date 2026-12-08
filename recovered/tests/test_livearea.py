@@ -157,8 +157,8 @@ class T2DLiveAreaComposeAndPackTest(unittest.TestCase):
         self.cfg = t2d_livearea.load_config(self.cfg_path)
 
     def test_sizes_formats_determinism_and_format_rejections(self):
-        files_a = t2d_livearea.make_livearea_files({}, store_art=self.synth_bytes, log=None, config=self.cfg)
-        files_b = t2d_livearea.make_livearea_files({}, store_art=self.synth_bytes, log=None, config=self.cfg)
+        files_a = t2d_livearea.make_livearea_files({}, store_art=self.synth_bytes, log=None)
+        files_b = t2d_livearea.make_livearea_files({}, store_art=self.synth_bytes, log=None)
 
         self.assertEqual(set(files_a), {"icon0.png", "bg0.png", "startup.png", "pic0.png", "template.xml"})
         for name in sorted(files_a):
@@ -265,6 +265,21 @@ class T2DLiveAreaComposeAndPackTest(unittest.TestCase):
 
 
 class T2DWrapperLiveAreaTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="t2d-wrap-la-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.synth_bytes = {
+            "library.jpg": _make_jpeg_bytes((600, 900), (80, 20, 35)),
+            "hero_2x.jpg": _make_jpeg_bytes((3840, 1240), (35, 18, 50)),
+            "logo_2x.png": _make_logo_png_bytes((1280, 720)),
+        }
+        base = json.loads(t2d_livearea.DEFAULT_CONFIG.read_text(encoding="utf-8"))
+        for local_name, payload in self.synth_bytes.items():
+            remote_name = base["sources"][local_name][0]
+            base["sources"][local_name] = [remote_name, hashlib.sha256(payload).hexdigest()]
+        self.cfg_path = self.tmp / "livearea.json"
+        self.cfg_path.write_text(json.dumps(base), encoding="utf-8")
+
     def test_want_livearea_defaults_on_for_armv7_vpk(self):
         self.assertTrue(build.want_livearea(["--arch", "armv7"]))
         self.assertTrue(build.want_livearea(["--arch=armv7", "vpk"]))
@@ -272,23 +287,88 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
         self.assertFalse(build.want_livearea(["--arch", "armv7", "link"]))
         self.assertFalse(build.want_livearea(["--arch", "armv7", "--no-livearea", "vpk"]))
         self.assertFalse(build.want_livearea(["--arch", "armv7", "--vita-livearea", "C:/custom", "vpk"]))
+        self.assertFalse(build.want_livearea(["--arch", "armv7", "--help"]))
+        self.assertFalse(build.want_livearea(["--arch", "armv7", "-h"]))
+        self.assertFalse(build.want_livearea(["--arch", "armv7", "--api-version"]))
         self.assertFalse(build.want_livearea(["--arch", "x64"]))
 
-    def test_main_generates_and_forwards_livearea_for_vpk(self):
+    def test_informational_flags_skip_livearea_generation(self):
+        for flag in ("--help", "-h", "--api-version"):
+            with self.subTest(flag=flag):
+                calls = []
+                with mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")) as loc, \
+                        mock.patch.object(build.locate, "port", return_value=Path("C:/port")), \
+                        mock.patch.object(build.locate, "sources", return_value={}), \
+                        mock.patch.object(build, "export_livearea") as exp_la, \
+                        mock.patch.object(build.subprocess, "run",
+                                          side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+                    with self.assertRaises(SystemExit) as e:
+                        build.main(["--arch", "armv7", flag])
+                self.assertEqual(e.exception.code, 0)
+                loc.assert_called_once_with(needs=("pipeline", "vita_target"), exe=False)
+                exp_la.assert_not_called()
+                self.assertNotIn("--vita-livearea", calls[0])
+                self.assertIn(flag, calls[0])
+
+    def test_main_uses_verified_cache_offline_without_network(self):
+        cache_dir = self.tmp / "store"
+        cache_dir.mkdir()
+        for name, payload in self.synth_bytes.items():
+            (cache_dir / name).write_bytes(payload)
+        out_dir = self.tmp / "livearea-out"
         calls = []
-        with mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")) as loc, \
+        radical_root = Path(livearea.__file__).resolve().parents[2]
+        with mock.patch.object(t2d_livearea, "DEFAULT_CONFIG", self.cfg_path), \
+                mock.patch.object(t2d_livearea, "DEFAULT_STORE_DIR", cache_dir), \
+                mock.patch.object(build, "LIVEAREA_DIR", out_dir), \
+                mock.patch.object(t2d_livearea.urllib.request, "urlopen",
+                                  side_effect=AssertionError("network access must not happen on cache hit")), \
+                mock.patch.object(build.locate, "radical", return_value=radical_root) as loc, \
                 mock.patch.object(build.locate, "port", return_value=Path("C:/port")), \
                 mock.patch.object(build.locate, "sources", return_value={}), \
-                mock.patch.object(build, "export_livearea", return_value=build.LIVEAREA_DIR) as exp_la, \
                 mock.patch.object(build.subprocess, "run",
                                   side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
             with self.assertRaises(SystemExit) as e:
                 build.main(["--arch", "armv7", "vpk"])
         self.assertEqual(e.exception.code, 0)
         loc.assert_called_once_with(needs=("pipeline", "vita_target", "web_builder"), exe=False)
-        exp_la.assert_called_once_with(Path("C:/rad"))
         self.assertIn("--vita-livearea", calls[0])
-        self.assertEqual(calls[0][calls[0].index("--vita-livearea") + 1], str(build.LIVEAREA_DIR))
+        self.assertEqual(calls[0][calls[0].index("--vita-livearea") + 1], str(out_dir))
+        self.assertEqual(len(livearea.validate_livearea(livearea.collect_livearea_dir(out_dir))), 5)
+
+    def test_main_cold_cache_offline_fails_closed_naming_no_livearea(self):
+        cold_cache = self.tmp / "cold-store"
+        out_dir = self.tmp / "cold-out"
+        radical_root = Path(livearea.__file__).resolve().parents[2]
+        with mock.patch.object(t2d_livearea, "DEFAULT_CONFIG", self.cfg_path), \
+                mock.patch.object(t2d_livearea, "DEFAULT_STORE_DIR", cold_cache), \
+                mock.patch.object(build, "LIVEAREA_DIR", out_dir), \
+                mock.patch.object(t2d_livearea.urllib.request, "urlopen",
+                                  side_effect=urllib.error.URLError("offline")), \
+                mock.patch.object(build.locate, "radical", return_value=radical_root), \
+                mock.patch.object(build.subprocess, "run",
+                                  side_effect=AssertionError("must fail closed before running build")):
+            with self.assertRaises(SystemExit) as e:
+                build.main(["--arch", "armv7", "vpk"])
+        msg = str(e.exception.code)
+        self.assertIn("--no-livearea", msg)
+        self.assertIn("livearea:", msg)
+
+    def test_main_no_livearea_opts_out_offline(self):
+        calls = []
+        with mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")) as loc, \
+                mock.patch.object(build.locate, "port", return_value=Path("C:/port")), \
+                mock.patch.object(build.locate, "sources", return_value={}), \
+                mock.patch.object(build, "export_livearea") as exp_la, \
+                mock.patch.object(build.subprocess, "run",
+                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            with self.assertRaises(SystemExit) as e:
+                build.main(["--arch", "armv7", "--no-livearea", "vpk"])
+        self.assertEqual(e.exception.code, 0)
+        loc.assert_called_once_with(needs=("pipeline", "vita_target"), exe=False)
+        exp_la.assert_not_called()
+        self.assertNotIn("--vita-livearea", calls[0])
+        self.assertNotIn("--no-livearea", calls[0])
 
 
 if __name__ == "__main__":

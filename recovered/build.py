@@ -32,6 +32,7 @@ import locate  # noqa: E402
 RESERVED = ("pack", "work")
 LIVEAREA_DIR = locate.WORK / "livearea"
 KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
+_INFO_FLAGS = frozenset({"-h", "--help", "--api-version"})
 _VALUE_OPTS = frozenset({
     "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
     "--rewind", "--signatures", "--engine", "--cecil", "--unity", "--rewind-output",
@@ -80,6 +81,9 @@ def _stages_in(args):
 
 def want_livearea(args):
     """Whether this invocation should auto-generate and inject PS Vita LiveArea art."""
+    head = _head(args)
+    if any(a in _INFO_FLAGS for a in head):
+        return False
     if not _is_armv7(args):
         return False
     if _has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"):
@@ -88,14 +92,18 @@ def want_livearea(args):
     return (not stages) or ("vpk" in stages)
 
 
-def export_livearea(radical_root, out_dir=LIVEAREA_DIR, *, force=False):
+def export_livearea(radical_root, out_dir=None, *, force=False):
     """Generates verified PS Vita LiveArea art in `out_dir` from `recovered/livearea.json`."""
     for p in (str(Path(radical_root) / "tools" / "web-builder"), str(HERE.parent / "tools")):
         if p not in sys.path:
             sys.path.insert(0, p)
     import t2d_livearea  # noqa: E402
-    t2d_livearea.build_livearea(out_dir=Path(out_dir), force=force)
-    return Path(out_dir)
+    dst = Path(LIVEAREA_DIR if out_dir is None else out_dir)
+    try:
+        t2d_livearea.build_livearea(out_dir=dst, force=force)
+    except (RuntimeError, ValueError, OSError) as exc:
+        sys.exit(f"livearea: {exc}; pass --no-livearea to build without LiveArea art")
+    return dst
 
 
 def reserved(args):
@@ -123,13 +131,6 @@ def main(argv=None):
     bad = reserved(args)
     if bad:
         sys.exit(f"{', '.join(bad)}: --pack and --work are set by this wrapper (recovered/, work/)")
-    if "--export-livearea" in _head(args):
-        args = _strip_flag(args, "export-livearea")
-        radical = locate.radical(needs=("web_builder", "port_helpers"), exe=False)
-        out_dir = export_livearea(radical)
-        print(f"exported LiveArea art: {out_dir}")
-        if not args:
-            return
     do_livearea = want_livearea(args)
     args = _strip_flag(args, "no-livearea")
     # vita_target too: the game pack names vita.cg_programs (vita_target 8), which an older Radical's pack loader refuses
