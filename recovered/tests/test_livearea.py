@@ -1,7 +1,13 @@
-"""Tests for T2D's declarative PS Vita LiveArea recipe (`recovered/livearea.json`), standalone generator
-(`tools/t2d_livearea.py`), and `recovered/build.py` LiveArea default wiring.
+"""Tests for T2D's PS Vita LiveArea generator (`tools/t2d_livearea.py`), Steam store art recipe
+(`recovered/livearea.json`), and `recovered/build.py` LiveArea default wiring.
 
-Uses synthetic in-memory images and mock HTTP responses: no network access or game install is needed.
+Covers:
+  - `icon0.png` (128x128 bubble) extracted from T2D's own game assets (`IMAGE_HIGH_T800_ARRAY_3`),
+  - `bg0.png`, `startup.png`, and `pic0.png` generated from the SHA-256-pinned Steam store recipe,
+  - offline cache reuse and fail-closed error naming `--no-livearea`.
+
+Uses synthetic in-memory images, synthetic SerializedFile texture packs, and mock HTTP responses:
+no network access or game install is needed.
 """
 
 import hashlib
@@ -19,11 +25,13 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "tools"))
+sys.path.insert(0, str(REPO / "tools" / "atlas-repack"))
 
 import locate  # noqa: E402
 locate.radical_tools("web-builder", exe=False, needs=("web_builder",))
@@ -47,14 +55,88 @@ def _make_jpeg_bytes(size, base_rgb):
     return buf.getvalue()
 
 
-def _make_logo_png_bytes(size=(1280, 720)):
+def _make_logo_png_bytes(size=(1280, 720), accent=(220, 20, 40, 255)):
     im = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(im)
     draw.rectangle([100, 260, size[0] - 100, 460], fill=(245, 245, 245, 255))
-    draw.line([(60, 360), (size[0] - 60, 360)], fill=(220, 20, 40, 255), width=16)
+    draw.line([(60, 360), (size[0] - 60, 360)], fill=accent, width=16)
     buf = io.BytesIO()
     im.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _make_t800_sprite(fill_rgba=(20, 220, 110, 255)):
+    im = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(im)
+    draw.ellipse([24, 8, 104, 88], fill=fill_rgba)
+    draw.rectangle([42, 34, 54, 46], fill=(255, 20, 20, 255))
+    draw.rectangle([74, 34, 86, 46], fill=(255, 20, 20, 255))
+    return im
+
+
+def _make_serialized_text_assets(assets):
+    """Builds a minimal Unity SerializedFile v22 containing TextAsset (class 49) blobs."""
+    obj_blobs = []
+    for name, blob in assets:
+        nb = name.encode("utf-8")
+        pad_n = (-len(nb)) & 3
+        pad_b = (-len(blob)) & 3
+        obj = struct.pack("<i", len(nb)) + nb + b"\0" * pad_n + struct.pack("<i", len(blob)) + blob + b"\0" * pad_b
+        obj_blobs.append(obj)
+
+    meta = bytearray()
+    meta += b"6000.0.60f1\0"
+    meta += struct.pack("<i", 19)
+    meta += b"\0"
+    meta += struct.pack("<i", 1)
+    meta += struct.pack("<i", 49) + b"\0" + struct.pack("<H", 0xFFFF) + b"\0" * 16
+    meta += struct.pack("<i", len(obj_blobs))
+    offset = 0
+    for idx, obj in enumerate(obj_blobs, start=1):
+        while len(meta) & 3:
+            meta += b"\0"
+        meta += struct.pack("<qQIi", idx, offset, len(obj), 0)
+        offset += len(obj)
+
+    data_offset = 48 + len(meta)
+    data = b"".join(obj_blobs)
+    file_size = data_offset + len(data)
+    head = bytearray(48)
+    struct.pack_into(">I", head, 8, 22)
+    head[16] = 0
+    struct.pack_into(">IQQ", head, 20, len(meta), file_size, data_offset)
+    return bytes(head) + bytes(meta) + data
+
+
+def _make_game_resources_fixture(tmp_dir, fill_rgba=(20, 220, 110, 255)):
+    """Creates a synthetic resources.assets + frametable containing IMAGE_HIGH_T800_ARRAY_3."""
+    pack_size = 256
+    atlas = Image.new("RGBA", (pack_size, pack_size), (0, 0, 0, 0))
+    sprite = _make_t800_sprite(fill_rgba)
+    # Unity UV y=0 is at the bottom of the atlas (top = pack_size - y - h).
+    atlas.paste(sprite, (16, pack_size - 16 - sprite.height))
+    buf = io.BytesIO()
+    atlas.save(buf, format="PNG")
+    res_path = tmp_dir / "resources.assets"
+    res_path.write_bytes(_make_serialized_text_assets([("TexturePack0", buf.getvalue())]))
+    table = {
+        "rows": 1,
+        "pack_size": pack_size,
+        "constants": {"IMAGE_HIGH_T800_ARRAY_3": 0},
+        "images": [{
+            "row": 0,
+            "id": 1,
+            "name": "IMAGE_HIGH_T800_ARRAY_3",
+            "width": sprite.width,
+            "height": sprite.height,
+            "sfw": sprite.width,
+            "sfh": sprite.height,
+            "frames": [{"pack": 0, "x": 16, "y": 16, "w": sprite.width, "h": sprite.height, "ox": 0, "oy": 0}],
+        }],
+        "gaps": {},
+        "problems": [],
+    }
+    return res_path, table, sprite
 
 
 def _make_sfo(entries):
@@ -104,11 +186,12 @@ class _FakeResponse:
 
 
 class T2DLiveAreaConfigTest(unittest.TestCase):
-    def test_shipped_config_is_valid(self):
+    def test_shipped_config_is_valid_and_has_no_steam_icon_crop(self):
         cfg = t2d_livearea.load_config()
         self.assertEqual(cfg["steam_app_id"], 1718460)
-        self.assertEqual(set(cfg["sources"]), {"library.jpg", "hero_2x.jpg", "logo_2x.png"})
-        self.assertEqual(cfg["crops"]["icon_crop"], (195, 225, 435, 465))
+        self.assertEqual(set(cfg["sources"]), {"hero_2x.jpg", "logo_2x.png"})
+        self.assertNotIn("library.jpg", cfg["sources"])
+        self.assertNotIn("icon_crop", cfg["crops"])
         self.assertEqual(cfg["crops"]["hero_centre"], 1940)
         self.assertEqual(cfg["crops"]["gate_logo_width"], 256)
         self.assertEqual(cfg["crops"]["pic_logo_width"], 620)
@@ -126,10 +209,9 @@ class T2DLiveAreaConfigTest(unittest.TestCase):
 
         bad_cases = [
             {"steam_app_id": "1718460"},
-            {"sources": {"library.jpg": ["library_600x900_2x.jpg", "not-hex"]}},
+            {"sources": {"hero_2x.jpg": ["library_hero_2x.jpg", "not-hex"]}},
             {"sources": {"../escape.jpg": ["x.jpg", "a" * 64]}},
-            {"sources": {"library.jpg": ["library_600x900_2x.jpg", "a" * 64]}},
-            {"crops": {**base["crops"], "icon_crop": [100, 0, 50, 50]}},
+            {"sources": {"hero_2x.jpg": ["library_hero_2x.jpg", "a" * 64]}},
             {"crops": {**base["crops"], "hero_centre": 0}},
         ]
         for patch in bad_cases:
@@ -144,7 +226,6 @@ class T2DLiveAreaComposeAndPackTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="t2d-la-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.synth_bytes = {
-            "library.jpg": _make_jpeg_bytes((600, 900), (80, 20, 35)),
             "hero_2x.jpg": _make_jpeg_bytes((3840, 1240), (35, 18, 50)),
             "logo_2x.png": _make_logo_png_bytes((1280, 720)),
         }
@@ -155,14 +236,38 @@ class T2DLiveAreaComposeAndPackTest(unittest.TestCase):
         self.cfg_path = self.tmp / "livearea.json"
         self.cfg_path.write_text(json.dumps(base), encoding="utf-8")
         self.cfg = t2d_livearea.load_config(self.cfg_path)
+        self.res_assets, self.table, self.t800_sprite = _make_game_resources_fixture(self.tmp)
 
-    def test_sizes_formats_determinism_and_format_rejections(self):
-        files_a = t2d_livearea.make_livearea_files({}, store_art=self.synth_bytes, log=None)
-        files_b = t2d_livearea.make_livearea_files({}, store_art=self.synth_bytes, log=None)
+    def test_icon_from_game_assets_and_other_three_from_steam_pins(self):
+        sprites_a = {"IMAGE_HIGH_T800_ARRAY_3": self.t800_sprite}
+        sprites_b = {"IMAGE_HIGH_T800_ARRAY_3": _make_t800_sprite((20, 120, 230, 255))}
+        alt_store = {
+            "hero_2x.jpg": _make_jpeg_bytes((3840, 1240), (95, 45, 20)),
+            "logo_2x.png": _make_logo_png_bytes((1280, 720), accent=(20, 180, 240, 255)),
+        }
+
+        files_a = t2d_livearea.make_livearea_files(sprites_a, store_art=self.synth_bytes, log=None)
+        files_a2 = t2d_livearea.make_livearea_files(sprites_a, store_art=self.synth_bytes, log=None)
+        files_alt_bubble = t2d_livearea.make_livearea_files(sprites_b, store_art=self.synth_bytes, log=None)
+        files_alt_steam = t2d_livearea.make_livearea_files(sprites_a, store_art=alt_store, log=None)
 
         self.assertEqual(set(files_a), {"icon0.png", "bg0.png", "startup.png", "pic0.png", "template.xml"})
         for name in sorted(files_a):
-            self.assertEqual(files_a[name], files_b[name], f"{name} output is not deterministic")
+            self.assertEqual(files_a[name], files_a2[name], f"{name} output is not deterministic")
+
+        # Changing the game bubble sprite changes ONLY icon0.png; Steam-sourced bg0/startup/pic0 are untouched.
+        self.assertNotEqual(files_a["icon0.png"], files_alt_bubble["icon0.png"])
+        for name in ("bg0.png", "startup.png", "pic0.png"):
+            self.assertEqual(files_a[name], files_alt_bubble[name], name)
+
+        # Changing the Steam hero/logo changes bg0/startup/pic0 while game-sourced icon0.png is untouched.
+        self.assertEqual(files_a["icon0.png"], files_alt_steam["icon0.png"])
+        for name in ("bg0.png", "startup.png", "pic0.png"):
+            self.assertNotEqual(files_a[name], files_alt_steam[name], name)
+
+        # Missing game bubble sprite fails closed instead of using Steam art or a blank fill.
+        with self.assertRaisesRegex(ValueError, "IMAGE_HIGH_T800_ARRAY_3"):
+            t2d_livearea.make_livearea_files({}, store_art=self.synth_bytes, log=None)
 
         expected = {
             "icon0.png": ((128, 128), False),
@@ -206,19 +311,27 @@ class T2DLiveAreaComposeAndPackTest(unittest.TestCase):
 
         out_dir = self.tmp / "livearea"
         store_dir = self.tmp / "store"
-        t2d_livearea.build_livearea(
+        files = t2d_livearea.build_livearea(
             out_dir=out_dir,
+            resources_assets_path=self.res_assets,
+            table=self.table,
             config_path=self.cfg_path,
             store_dir=store_dir,
             log=None,
             opener=fake_opener,
         )
-        self.assertEqual(len(seen), 4)  # 3 downloads + 1 fallback retry
+        self.assertEqual(len(seen), 3)  # 2 downloads + 1 fallback retry (no library.jpg fetch)
+        expected_icon = t2d_livearea.make_livearea_files(
+            {"IMAGE_HIGH_T800_ARRAY_3": self.t800_sprite}, store_art=self.synth_bytes, log=None
+        )["icon0.png"]
+        self.assertEqual(files["icon0.png"], expected_icon)
 
         # Second build reuses verified cache with zero network requests.
         seen.clear()
         t2d_livearea.build_livearea(
             out_dir=out_dir,
+            resources_assets_path=self.res_assets,
+            table=self.table,
             config_path=self.cfg_path,
             store_dir=store_dir,
             log=None,
@@ -230,6 +343,8 @@ class T2DLiveAreaComposeAndPackTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             t2d_livearea.build_livearea(
                 out_dir=self.tmp / "bad-out",
+                resources_assets_path=self.res_assets,
+                table=self.table,
                 config_path=self.cfg_path,
                 store_dir=self.tmp / "bad-store",
                 log=None,
@@ -269,7 +384,6 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="t2d-wrap-la-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.synth_bytes = {
-            "library.jpg": _make_jpeg_bytes((600, 900), (80, 20, 35)),
             "hero_2x.jpg": _make_jpeg_bytes((3840, 1240), (35, 18, 50)),
             "logo_2x.png": _make_logo_png_bytes((1280, 720)),
         }
@@ -279,12 +393,14 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
             base["sources"][local_name] = [remote_name, hashlib.sha256(payload).hexdigest()]
         self.cfg_path = self.tmp / "livearea.json"
         self.cfg_path.write_text(json.dumps(base), encoding="utf-8")
+        self.res_assets, self.table, self.t800_sprite = _make_game_resources_fixture(self.tmp)
 
     def test_want_livearea_defaults_on_for_armv7_vpk(self):
         self.assertTrue(build.want_livearea(["--arch", "armv7"]))
         self.assertTrue(build.want_livearea(["--arch=armv7", "vpk"]))
         self.assertTrue(build.want_livearea(["--arch", "armv7", "package", "vpk"]))
         self.assertFalse(build.want_livearea(["--arch", "armv7", "link"]))
+        self.assertFalse(build.want_livearea(["--arch", "armv7", "tools", "vpk"]))
         self.assertFalse(build.want_livearea(["--arch", "armv7", "--no-livearea", "vpk"]))
         self.assertFalse(build.want_livearea(["--arch", "armv7", "--vita-livearea", "C:/custom", "vpk"]))
         self.assertFalse(build.want_livearea(["--arch", "armv7", "--help"]))
@@ -310,7 +426,7 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
                 self.assertNotIn("--vita-livearea", calls[0])
                 self.assertIn(flag, calls[0])
 
-    def test_main_uses_verified_cache_offline_without_network(self):
+    def test_main_uses_game_bubble_and_verified_cache_offline_without_network(self):
         cache_dir = self.tmp / "store"
         cache_dir.mkdir()
         for name, payload in self.synth_bytes.items():
@@ -320,6 +436,8 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
         radical_root = Path(livearea.__file__).resolve().parents[2]
         with mock.patch.object(t2d_livearea, "DEFAULT_CONFIG", self.cfg_path), \
                 mock.patch.object(t2d_livearea, "DEFAULT_STORE_DIR", cache_dir), \
+                mock.patch.object(t2d_livearea, "_extract_game_bubble_sprites",
+                                  return_value={"IMAGE_HIGH_T800_ARRAY_3": self.t800_sprite}) as ext, \
                 mock.patch.object(build, "LIVEAREA_DIR", out_dir), \
                 mock.patch.object(t2d_livearea.urllib.request, "urlopen",
                                   side_effect=AssertionError("network access must not happen on cache hit")), \
@@ -329,12 +447,41 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
                 mock.patch.object(build.subprocess, "run",
                                   side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
             with self.assertRaises(SystemExit) as e:
-                build.main(["--arch", "armv7", "vpk"])
+                build.main(["--arch", "armv7", "--game", "C:/t2d", "vpk"])
         self.assertEqual(e.exception.code, 0)
         loc.assert_called_once_with(needs=("pipeline", "vita_target", "web_builder"), exe=False)
+        ext.assert_called_once()
+        self.assertEqual(ext.call_args.kwargs["game_dir"], "C:/t2d")
         self.assertIn("--vita-livearea", calls[0])
         self.assertEqual(calls[0][calls[0].index("--vita-livearea") + 1], str(out_dir))
         self.assertEqual(len(livearea.validate_livearea(livearea.collect_livearea_dir(out_dir))), 5)
+        # Verify the written icon0 matches the game sprite and bg0/startup/pic0 match the Steam cache.
+        expected = t2d_livearea.make_livearea_files(
+            {"IMAGE_HIGH_T800_ARRAY_3": self.t800_sprite}, store_art=self.synth_bytes, log=None
+        )
+        for fname in ("icon0.png", "bg0.png", "startup.png", "pic0.png"):
+            self.assertEqual((out_dir / fname).read_bytes(), expected[fname], fname)
+
+    def test_main_splits_pre_vpk_stages_before_extracting_game_bubble(self):
+        calls = []
+        with mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")), \
+                mock.patch.object(build.locate, "port", return_value=Path("C:/port")), \
+                mock.patch.object(build.locate, "sources", return_value={}), \
+                mock.patch.object(build, "export_livearea", return_value=self.tmp / "la") as exp_la, \
+                mock.patch.object(build.subprocess, "run",
+                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            with self.assertRaises(SystemExit) as e:
+                build.main(["--arch", "armv7", "--game", "C:/t2d", "--rewind-output", "C:/prev"])
+        self.assertEqual(e.exception.code, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("recover", calls[0])
+        self.assertNotIn("vpk", calls[0])
+        self.assertIn("--rewind-output", calls[0])
+        exp_la.assert_called_once_with(Path("C:/rad"), game_dir="C:/t2d")
+        self.assertIn("vpk", calls[1])
+        self.assertNotIn("--rewind-output", calls[1])
+        self.assertIn("--vita-livearea", calls[1])
+        self.assertEqual(calls[1][calls[1].index("--vita-livearea") + 1], str(self.tmp / "la"))
 
     def test_main_cold_cache_offline_fails_closed_naming_no_livearea(self):
         cold_cache = self.tmp / "cold-store"
@@ -342,10 +489,14 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
         radical_root = Path(livearea.__file__).resolve().parents[2]
         with mock.patch.object(t2d_livearea, "DEFAULT_CONFIG", self.cfg_path), \
                 mock.patch.object(t2d_livearea, "DEFAULT_STORE_DIR", cold_cache), \
+                mock.patch.object(t2d_livearea, "_extract_game_bubble_sprites",
+                                  return_value={"IMAGE_HIGH_T800_ARRAY_3": self.t800_sprite}), \
                 mock.patch.object(build, "LIVEAREA_DIR", out_dir), \
                 mock.patch.object(t2d_livearea.urllib.request, "urlopen",
                                   side_effect=urllib.error.URLError("offline")), \
                 mock.patch.object(build.locate, "radical", return_value=radical_root), \
+                mock.patch.object(build.locate, "port", return_value=Path("C:/port")), \
+                mock.patch.object(build.locate, "sources", return_value={}), \
                 mock.patch.object(build.subprocess, "run",
                                   side_effect=AssertionError("must fail closed before running build")):
             with self.assertRaises(SystemExit) as e:

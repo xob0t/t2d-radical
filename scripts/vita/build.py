@@ -163,9 +163,12 @@ def generate_vita_assets(radical, game_dir, *, want_livearea=True, want_trophies
     livearea_out = None
     trophy_out = None
     if want_livearea:
-        t2d_livearea.build_livearea_from_resources(
-            res_assets, table, out_dir=LIVEAREA_DIR, text_assets=text_assets
-        )
+        try:
+            t2d_livearea.build_livearea_from_resources(
+                res_assets, table, out_dir=LIVEAREA_DIR, text_assets=text_assets, strict_store=True
+            )
+        except (RuntimeError, ValueError, OSError) as exc:
+            sys.exit(f"livearea: {exc}; pass --no-livearea to build without LiveArea art")
         livearea_out = LIVEAREA_DIR
     if want_trophies:
         t2d_trophies.build_trophies_from_resources(

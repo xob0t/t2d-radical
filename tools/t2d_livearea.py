@@ -2,17 +2,18 @@
 # (MIT, (c) 2026 xob0t).
 """Shared Pyodide + CLI PS Vita LiveArea art generator for Terminator 2D: NO FATE.
 
-Reads T2D's SHA-256-pinned Steam store art recipe from `recovered/livearea.json` (with embedded defaults for
-Pyodide browser builds), composes the four PS Vita LiveArea images (using Steam store hero/logo + T-800 game
-bubble when `resources.assets` is available, or the pinned Steam `library.jpg` crop standalone), and validates
-every output against Radical's `livearea.validate_livearea()` (8-bit indexed PNGs, exact Vita dimensions,
-no tRNS on opaque images, valid a1 template.xml).
+Composes the 128x128 PS Vita bubble (`icon0.png`) from T2D's own in-game T-800 sprite (`IMAGE_HIGH_T800_ARRAY_3`
+in `resources.assets`), composes `bg0.png`, `startup.png`, and `pic0.png` from T2D's SHA-256-pinned Steam store
+art recipe in `recovered/livearea.json` (with embedded defaults for Pyodide browser builds and an in-game title
+fallback when Pyodide runs offline), and validates every output against Radical's `livearea.validate_livearea()`
+(8-bit indexed PNGs, exact Vita dimensions, no tRNS on opaque images, valid a1 template.xml).
 
-    python -I tools/t2d_livearea.py [--out work/livearea] [--store-dir work/livearea-store]
-                                    [--force] [--pack-vpk <vpk>] [--out-vpk <vpk>]
+    python -I tools/t2d_livearea.py [--game <T2D folder>] [--out work/livearea]
+                                    [--store-dir work/livearea-store] [--force]
+                                    [--pack-vpk <vpk>] [--out-vpk <vpk>]
 
-Must remain Pyodide-safe: stdlib + NumPy + Pillow + Radical's `livearea` + `packs` only (no CLI-only deps
-such as `dnfile`).
+Must remain Pyodide-safe: stdlib + NumPy + Pillow + Radical's `livearea` + `packs` only at top level (CLI-only
+deps such as `frametable`/`dnfile` are imported lazily inside CLI entry points).
 """
 
 import argparse
@@ -50,10 +51,6 @@ SAFE_NAME_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.-]*$')
 _DEFAULT_CONFIG_DATA = {
     'steam_app_id': 1718460,
     'sources': {
-        'library.jpg': (
-            'library_600x900_2x.jpg',
-            '2c248cddef37deda386b948eff4a2c1c14559e8e337f35e2a2f38a694efb63c2',
-        ),
         'hero_2x.jpg': (
             'library_hero_2x.jpg',
             'def5b14a979629a74fe29711a2c792ca488fde2ff25c109ff4b065b98fb88891',
@@ -64,7 +61,6 @@ _DEFAULT_CONFIG_DATA = {
         ),
     },
     'crops': {
-        'icon_crop': (195, 225, 435, 465),
         'hero_centre': 1940,
         'gate_logo_width': 256,
         'pic_logo_width': 620,
@@ -124,7 +120,7 @@ def load_config(path=DEFAULT_CONFIG):
             raise ValueError(f'{cfg_path}: invalid sha256 {sha!r} for {local_name!r}')
         clean_sources[local_name] = (remote_name, sha)
 
-    required_sources = ('library.jpg', 'hero_2x.jpg', 'logo_2x.png')
+    required_sources = ('hero_2x.jpg', 'logo_2x.png')
     missing_sources = [k for k in required_sources if k not in clean_sources]
     if missing_sources:
         raise ValueError(f'{cfg_path}: sources missing required entries: {", ".join(missing_sources)}')
@@ -132,18 +128,8 @@ def load_config(path=DEFAULT_CONFIG):
     crops = doc.get('crops')
     if not isinstance(crops, dict):
         raise ValueError(f'{cfg_path}: crops must be an object')
-    icon_crop = crops.get('icon_crop')
-    if (
-        not isinstance(icon_crop, list)
-        or len(icon_crop) != 4
-        or any(isinstance(v, bool) or not isinstance(v, int) for v in icon_crop)
-    ):
-        raise ValueError(f'{cfg_path}: crops.icon_crop must be [x0, y0, x1, y1] ints')
-    x0, y0, x1, y1 = icon_crop
-    if x0 < 0 or y0 < 0 or x1 <= x0 or y1 <= y0:
-        raise ValueError(f'{cfg_path}: crops.icon_crop {icon_crop!r} has invalid bounds')
 
-    clean_crops = {'icon_crop': (x0, y0, x1, y1)}
+    clean_crops = {}
     for key in ('hero_centre', 'gate_logo_width', 'pic_logo_width', 'pic_fade'):
         val = crops.get(key)
         if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
@@ -174,7 +160,6 @@ LIVEAREA_SPRITES = (
     'IMAGE_T2D_NO_FATE_LOGO',        # offline fallback gate/pic0 logo (362x52)
 )
 
-ICON_CROP = _CONFIG['crops']['icon_crop']
 HERO_CENTRE = _CONFIG['crops']['hero_centre']
 BUBBLE_SQUARE = 96
 BUBBLE_BACKGROUND = (18, 14, 22)
@@ -305,7 +290,7 @@ def shadowed_store_logo(logo, width, blur):
 
 
 def fetch_store_art(cache_dir, log=print, timeout=20, *, config=None, force=False, strict=False, opener=None):
-    """Fetches and caches T2D's Steam store art (`hero_2x.jpg`, `logo_2x.png`, `library.jpg`) for LiveArea parity.
+    """Fetches and caches T2D's Steam store art (`hero_2x.jpg`, `logo_2x.png`) for LiveArea parity.
 
     Returns `{name: bytes}` for every available image; degrades gracefully with a warning if offline unless
     `strict=True` (in which case missing sources or SHA-256 mismatches raise RuntimeError).
@@ -377,7 +362,7 @@ def make_livearea_files(sprites, store_art=None, log=print):
     """Generates and validates T2D's complete LiveArea file map (icon0, bg0, startup, pic0, template.xml).
 
     Matches t2d-no-fate-vita/tools/downgrade/livearea.py:
-      - icon0.png: 128x128 T-800 endoskeleton bubble from IMAGE_HIGH_T800_ARRAY_3 (fallback: Steam library.jpg).
+      - icon0.png: 128x128 T-800 endoskeleton bubble extracted from game sprite IMAGE_HIGH_T800_ARRAY_3.
       - bg0.png: 840x500 crop of Steam library_hero_2x.jpg centred on HERO_CENTRE (offline fallback: title scene).
       - startup.png: 280x158 transparent shadowed Steam logo_2x.png (offline fallback: IMAGE_T2D_NO_FATE_LOGO).
       - pic0.png: 960x544 Steam library_hero_2x.jpg + bottom dark fade + shadowed logo_2x.png (offline fallback: title scene).
@@ -388,24 +373,15 @@ def make_livearea_files(sprites, store_art=None, log=print):
     store = store_art or {}
     hero = _open_store_image(store.get('hero_2x.jpg'), 'RGB', 'hero_2x.jpg', log=log)
     store_logo = _open_store_image(store.get('logo_2x.png'), 'RGBA', 'logo_2x.png', log=log)
-    library = _open_store_image(store.get('library.jpg'), 'RGB', 'library.jpg', log=log)
 
-    # icon0.png: 128x128 T-800 endoskeleton bubble (matching t2d-no-fate-vita/tools/downgrade/livearea.py)
+    # icon0.png: 128x128 T-800 endoskeleton bubble extracted from the game's own TexturePack assets.
     t800 = sprites.get('IMAGE_HIGH_T800_ARRAY_3')
     square = crop_t800_square(t800, 128) if t800 is not None else None
-    used_game_bubble = square is not None
-    if square is not None:
-        bubble = Image.new('RGBA', (128, 128), (*BUBBLE_BACKGROUND, 255))
-        bubble.alpha_composite(square)
-        icon0 = la.indexed_png(bubble)
-    elif library is not None:
-        x0, y0, x1, y1 = ICON_CROP
-        iw, ih = library.size
-        if x1 > iw or y1 > ih or x0 < 0 or y0 < 0 or x1 <= x0 or y1 <= y0:
-            raise ValueError(f'icon_crop {ICON_CROP!r} exceeds library.jpg bounds {iw}x{ih}')
-        icon0 = la.indexed_png(la.cover_crop(library.crop(ICON_CROP), (128, 128)))
-    else:
-        icon0 = la.indexed_png(Image.new('RGB', (128, 128), BUBBLE_BACKGROUND))
+    if square is None:
+        raise ValueError('missing game bubble sprite IMAGE_HIGH_T800_ARRAY_3 from resources.assets')
+    bubble = Image.new('RGBA', (128, 128), (*BUBBLE_BACKGROUND, 255))
+    bubble.alpha_composite(square)
+    icon0 = la.indexed_png(bubble)
 
     scene = None if (hero is not None and store_logo is not None) else compose_title_scene(sprites)
     game_logo = sprites.get('IMAGE_T2D_NO_FATE_LOGO')
@@ -471,10 +447,7 @@ def make_livearea_files(sprites, store_art=None, log=print):
     vpk_map = {la.FLAT_LIVEAREA_MAP[name]: data for name, data in files.items()}
     la.validate_livearea(vpk_map)
     if log is not None:
-        if hero is not None and store_logo is not None:
-            source_kind = 'Steam store + game bubble' if used_game_bubble else 'Steam store'
-        else:
-            source_kind = 'in-game fallback'
+        source_kind = 'game bubble + Steam store' if (hero is not None and store_logo is not None) else 'in-game fallback'
         png_summary = ', '.join(
             f'{k} ({len(files[k]) // 1024} KiB)' for k in ('icon0.png', 'bg0.png', 'startup.png', 'pic0.png')
         )
@@ -543,6 +516,48 @@ def _write_dir_atomically(out_dir, files):
             shutil.rmtree(backup, ignore_errors=True)
 
 
+def _extract_game_bubble_sprites(
+    *,
+    radical_root=None,
+    game_dir=None,
+    assembly_path=None,
+    resources_assets_path=None,
+    table=None,
+    text_assets=None,
+):
+    """Extracts the game bubble sprite (`IMAGE_HIGH_T800_ARRAY_3`) from T2D's `resources.assets`."""
+    for p in (str(REPO / 'tools' / 'atlas-repack'), str(REPO / 'tools')):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+    import packs as packs_mod
+
+    if table is not None and (text_assets is not None or resources_assets_path is not None):
+        if text_assets is None:
+            text_assets = packs_mod.text_assets(str(resources_assets_path))
+        return _extract_sprites_from_assets(text_assets, table, names=('IMAGE_HIGH_T800_ARRAY_3',))
+
+    import frametable
+    import port as port_mod
+    import provenance
+
+    game_path = Path(game_dir) if game_dir else port_mod.DEFAULT_GAME
+    try:
+        build_name = port_mod.check_game(str(game_path), str(radical_root) if radical_root else None)
+        asm_bytes, _record = provenance.assembly_bytes(assembly_path, build_name)
+    except (port_mod.Refused, provenance.Refused) as exc:
+        raise RuntimeError(str(exc)) from exc
+
+    resolved_table = frametable.read(asm_bytes, log=lambda *_a: None)
+    if resolved_table['problems']:
+        raise ValueError(
+            f"frame table has {len(resolved_table['problems'])} problems (first: {resolved_table['problems'][0]})"
+        )
+    res_assets = game_path / port_mod.GAME_DATA / 'resources.assets'
+    resolved_text_assets = packs_mod.text_assets(str(res_assets))
+    return _extract_sprites_from_assets(resolved_text_assets, resolved_table, names=('IMAGE_HIGH_T800_ARRAY_3',))
+
+
 def build_livearea_from_resources(
     resources_assets_path,
     table,
@@ -552,13 +567,18 @@ def build_livearea_from_resources(
     store_art=None,
     store_cache_dir=None,
     fetch_store=True,
+    strict_store=False,
+    config_path=None,
+    force=False,
+    opener=None,
     log=print,
 ):
     """CLI helper: builds & validates LiveArea directly from `resources.assets` + frametable dict.
 
-    Fetches/caches Steam store art (`hero_2x.jpg`, `logo_2x.png`, `library.jpg`) into `store_cache_dir`
-    (defaulting to `<out_dir>/../livearea-store`) for exact parity with `t2d-no-fate-vita`, falling back
-    cleanly to in-game title art when offline.
+    Extracts `icon0.png` (T-800 bubble) from `resources.assets` and fetches/caches Steam store art
+    (`hero_2x.jpg`, `logo_2x.png`) into `store_cache_dir` (defaulting to `<out_dir>/../livearea-store`)
+    for `bg0.png`, `startup.png`, and `pic0.png`. When `strict_store=True`, verifies Steam store hashes
+    against `recovered/livearea.json` and fails closed if offline with a cold cache.
 
     If `out_dir` is given, atomically writes the validated flat LiveArea directory (`icon0.png`,
     `bg0.png`, `startup.png`, `pic0.png`, `template.xml`) suitable for `--vita-livearea`.
@@ -568,10 +588,17 @@ def build_livearea_from_resources(
         text_assets = packs_mod.text_assets(str(resources_assets_path))
     if store_art is None and fetch_store:
         cache = Path(store_cache_dir) if store_cache_dir is not None else (
-            Path(out_dir).parent / 'livearea-store' if out_dir is not None else None
+            Path(out_dir).parent / 'livearea-store' if out_dir is not None else DEFAULT_STORE_DIR
         )
-        if cache is not None:
-            store_art = fetch_store_art(cache, log=log)
+        cfg = load_config(DEFAULT_CONFIG if config_path is None else config_path)
+        store_art = fetch_store_art(
+            cache,
+            log=log,
+            config=cfg,
+            force=force,
+            strict=strict_store,
+            opener=opener,
+        )
     sprites = _extract_sprites_from_assets(text_assets, table, names=LIVEAREA_SPRITES)
     files = make_livearea_files(sprites, store_art=store_art, log=log)
     if out_dir is not None:
@@ -582,6 +609,12 @@ def build_livearea_from_resources(
 def build_livearea(
     out_dir=None,
     *,
+    game_dir=None,
+    assembly_path=None,
+    resources_assets_path=None,
+    table=None,
+    text_assets=None,
+    radical_root=None,
     config_path=None,
     store_dir=None,
     force=False,
@@ -589,12 +622,21 @@ def build_livearea(
     log=print,
     opener=None,
 ):
-    """Standalone CLI helper: fetches SHA-256-pinned Steam store art from `recovered/livearea.json`,
-    composes & validates LiveArea PNGs + template.xml, and writes `out_dir`."""
+    """CLI helper: extracts the T-800 bubble from game `resources.assets`, fetches SHA-256-pinned Steam
+    store art (`hero_2x.jpg`, `logo_2x.png`) from `recovered/livearea.json`, composes & validates all
+    LiveArea files + template.xml, and writes `out_dir`."""
     cfg_path = DEFAULT_CONFIG if config_path is None else config_path
     cache_dir = DEFAULT_STORE_DIR if store_dir is None else store_dir
     dst = DEFAULT_OUT_DIR if out_dir is None else out_dir
     config = load_config(cfg_path)
+    sprites = _extract_game_bubble_sprites(
+        radical_root=radical_root,
+        game_dir=game_dir,
+        assembly_path=assembly_path,
+        resources_assets_path=resources_assets_path,
+        table=table,
+        text_assets=text_assets,
+    )
     store_art = fetch_store_art(
         cache_dir,
         log=log,
@@ -604,7 +646,7 @@ def build_livearea(
         strict=True,
         opener=opener,
     )
-    files = make_livearea_files({}, store_art=store_art, log=log)
+    files = make_livearea_files(sprites, store_art=store_art, log=log)
     if dst is not None:
         _write_dir_atomically(dst, files)
     return files
@@ -612,6 +654,8 @@ def build_livearea(
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('--game', help='T2D game install folder (default: tools/port.py DEFAULT_GAME)')
+    ap.add_argument('--assembly', help='verified recover Assembly-CSharp.dll (default: work/recovered/rewind/assemblies/Assembly-CSharp.dll)')
     ap.add_argument('--config', default=str(DEFAULT_CONFIG), help='path to livearea.json')
     ap.add_argument('--store-dir', default=str(DEFAULT_STORE_DIR), help='cache directory for Steam store art')
     ap.add_argument('--out', default=str(DEFAULT_OUT_DIR), help='output directory for flat LiveArea files')
@@ -627,6 +671,8 @@ def main(argv=None):
     try:
         build_livearea(
             out_dir=Path(a.out),
+            game_dir=a.game,
+            assembly_path=a.assembly,
             config_path=Path(a.config),
             store_dir=Path(a.store_dir),
             force=a.force,

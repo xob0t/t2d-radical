@@ -32,6 +32,7 @@ import locate  # noqa: E402
 RESERVED = ("pack", "work")
 LIVEAREA_DIR = locate.WORK / "livearea"
 KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
+PRE_VPK_STAGES = ("recover", "repair", "link", "il2cpp", "package")
 _INFO_FLAGS = frozenset({"-h", "--help", "--api-version"})
 _VALUE_OPTS = frozenset({
     "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
@@ -71,6 +72,58 @@ def _strip_flag(args, name):
     return out
 
 
+def _opt_value(args, name):
+    flag = f"--{name}"
+    prefix = f"--{name}="
+    head = _head(args)
+    for i, a in enumerate(head):
+        if a == flag and i + 1 < len(head):
+            return head[i + 1]
+        if a.startswith(prefix):
+            return a.split("=", 1)[1]
+    return None
+
+
+def _strip_opt(args, name):
+    flag = f"--{name}"
+    prefix = f"--{name}="
+    out = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            out.extend(args[i:])
+            break
+        if a == flag:
+            i += 2
+            continue
+        if a.startswith(prefix):
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def _strip_stages(args):
+    out = []
+    for i, a in enumerate(args):
+        if a == "--":
+            out.extend(args[i:])
+            break
+        if a in KNOWN_STAGES and (i == 0 or args[i - 1] not in _VALUE_OPTS):
+            continue
+        out.append(a)
+    return out
+
+
+def _insert_before_dd(args, extra):
+    if "--" in args:
+        i = args.index("--")
+        return args[:i] + list(extra) + args[i:]
+    return list(args) + list(extra)
+
+
 def _stages_in(args):
     head = _head(args)
     return [
@@ -89,18 +142,20 @@ def want_livearea(args):
     if _has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"):
         return False
     stages = _stages_in(args)
+    if "tools" in stages:
+        return False
     return (not stages) or ("vpk" in stages)
 
 
-def export_livearea(radical_root, out_dir=None, *, force=False):
-    """Generates verified PS Vita LiveArea art in `out_dir` from `recovered/livearea.json`."""
+def export_livearea(radical_root, out_dir=None, *, game_dir=None, force=False):
+    """Generates verified PS Vita LiveArea art in `out_dir` (game-extracted bubble + pinned Steam store art)."""
     for p in (str(Path(radical_root) / "tools" / "web-builder"), str(HERE.parent / "tools")):
         if p not in sys.path:
             sys.path.insert(0, p)
     import t2d_livearea  # noqa: E402
     dst = Path(LIVEAREA_DIR if out_dir is None else out_dir)
     try:
-        t2d_livearea.build_livearea(out_dir=dst, force=force)
+        t2d_livearea.build_livearea(out_dir=dst, game_dir=game_dir, radical_root=radical_root, force=force)
     except (RuntimeError, ValueError, OSError) as exc:
         sys.exit(f"livearea: {exc}; pass --no-livearea to build without LiveArea art")
     return dst
@@ -137,13 +192,24 @@ def main(argv=None):
     # or, before pack.py knew the key, would not package.
     needs = ("pipeline", "vita_target", "web_builder") if do_livearea else ("pipeline", "vita_target")
     radical = locate.radical(needs=needs, exe=False)
-    if do_livearea:
-        la_dir = export_livearea(radical)
-        args = ["--vita-livearea", str(la_dir)] + args
     env = dict(os.environ, T2D_PORT=str(locate.port()))
     record = locate.WORK / "recovered" / "sources.json"
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(locate.sources(), indent=2) + "\n", encoding="utf-8")
+    if do_livearea:
+        stages = _stages_in(args)
+        pre_vpk = list(PRE_VPK_STAGES) if not stages else [s for s in stages if s != "vpk"]
+        if pre_vpk:
+            base_opts = _strip_stages(args)
+            rc = subprocess.run(command(radical, _insert_before_dd(base_opts, pre_vpk)), env=env).returncode
+            if rc != 0:
+                sys.exit(rc)
+            la_dir = export_livearea(radical, game_dir=_opt_value(args, "game"))
+            vpk_opts = _strip_opt(base_opts, "rewind-output")
+            vpk_args = ["--vita-livearea", str(la_dir)] + _insert_before_dd(vpk_opts, ["vpk"])
+            sys.exit(subprocess.run(command(radical, vpk_args), env=env).returncode)
+        la_dir = export_livearea(radical, game_dir=_opt_value(args, "game"))
+        args = ["--vita-livearea", str(la_dir)] + args
     sys.exit(subprocess.run(command(radical, args), env=env).returncode)
 
 

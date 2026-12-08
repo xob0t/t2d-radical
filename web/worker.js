@@ -22,7 +22,6 @@ const STEAM_STORE_CDNS = [
 const STEAM_STORE_ART = [
   ['hero_2x.jpg', 'library_hero_2x.jpg'],
   ['logo_2x.png', 'logo_2x.png'],
-  ['library.jpg', 'library_600x900_2x.jpg'],
 ];
 const MISSING_HINT = 'Run python -I scripts/vita/stage_web.py first.';
 

@@ -364,33 +364,30 @@ class WebBuilderTests(unittest.TestCase):
         validated = livearea.validate_livearea(collected)
         self.assertEqual(len(validated), 5)
 
-        # Steam store art parity path (hero_2x.jpg + logo_2x.png + library.jpg fallback)
+        # Steam store art parity path (hero_2x.jpg + logo_2x.png; bubble always comes from game T-800 sprite)
         hero_buf = io.BytesIO()
         Image.new('RGB', (3840, 1240), (40, 20, 80)).save(hero_buf, format='JPEG')
         logo_img = Image.new('RGBA', (1280, 720), (0, 0, 0, 0))
         logo_img.paste((255, 255, 255, 255), (200, 200, 1080, 520))
         logo_buf = io.BytesIO()
         logo_img.save(logo_buf, format='PNG')
-        lib_buf = io.BytesIO()
-        Image.new('RGB', (600, 900), (90, 30, 30)).save(lib_buf, format='JPEG')
         store_art = {
             'hero_2x.jpg': hero_buf.getvalue(),
             'logo_2x.png': logo_buf.getvalue(),
-            'library.jpg': lib_buf.getvalue(),
         }
         la_store_dir = self.tmp / 'livearea-store-out'
         la_store = t2d_livearea.build_livearea_from_resources(
             res_assets, table, out_dir=la_store_dir, store_art=store_art, log=None
         )
         self.assertEqual(set(la_store), {'icon0.png', 'bg0.png', 'startup.png', 'pic0.png', 'template.xml'})
-        self.assertEqual(la_store['icon0.png'], la_files['icon0.png'])  # bubble still comes from game T-800 sprite
+        self.assertEqual(la_store['icon0.png'], la_files['icon0.png'])  # bubble always comes from game T-800 sprite
         self.assertNotEqual(la_store['bg0.png'], la_files['bg0.png'])
         self.assertNotEqual(la_store['startup.png'], la_files['startup.png'])
         self.assertNotEqual(la_store['pic0.png'], la_files['pic0.png'])
         self.assertEqual(len(livearea.validate_livearea(livearea.collect_livearea_dir(la_store_dir))), 5)
-        # Missing T-800 sprite falls back to library.jpg ICON_CROP
-        la_fallback_icon = t2d_livearea.make_livearea_files({}, store_art=store_art, log=None)
-        self.assertNotEqual(la_fallback_icon['icon0.png'], la_store['icon0.png'])
+        # Missing T-800 game bubble sprite fails closed instead of falling back to Steam or a solid fill
+        with self.assertRaisesRegex(ValueError, 'IMAGE_HIGH_T800_ARRAY_3'):
+            t2d_livearea.make_livearea_files({}, store_art=store_art, log=None)
         # Corrupt/captive-portal store bytes fall back cleanly to in-game art without crashing
         la_corrupt = t2d_livearea.build_livearea_from_resources(
             res_assets,
