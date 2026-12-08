@@ -1,21 +1,31 @@
-# Adapted from t2d-no-fate-vita/tools/downgrade/livearea.py (MIT, (c) 2026 xob0t).
+# Adapted from t2d-no-fate-vita/tools/downgrade/livearea.py and crow-country-vita/tools/downgrade/livearea.py
+# (MIT, (c) 2026 xob0t).
 """Shared Pyodide + CLI PS Vita LiveArea art generator for Terminator 2D: NO FATE.
 
-Composes T2D's PS Vita LiveArea images from the user's own game atlases (TexturePack0..11) and validates
+Reads T2D's SHA-256-pinned Steam store art recipe from `recovered/livearea.json` (with embedded defaults for
+Pyodide browser builds), composes the four PS Vita LiveArea images (using Steam store hero/logo + T-800 game
+bubble when `resources.assets` is available, or the pinned Steam `library.jpg` crop standalone), and validates
 every output against Radical's `livearea.validate_livearea()` (8-bit indexed PNGs, exact Vita dimensions,
 no tRNS on opaque images, valid a1 template.xml).
+
+    python -I tools/t2d_livearea.py [--out work/livearea] [--store-dir work/livearea-store]
+                                    [--force] [--pack-vpk <vpk>] [--out-vpk <vpk>]
 
 Must remain Pyodide-safe: stdlib + NumPy + Pillow + Radical's `livearea` + `packs` only (no CLI-only deps
 such as `dnfile`).
 """
 
+import argparse
 import collections
 import hashlib
 import http.client
 import io
+import json
 import os
+import re
 import secrets
 import shutil
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -23,27 +33,137 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter
 
-import livearea
+try:
+    import livearea
+except ImportError:  # pragma: no cover - CLI standalone invocation locates Radical via scripts/locate.py
+    livearea = None
 
-STEAM_APP_ID = 1718460
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+DEFAULT_CONFIG = REPO / 'recovered' / 'livearea.json'
+DEFAULT_STORE_DIR = REPO / 'work' / 'livearea-store'
+DEFAULT_OUT_DIR = REPO / 'work' / 'livearea'
+
+HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
+SAFE_NAME_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.-]*$')
+
+_DEFAULT_CONFIG_DATA = {
+    'steam_app_id': 1718460,
+    'sources': {
+        'library.jpg': (
+            'library_600x900_2x.jpg',
+            '2c248cddef37deda386b948eff4a2c1c14559e8e337f35e2a2f38a694efb63c2',
+        ),
+        'hero_2x.jpg': (
+            'library_hero_2x.jpg',
+            'def5b14a979629a74fe29711a2c792ca488fde2ff25c109ff4b065b98fb88891',
+        ),
+        'logo_2x.png': (
+            'logo_2x.png',
+            '5ec22a38c0dfe2269d4a09899b1bf7deac27375803b207ffd7e934000075234d',
+        ),
+    },
+    'crops': {
+        'icon_crop': (195, 225, 435, 465),
+        'hero_centre': 1940,
+        'gate_logo_width': 256,
+        'pic_logo_width': 620,
+        'pic_fade': 200,
+    },
+}
+
+
+def _load_radical_livearea():
+    """Returns Radical's `tools/web-builder/livearea.py`, locating Radical via scripts/locate.py if needed."""
+    global livearea
+    if livearea is not None:
+        return livearea
+    try:
+        import livearea as livearea_mod
+        livearea = livearea_mod
+        return livearea_mod
+    except ImportError:
+        scripts_dir = str(REPO / 'scripts')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import locate  # noqa: E402
+        locate.radical_tools('web-builder', exe=False, needs=('web_builder',))
+        import livearea as livearea_mod  # noqa: E402
+        livearea = livearea_mod
+        return livearea_mod
+
+
+def _is_safe_name(name):
+    return isinstance(name, str) and bool(SAFE_NAME_RE.fullmatch(name)) and not name.endswith('.')
+
+
+def load_config(path=DEFAULT_CONFIG):
+    """Loads and validates `recovered/livearea.json`."""
+    cfg_path = Path(path)
+    doc = json.loads(cfg_path.read_text(encoding='utf-8'))
+    if not isinstance(doc, dict):
+        raise ValueError(f'{cfg_path}: expected JSON object')
+
+    app_id = doc.get('steam_app_id')
+    if isinstance(app_id, bool) or not isinstance(app_id, int) or app_id <= 0:
+        raise ValueError(f'{cfg_path}: steam_app_id must be a positive integer')
+
+    sources = doc.get('sources')
+    if not isinstance(sources, dict) or not sources:
+        raise ValueError(f'{cfg_path}: sources must be a non-empty object')
+    clean_sources = {}
+    for local_name, entry in sources.items():
+        if not _is_safe_name(local_name):
+            raise ValueError(f'{cfg_path}: unsafe source filename {local_name!r}')
+        if not isinstance(entry, list) or len(entry) != 2:
+            raise ValueError(f'{cfg_path}: source {local_name!r} must be [remote_filename, sha256]')
+        remote_name, sha = entry
+        if not _is_safe_name(remote_name):
+            raise ValueError(f'{cfg_path}: unsafe remote filename {remote_name!r} for {local_name!r}')
+        if not isinstance(sha, str) or not HEX64_RE.fullmatch(sha):
+            raise ValueError(f'{cfg_path}: invalid sha256 {sha!r} for {local_name!r}')
+        clean_sources[local_name] = (remote_name, sha)
+
+    required_sources = ('library.jpg', 'hero_2x.jpg', 'logo_2x.png')
+    missing_sources = [k for k in required_sources if k not in clean_sources]
+    if missing_sources:
+        raise ValueError(f'{cfg_path}: sources missing required entries: {", ".join(missing_sources)}')
+
+    crops = doc.get('crops')
+    if not isinstance(crops, dict):
+        raise ValueError(f'{cfg_path}: crops must be an object')
+    icon_crop = crops.get('icon_crop')
+    if (
+        not isinstance(icon_crop, list)
+        or len(icon_crop) != 4
+        or any(isinstance(v, bool) or not isinstance(v, int) for v in icon_crop)
+    ):
+        raise ValueError(f'{cfg_path}: crops.icon_crop must be [x0, y0, x1, y1] ints')
+    x0, y0, x1, y1 = icon_crop
+    if x0 < 0 or y0 < 0 or x1 <= x0 or y1 <= y0:
+        raise ValueError(f'{cfg_path}: crops.icon_crop {icon_crop!r} has invalid bounds')
+
+    clean_crops = {'icon_crop': (x0, y0, x1, y1)}
+    for key in ('hero_centre', 'gate_logo_width', 'pic_logo_width', 'pic_fade'):
+        val = crops.get(key)
+        if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+            raise ValueError(f'{cfg_path}: crops.{key} must be a positive integer')
+        clean_crops[key] = val
+
+    return {
+        'steam_app_id': app_id,
+        'sources': clean_sources,
+        'crops': clean_crops,
+    }
+
+
+_CONFIG = load_config(DEFAULT_CONFIG) if DEFAULT_CONFIG.is_file() else _DEFAULT_CONFIG_DATA
+
+STEAM_APP_ID = _CONFIG['steam_app_id']
 STEAM_CDN = f'https://cdn.akamai.steamstatic.com/steam/apps/{STEAM_APP_ID}/'
 STEAM_CDN_FALLBACK = f'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{STEAM_APP_ID}/'
 # Cached name: (remote filename, expected SHA-256 of the Steam store art the crops were tuned for).
-# A changed digest is logged as a warning, never a hard error (Valve can replace store art at the same URL).
-STORE_SOURCES = {
-    'library.jpg': (
-        'library_600x900_2x.jpg',
-        '2c248cddef37deda386b948eff4a2c1c14559e8e337f35e2a2f38a694efb63c2',
-    ),
-    'hero_2x.jpg': (
-        'library_hero_2x.jpg',
-        'def5b14a979629a74fe29711a2c792ca488fde2ff25c109ff4b065b98fb88891',
-    ),
-    'logo_2x.png': (
-        'logo_2x.png',
-        '5ec22a38c0dfe2269d4a09899b1bf7deac27375803b207ffd7e934000075234d',
-    ),
-}
+STORE_SOURCES = dict(_CONFIG['sources'])
 
 # LiveArea source sprites from T2D's TexturePack0..11.
 LIVEAREA_SPRITES = (
@@ -54,13 +174,13 @@ LIVEAREA_SPRITES = (
     'IMAGE_T2D_NO_FATE_LOGO',        # offline fallback gate/pic0 logo (362x52)
 )
 
-ICON_CROP = (195, 225, 435, 465)  # Sarah Connor in library.jpg (icon0 fallback if game sprite absent)
-HERO_CENTRE = 1940                # x in hero_2x.jpg (3840x1240) centred on T-1000, Sarah Connor, endoskeleton
+ICON_CROP = _CONFIG['crops']['icon_crop']
+HERO_CENTRE = _CONFIG['crops']['hero_centre']
 BUBBLE_SQUARE = 96
 BUBBLE_BACKGROUND = (18, 14, 22)
-GATE_LOGO_WIDTH = 256
-PIC_LOGO_WIDTH = 620
-PIC_FADE = 200
+GATE_LOGO_WIDTH = _CONFIG['crops']['gate_logo_width']
+PIC_LOGO_WIDTH = _CONFIG['crops']['pic_logo_width']
+PIC_FADE = _CONFIG['crops']['pic_fade']
 
 
 def png_rect(pixels, frame):
@@ -153,16 +273,18 @@ def _is_valid_image_bytes(data):
         return False
 
 
-def hero_crop(hero, size):
-    """Crops Steam hero_2x.jpg (3840x1240) around HERO_CENTRE at `size`'s aspect and resizes cleanly."""
+def hero_crop(hero, size, hero_centre=None):
+    """Crops Steam hero_2x.jpg (3840x1240) around `hero_centre` at `size`'s aspect and resizes cleanly."""
+    la = _load_radical_livearea()
+    hc = HERO_CENTRE if hero_centre is None else hero_centre
     scale_x = hero.width / 3840.0
-    centre = round(HERO_CENTRE * scale_x)
+    centre = round(hc * scale_x)
     half = round(hero.height * size[0] / size[1]) // 2
     left = max(0, min(hero.width - 2 * half, centre - half))
     right = min(hero.width, left + 2 * half)
     if right <= left:
-        return livearea.cover_crop(hero, size)
-    return livearea.cover_crop(hero.crop((left, 0, right, hero.height)), size)
+        return la.cover_crop(hero, size)
+    return la.cover_crop(hero.crop((left, 0, right, hero.height)), size)
 
 
 def shadowed_store_logo(logo, width, blur):
@@ -183,35 +305,48 @@ def shadowed_store_logo(logo, width, blur):
     return out
 
 
-def fetch_store_art(cache_dir, log=print, timeout=20):
+def fetch_store_art(cache_dir, log=print, timeout=20, *, config=None, force=False, strict=False, opener=None):
     """Fetches and caches T2D's Steam store art (`hero_2x.jpg`, `logo_2x.png`, `library.jpg`) for LiveArea parity.
 
-    Returns `{name: bytes}` for every available image; degrades gracefully with a warning if offline.
+    Returns `{name: bytes}` for every available image; degrades gracefully with a warning if offline unless
+    `strict=True` (in which case missing sources or SHA-256 mismatches raise RuntimeError).
     """
+    cfg = config or {'steam_app_id': STEAM_APP_ID, 'sources': STORE_SOURCES}
+    app_id = cfg['steam_app_id']
+    cdn_bases = (
+        f'https://cdn.akamai.steamstatic.com/steam/apps/{app_id}/',
+        f'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/',
+    )
+    url_open = urllib.request.urlopen if opener is None else opener
     cache = Path(cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
     result = {}
-    for name, (remote_name, expected_sha) in STORE_SOURCES.items():
+    for name, (remote_name, expected_sha) in cfg['sources'].items():
         path = cache / name
         data = None
-        if path.is_file():
+        if not force and path.is_file():
             cached = path.read_bytes()
-            if _is_valid_image_bytes(cached):
+            digest = hashlib.sha256(cached).hexdigest()
+            if _is_valid_image_bytes(cached) and (not strict or digest == expected_sha):
                 data = cached
             else:
                 if log is not None:
-                    log(f'warning: cached Steam store art {name} is corrupt; discarding and re-fetching')
+                    log(f'warning: cached Steam store art {name} failed validation; discarding and re-fetching')
                 path.unlink(missing_ok=True)
         if data is None:
             last_err = None
-            for base in (STEAM_CDN, STEAM_CDN_FALLBACK):
+            for base in cdn_bases:
                 url = base + remote_name
                 try:
                     req = urllib.request.Request(url, headers={'User-Agent': 'radical-livearea/1'})
-                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    with url_open(req, timeout=timeout) as resp:
                         fetched = resp.read()
                     if not _is_valid_image_bytes(fetched):
                         last_err = ValueError('response is not a valid image')
+                        continue
+                    digest = hashlib.sha256(fetched).hexdigest()
+                    if strict and digest != expected_sha:
+                        last_err = ValueError(f'{url}: sha256 {digest} != pinned {expected_sha}')
                         continue
                     data = fetched
                     tmp = cache / f'.{name}.tmp-{secrets.token_hex(6)}'
@@ -224,8 +359,13 @@ def fetch_store_art(cache_dir, log=print, timeout=20):
                     break
                 except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
                     last_err = exc
-            if data is None and log is not None:
-                log(f'warning: could not fetch Steam store art {name} ({last_err}); falling back to in-game art')
+            if data is None:
+                if strict:
+                    raise RuntimeError(
+                        f'failed to fetch pinned Steam store image {name} ({remote_name} for app {app_id}): {last_err}'
+                    )
+                if log is not None:
+                    log(f'warning: could not fetch Steam store art {name} ({last_err}); falling back to in-game art')
         if data is not None:
             digest = hashlib.sha256(data).hexdigest()
             if digest != expected_sha and log is not None:
@@ -234,7 +374,7 @@ def fetch_store_art(cache_dir, log=print, timeout=20):
     return result
 
 
-def make_livearea_files(sprites, store_art=None, log=print):
+def make_livearea_files(sprites, store_art=None, log=print, *, config=None):
     """Generates and validates T2D's complete LiveArea file map (icon0, bg0, startup, pic0, template.xml).
 
     Matches t2d-no-fate-vita/tools/downgrade/livearea.py:
@@ -245,6 +385,14 @@ def make_livearea_files(sprites, store_art=None, log=print):
 
     Validates all generated bytes against Radical's `livearea.validate_livearea()` before returning.
     """
+    la = _load_radical_livearea()
+    crops = (config or {}).get('crops') or {}
+    icon_crop = crops.get('icon_crop', ICON_CROP)
+    hc = crops.get('hero_centre', HERO_CENTRE)
+    gate_w = crops.get('gate_logo_width', GATE_LOGO_WIDTH)
+    pic_w = crops.get('pic_logo_width', PIC_LOGO_WIDTH)
+    pic_fade = crops.get('pic_fade', PIC_FADE)
+
     store = store_art or {}
     hero = _open_store_image(store.get('hero_2x.jpg'), 'RGB', 'hero_2x.jpg', log=log)
     store_logo = _open_store_image(store.get('logo_2x.png'), 'RGBA', 'logo_2x.png', log=log)
@@ -257,75 +405,79 @@ def make_livearea_files(sprites, store_art=None, log=print):
     if square is not None:
         bubble = Image.new('RGBA', (128, 128), (*BUBBLE_BACKGROUND, 255))
         bubble.alpha_composite(square)
-        icon0 = livearea.indexed_png(bubble)
+        icon0 = la.indexed_png(bubble)
     elif library is not None:
-        icon0 = livearea.indexed_png(livearea.cover_crop(library.crop(ICON_CROP), (128, 128)))
+        x0, y0, x1, y1 = icon_crop
+        iw, ih = library.size
+        if x1 > iw or y1 > ih or x0 < 0 or y0 < 0 or x1 <= x0 or y1 <= y0:
+            raise ValueError(f'icon_crop {icon_crop!r} exceeds library.jpg bounds {iw}x{ih}')
+        icon0 = la.indexed_png(la.cover_crop(library.crop(icon_crop), (128, 128)))
     else:
-        icon0 = livearea.indexed_png(Image.new('RGB', (128, 128), BUBBLE_BACKGROUND))
+        icon0 = la.indexed_png(Image.new('RGB', (128, 128), BUBBLE_BACKGROUND))
 
     scene = None if (hero is not None and store_logo is not None) else compose_title_scene(sprites)
     game_logo = sprites.get('IMAGE_T2D_NO_FATE_LOGO')
 
     # bg0.png: 840x500 LiveArea background (Steam hero_2x.jpg at HERO_CENTRE, or title scene offline fallback)
     if hero is not None:
-        bg0 = livearea.indexed_png(hero_crop(hero, (840, 500)))
+        bg0 = la.indexed_png(hero_crop(hero, (840, 500), hero_centre=hc))
     elif scene is not None:
-        bg_rgba = livearea.cover_crop(scene, (840, 500)).convert('RGBA')
+        bg_rgba = la.cover_crop(scene, (840, 500)).convert('RGBA')
         vignette = Image.new('RGBA', (840, 180), (8, 4, 10, 255))
         vignette.putalpha(Image.linear_gradient('L').resize((840, 180)).point(lambda v: int(v * 0.65)))
         bg_rgba.alpha_composite(vignette, (0, 500 - 180))
-        bg0 = livearea.indexed_png(bg_rgba)
+        bg0 = la.indexed_png(bg_rgba)
     else:
-        bg0 = livearea.indexed_png(Image.new('RGB', (840, 500), BUBBLE_BACKGROUND))
+        bg0 = la.indexed_png(Image.new('RGB', (840, 500), BUBBLE_BACKGROUND))
 
     # startup.png: 280x158 transparent shadowed LiveArea gate logo (Steam logo_2x.png, or in-game logo fallback)
     if store_logo is not None:
-        mark = shadowed_store_logo(store_logo, GATE_LOGO_WIDTH, 3)
+        mark = shadowed_store_logo(store_logo, gate_w, 3)
         gate_rgba = Image.new('RGBA', (280, 158), (0, 0, 0, 0))
         gate_rgba.alpha_composite(mark, ((280 - mark.width) // 2, (158 - mark.height) // 2))
-        startup = livearea.indexed_transparent_png(gate_rgba)
+        startup = la.indexed_transparent_png(gate_rgba)
     elif game_logo is not None:
-        mark = livearea.shadowed_logo(game_logo, GATE_LOGO_WIDTH, 3)
+        mark = la.shadowed_logo(game_logo, gate_w, 3)
         gate_rgba = Image.new('RGBA', (280, 158), (0, 0, 0, 0))
         gate_rgba.alpha_composite(mark, ((280 - mark.width) // 2, (158 - mark.height) // 2))
-        startup = livearea.indexed_transparent_png(gate_rgba)
+        startup = la.indexed_transparent_png(gate_rgba)
     else:
-        startup = livearea.indexed_transparent_png(Image.new('RGBA', (280, 158), (220, 40, 40, 255)))
+        startup = la.indexed_transparent_png(Image.new('RGBA', (280, 158), (220, 40, 40, 255)))
 
     # pic0.png: 960x544 launch splash (Steam hero_2x.jpg + bottom dark fade + shadowed logo_2x.png)
     if hero is not None:
-        pic_rgba = hero_crop(hero, (960, 544)).convert('RGBA')
-        band = Image.new('RGBA', (960, PIC_FADE), (8, 6, 14, 255))
-        band.putalpha(Image.linear_gradient('L').resize((960, PIC_FADE)).point(lambda v: int(v * 0.85)))
-        pic_rgba.alpha_composite(band, (0, 544 - PIC_FADE))
+        pic_rgba = hero_crop(hero, (960, 544), hero_centre=hc).convert('RGBA')
+        band = Image.new('RGBA', (960, pic_fade), (8, 6, 14, 255))
+        band.putalpha(Image.linear_gradient('L').resize((960, pic_fade)).point(lambda v: int(v * 0.85)))
+        pic_rgba.alpha_composite(band, (0, 544 - pic_fade))
         if store_logo is not None:
-            mark = shadowed_store_logo(store_logo, PIC_LOGO_WIDTH, 5)
+            mark = shadowed_store_logo(store_logo, pic_w, 5)
             pic_rgba.alpha_composite(mark, ((960 - mark.width) // 2, 544 - mark.height - 10))
         elif game_logo is not None:
-            mark = livearea.shadowed_logo(game_logo, PIC_LOGO_WIDTH, 5)
+            mark = la.shadowed_logo(game_logo, pic_w, 5)
             pic_rgba.alpha_composite(mark, ((960 - mark.width) // 2, 544 - mark.height - 22))
-        pic0 = livearea.indexed_png(pic_rgba)
+        pic0 = la.indexed_png(pic_rgba)
     elif scene is not None:
-        pic_rgba = livearea.cover_crop(scene, (960, 544)).convert('RGBA')
-        band = Image.new('RGBA', (960, PIC_FADE), (8, 4, 10, 255))
-        band.putalpha(Image.linear_gradient('L').resize((960, PIC_FADE)).point(lambda v: int(v * 0.82)))
-        pic_rgba.alpha_composite(band, (0, 544 - PIC_FADE))
+        pic_rgba = la.cover_crop(scene, (960, 544)).convert('RGBA')
+        band = Image.new('RGBA', (960, pic_fade), (8, 4, 10, 255))
+        band.putalpha(Image.linear_gradient('L').resize((960, pic_fade)).point(lambda v: int(v * 0.82)))
+        pic_rgba.alpha_composite(band, (0, 544 - pic_fade))
         if game_logo is not None:
-            mark = livearea.shadowed_logo(game_logo, PIC_LOGO_WIDTH, 5)
+            mark = la.shadowed_logo(game_logo, pic_w, 5)
             pic_rgba.alpha_composite(mark, ((960 - mark.width) // 2, 544 - mark.height - 22))
-        pic0 = livearea.indexed_png(pic_rgba)
+        pic0 = la.indexed_png(pic_rgba)
     else:
-        pic0 = livearea.indexed_png(Image.new('RGB', (960, 544), BUBBLE_BACKGROUND))
+        pic0 = la.indexed_png(Image.new('RGB', (960, 544), BUBBLE_BACKGROUND))
 
     files = {
-        'icon0.png': livearea.encode_png(icon0),
-        'bg0.png': livearea.encode_png(bg0),
-        'startup.png': livearea.encode_png(startup),
-        'pic0.png': livearea.encode_png(pic0),
-        'template.xml': livearea.TEMPLATE_XML.encode('utf-8'),
+        'icon0.png': la.encode_png(icon0),
+        'bg0.png': la.encode_png(bg0),
+        'startup.png': la.encode_png(startup),
+        'pic0.png': la.encode_png(pic0),
+        'template.xml': la.TEMPLATE_XML.encode('utf-8'),
     }
-    vpk_map = {livearea.FLAT_LIVEAREA_MAP[name]: data for name, data in files.items()}
-    livearea.validate_livearea(vpk_map)
+    vpk_map = {la.FLAT_LIVEAREA_MAP[name]: data for name, data in files.items()}
+    la.validate_livearea(vpk_map)
     if log is not None:
         if hero is not None and store_logo is not None:
             source_kind = 'Steam store + game bubble' if used_game_bubble else 'Steam store'
@@ -433,3 +585,71 @@ def build_livearea_from_resources(
     if out_dir is not None:
         _write_dir_atomically(out_dir, files)
     return files
+
+
+def build_livearea(
+    out_dir=DEFAULT_OUT_DIR,
+    *,
+    config_path=DEFAULT_CONFIG,
+    store_dir=DEFAULT_STORE_DIR,
+    force=False,
+    timeout=20,
+    log=print,
+    opener=None,
+):
+    """Standalone CLI helper: fetches SHA-256-pinned Steam store art from `recovered/livearea.json`,
+    composes & validates LiveArea PNGs + template.xml, and writes `out_dir`."""
+    config = load_config(config_path)
+    store_art = fetch_store_art(
+        store_dir,
+        log=log,
+        timeout=timeout,
+        config=config,
+        force=force,
+        strict=True,
+        opener=opener,
+    )
+    files = make_livearea_files({}, store_art=store_art, log=log, config=config)
+    if out_dir is not None:
+        _write_dir_atomically(out_dir, files)
+    return files
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('--config', default=str(DEFAULT_CONFIG), help='path to livearea.json')
+    ap.add_argument('--store-dir', default=str(DEFAULT_STORE_DIR), help='cache directory for Steam store art')
+    ap.add_argument('--out', default=str(DEFAULT_OUT_DIR), help='output directory for flat LiveArea files')
+    ap.add_argument('--force', action='store_true', help='re-download Steam store art even if already cached')
+    ap.add_argument('--pack-vpk', metavar='VPK', help='also validate and inject the generated LiveArea into this VPK')
+    ap.add_argument('--out-vpk', metavar='VPK', help='destination VPK for --pack-vpk (default: overwrite --pack-vpk)')
+    ap.add_argument('--quiet', action='store_true', help='suppress progress output')
+    a = ap.parse_args(argv)
+    if a.out_vpk and not a.pack_vpk:
+        ap.error('--out-vpk requires --pack-vpk')
+
+    log = None if a.quiet else print
+    try:
+        build_livearea(
+            out_dir=Path(a.out),
+            config_path=Path(a.config),
+            store_dir=Path(a.store_dir),
+            force=a.force,
+            log=log,
+        )
+        if a.pack_vpk:
+            la = _load_radical_livearea()
+            digests = la.pack_vpk_livearea(
+                Path(a.pack_vpk),
+                Path(a.out),
+                out_vpk=Path(a.out_vpk) if a.out_vpk else None,
+            )
+            if log is not None:
+                target = Path(a.out_vpk) if a.out_vpk else Path(a.pack_vpk)
+                log(f'packed {len(digests)} LiveArea entries into {target}')
+    except (ValueError, RuntimeError, OSError) as exc:
+        sys.exit(f'livearea: {exc}')
+
+
+if __name__ == '__main__':
+    main()

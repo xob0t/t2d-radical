@@ -1,0 +1,24 @@
+{
+  "steam_app_id": 1718460,
+  "sources": {
+    "library.jpg": [
+      "library_600x900_2x.jpg",
+      "2c248cddef37deda386b948eff4a2c1c14559e8e337f35e2a2f38a694efb63c2"
+    ],
+    "hero_2x.jpg": [
+      "library_hero_2x.jpg",
+      "def5b14a979629a74fe29711a2c792ca488fde2ff25c109ff4b065b98fb88891"
+    ],
+    "logo_2x.png": [
+      "logo_2x.png",
+      "5ec22a38c0dfe2269d4a09899b1bf7deac27375803b207ffd7e934000075234d"
+    ]
+  },
+  "crops": {
+    "icon_crop": [195, 225, 435, 465],
+    "hero_centre": 1940,
+    "gate_logo_width": 256,
+    "pic_logo_width": 620,
+    "pic_fade": 200
+  }
+}

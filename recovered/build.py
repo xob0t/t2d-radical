@@ -30,6 +30,72 @@ sys.path.insert(0, str(HERE.parent / "scripts"))
 import locate  # noqa: E402
 
 RESERVED = ("pack", "work")
+LIVEAREA_DIR = locate.WORK / "livearea"
+KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
+_VALUE_OPTS = frozenset({
+    "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
+    "--rewind", "--signatures", "--engine", "--cecil", "--unity", "--rewind-output",
+    "--recovered", "--vita-host", "--vita-jobs", "--vita-heap-mb", "--vita-opt",
+    "--vita-gc-time-slice-ms", "--vita-livearea", "--vita-trophy", "--vita-shader-cache",
+})
+
+
+def _head(args):
+    return args[:args.index("--")] if "--" in args else args
+
+
+def _is_armv7(args):
+    head = _head(args)
+    return "--arch=armv7" in head or any(
+        a == "--arch" and i + 1 < len(head) and head[i + 1] == "armv7" for i, a in enumerate(head)
+    )
+
+
+def _has_opt(args, name):
+    flag = f"--{name}"
+    prefix = f"--{name}="
+    return any(a == flag or a.startswith(prefix) for a in _head(args))
+
+
+def _strip_flag(args, name):
+    flag = f"--{name}"
+    out = []
+    for i, a in enumerate(args):
+        if a == "--":
+            out.extend(args[i:])
+            break
+        if a == flag:
+            continue
+        out.append(a)
+    return out
+
+
+def _stages_in(args):
+    head = _head(args)
+    return [
+        a for i, a in enumerate(head)
+        if a in KNOWN_STAGES and (i == 0 or head[i - 1] not in _VALUE_OPTS)
+    ]
+
+
+def want_livearea(args):
+    """Whether this invocation should auto-generate and inject PS Vita LiveArea art."""
+    if not _is_armv7(args):
+        return False
+    if _has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"):
+        return False
+    stages = _stages_in(args)
+    return (not stages) or ("vpk" in stages)
+
+
+def export_livearea(radical_root, out_dir=LIVEAREA_DIR, *, force=False):
+    """Generates verified PS Vita LiveArea art in `out_dir` from `recovered/livearea.json`."""
+    for p in (str(Path(radical_root) / "tools" / "web-builder"), str(HERE.parent / "tools")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import t2d_livearea  # noqa: E402
+    t2d_livearea.build_livearea(out_dir=Path(out_dir), force=force)
+    return Path(out_dir)
 
 
 def reserved(args):
@@ -53,13 +119,26 @@ def command(radical, args):
 
 
 def main(argv=None):
-    args = sys.argv[1:] if argv is None else argv
+    args = list(sys.argv[1:] if argv is None else argv)
     bad = reserved(args)
     if bad:
         sys.exit(f"{', '.join(bad)}: --pack and --work are set by this wrapper (recovered/, work/)")
+    if "--export-livearea" in _head(args):
+        args = _strip_flag(args, "export-livearea")
+        radical = locate.radical(needs=("web_builder", "port_helpers"), exe=False)
+        out_dir = export_livearea(radical)
+        print(f"exported LiveArea art: {out_dir}")
+        if not args:
+            return
+    do_livearea = want_livearea(args)
+    args = _strip_flag(args, "no-livearea")
     # vita_target too: the game pack names vita.cg_programs (vita_target 8), which an older Radical's pack loader refuses
     # or, before pack.py knew the key, would not package.
-    radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)
+    needs = ("pipeline", "vita_target", "web_builder") if do_livearea else ("pipeline", "vita_target")
+    radical = locate.radical(needs=needs, exe=False)
+    if do_livearea:
+        la_dir = export_livearea(radical)
+        args = ["--vita-livearea", str(la_dir)] + args
     env = dict(os.environ, T2D_PORT=str(locate.port()))
     record = locate.WORK / "recovered" / "sources.json"
     record.parent.mkdir(parents=True, exist_ok=True)
