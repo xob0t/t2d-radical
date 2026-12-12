@@ -44,10 +44,11 @@ WORK = REPO / "work"
 # texture_pack 8: the manifest format tools/atlas-repack/pack.py writes, and the only one Radical's tools read
 # (xob0t/radical#100): named groups, read ahead when the game's code names them through Radical.TexturePack.Preload,
 # which recovered/passes/ScenePreload.cs calls.
-# web_builder 4: carries the VPK's cg/ into the web base and names it in radical-game.txt.
+# web_builder 5: carries the VPK's cg/ into the web base and names it in radical-game.txt; 5 also carries a
+# precompiled shader cache when the VPK has one (xob0t/radical#564; T2D's VPK compiles its shaders on the console).
 # port_helpers 1: tools/port_locate.py (this file's work), Radical's repair engine for a pack that names none
 # (game-pack.json's toolchain has no engine) and PlatformStubs (xob0t/radical#103).
-API = {"pipeline": 4, "run_harness": 3, "vita_target": 10, "texture_pack": 8, "web_builder": 4, "port_helpers": 1}
+API = {"pipeline": 4, "run_harness": 3, "vita_target": 10, "texture_pack": 8, "web_builder": 5, "port_helpers": 1}
 
 
 def _radical_root():
