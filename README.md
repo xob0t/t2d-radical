@@ -18,7 +18,7 @@ Build a ready-to-install PS Vita VPK from your own PC install of Terminator 2D: 
    - The builder verifies your install (`GameAssembly.dll` and `global-metadata.dat` SHA-256), repacks the 4096² atlases into a Vita texture pack, composes the LiveArea art and 33-trophy `TROPHY.TRP`, and writes a self-contained `Terminator2D.vpk`.
 3. Copy `Terminator2D.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (leave ~1.3 GB free while installing; ~610 MB once installed).
 4. **PS Vita requirements:** HENkaku or Ensō, VitaShell, and `libshacccg.suprx` (for first-launch shader compilation, cached afterwards). **No `kubridge` or `FdFix` required.** Saves live under `ux0:data/radical/`.
-5. **Native PS Vita Trophies (optional):** the VPK includes all 33 native trophies (1 Platinum, 5 Gold, 12 Silver, 15 Bronze) in 13 languages. On retail PS Vita hardware, install **NoTrpDrm** under `*main` in `ur0:tai/config.txt` to enable native trophy popups; without it the game still runs normally using its built-in achievement banners.
+5. **Native PS Vita Trophies (optional):** the VPK includes all 33 native trophies (1 Platinum, 5 Gold, 12 Silver, 15 Bronze) in 13 languages. On retail PS Vita hardware, install **NoTrpDrm** under `*main` in `ur0:tai/config.txt` to enable native trophy popups; without it the game still runs normally using its built-in achievement banners. See [docs/trophies.md](docs/trophies.md) for details and the full trophy list.
 
 The prebuilt Vita base (`eboot.bin`, title ID `TNFR00001`) is built with Radical's clean-room zero-Unity `dn2cpp` AOT runtime and open `vitasdk` — **no Unity `libil2cpp`, no `global-metadata.dat`, no Sony SDK, and no game files** are in this repo. GitHub Pages fetches and SHA-256/manifest-verifies `t2d-web-base.tar.gz` from [GitHub Releases](https://github.com/xob0t/t2d-radical/releases) at deploy time.
 
@@ -59,7 +59,7 @@ The current release, v0.4.0 (2026-12-05), carries these audio fixes; v0.3.0 coul
 - `tools/atlas-repack/`: repacks T2D's twelve 4096² atlases into Radical's format 8 LZ4 texture pack container and manifest ([docs/atlas-repack.md](docs/atlas-repack.md)).
 - `scripts/vita/`: `build.py` (builds T2D's Vita VPK with `dn2cpp`, the Vita's only backend, and runs it on Vita3K or console), `stage_data.py` (stages T2D's data and verified texture packs), `stage_web.py` (stages/bundles the browser builder), and `scripts/input/` (input scripts for menus and levels).
 - `coverage/`: level coverage runs (all 19 levels on PC), save round-trip checks, and test harnesses.
-- `docs/`: measured results and notes for the recovered build, coverage, performance, Vita probes, and Vita hardware/Vita3K runs ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md)).
+- `docs/`: measured results and notes for the recovered build, coverage, performance, Vita probes, Vita hardware/Vita3K runs, and native Vita trophies ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md), [trophies.md](docs/trophies.md)).
 
 Nothing from the game is in this repo. The recovered pipeline, atlas repack, Vita staging tools, and browser builder all verify your install's build identity (`GameAssembly.dll` and `global-metadata.dat` SHA-256); a direct `radical.exe` run of the shipped PC binary does not.
 

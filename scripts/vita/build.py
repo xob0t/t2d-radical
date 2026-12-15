@@ -171,9 +171,12 @@ def generate_vita_assets(radical, game_dir, *, want_livearea=True, want_trophies
             sys.exit(f"livearea: {exc}; pass --no-livearea to build without LiveArea art")
         livearea_out = LIVEAREA_DIR
     if want_trophies:
-        t2d_trophies.build_trophies_from_resources(
-            res_assets, table, out_path=TROPHY_TRP, comm_id=TROPHY_COMM_ID, text_assets=text_assets
-        )
+        try:
+            t2d_trophies.build_trophies_from_resources(
+                res_assets, table, out_path=TROPHY_TRP, comm_id=TROPHY_COMM_ID, text_assets=text_assets
+            )
+        except (RuntimeError, ValueError, OSError) as exc:
+            sys.exit(f"trophies: {exc}; pass --no-trophies to build without trophies")
         trophy_out = TROPHY_TRP
     return livearea_out, trophy_out
 
@@ -211,12 +214,18 @@ def build(a, rest):
             vpk_extra += ["--no-livearea"]
         if trophy_trp is not None:
             vpk_extra += ["--vita-trophy", f"{TROPHY_COMM_ID}={trophy_trp}"]
+        elif getattr(a, "no_trophies", False) and not _has_opt(rest, "vita-trophy"):
+            vpk_extra += ["--no-trophies"]
         vpk_rest = _strip_opt(rest, "rewind-output") if pre_vpk else rest
         rc = subprocess.run(base_cmd + ["vpk"] + vpk_rest + vpk_extra).returncode
         if rc != 0:
             sys.exit(rc)
     else:
-        extra = ["--no-livearea"] if (getattr(a, "no_livearea", False) and not _has_opt(rest, "vita-livearea")) else []
+        extra = []
+        if getattr(a, "no_livearea", False) and not _has_opt(rest, "vita-livearea"):
+            extra.append("--no-livearea")
+        if getattr(a, "no_trophies", False) and not _has_opt(rest, "vita-trophy"):
+            extra.append("--no-trophies")
         cmd = base_cmd + extra + list(a.stages) + rest
         rc = subprocess.run(cmd).returncode
         if rc != 0:
