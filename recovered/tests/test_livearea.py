@@ -416,6 +416,7 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
                         mock.patch.object(build.locate, "port", return_value=Path("C:/port")), \
                         mock.patch.object(build.locate, "sources", return_value={}), \
                         mock.patch.object(build, "export_livearea") as exp_la, \
+                        mock.patch.object(build, "export_trophies") as exp_trp, \
                         mock.patch.object(build.subprocess, "run",
                                           side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
                     with self.assertRaises(SystemExit) as e:
@@ -423,7 +424,9 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
                 self.assertEqual(e.exception.code, 0)
                 loc.assert_called_once_with(needs=("pipeline", "vita_target"), exe=False)
                 exp_la.assert_not_called()
+                exp_trp.assert_not_called()
                 self.assertNotIn("--vita-livearea", calls[0])
+                self.assertNotIn("--vita-trophy", calls[0])
                 self.assertIn(flag, calls[0])
 
     def test_main_uses_game_bubble_and_verified_cache_offline_without_network(self):
@@ -432,6 +435,7 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
         for name, payload in self.synth_bytes.items():
             (cache_dir / name).write_bytes(payload)
         out_dir = self.tmp / "livearea-out"
+        trp_out = self.tmp / "TROPHY.TRP"
         calls = []
         radical_root = Path(livearea.__file__).resolve().parents[2]
         with mock.patch.object(t2d_livearea, "DEFAULT_CONFIG", self.cfg_path), \
@@ -439,6 +443,7 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
                 mock.patch.object(t2d_livearea, "_extract_game_bubble_sprites",
                                   return_value={"IMAGE_HIGH_T800_ARRAY_3": self.t800_sprite}) as ext, \
                 mock.patch.object(build, "LIVEAREA_DIR", out_dir), \
+                mock.patch.object(build, "export_trophies", return_value=trp_out) as exp_trp, \
                 mock.patch.object(t2d_livearea.urllib.request, "urlopen",
                                   side_effect=AssertionError("network access must not happen on cache hit")), \
                 mock.patch.object(build.locate, "radical", return_value=radical_root) as loc, \
@@ -452,8 +457,11 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
         loc.assert_called_once_with(needs=("pipeline", "vita_target", "web_builder"), exe=False)
         ext.assert_called_once()
         self.assertEqual(ext.call_args.kwargs["game_dir"], "C:/t2d")
+        exp_trp.assert_called_once_with(radical_root, game_dir="C:/t2d")
         self.assertIn("--vita-livearea", calls[0])
         self.assertEqual(calls[0][calls[0].index("--vita-livearea") + 1], str(out_dir))
+        self.assertIn("--vita-trophy", calls[0])
+        self.assertEqual(calls[0][calls[0].index("--vita-trophy") + 1], f"{build.TROPHY_COMM_ID}={trp_out}")
         self.assertEqual(len(livearea.validate_livearea(livearea.collect_livearea_dir(out_dir))), 5)
         # Verify the written icon0 matches the game sprite and bg0/startup/pic0 match the Steam cache.
         expected = t2d_livearea.make_livearea_files(
@@ -464,10 +472,12 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
 
     def test_main_splits_pre_vpk_stages_before_extracting_game_bubble(self):
         calls = []
+        trp_out = self.tmp / "TROPHY.TRP"
         with mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")), \
                 mock.patch.object(build.locate, "port", return_value=Path("C:/port")), \
                 mock.patch.object(build.locate, "sources", return_value={}), \
                 mock.patch.object(build, "export_livearea", return_value=self.tmp / "la") as exp_la, \
+                mock.patch.object(build, "export_trophies", return_value=trp_out) as exp_trp, \
                 mock.patch.object(build.subprocess, "run",
                                   side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
             with self.assertRaises(SystemExit) as e:
@@ -478,10 +488,13 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
         self.assertNotIn("vpk", calls[0])
         self.assertIn("--rewind-output", calls[0])
         exp_la.assert_called_once_with(Path("C:/rad"), game_dir="C:/t2d")
+        exp_trp.assert_called_once_with(Path("C:/rad"), game_dir="C:/t2d")
         self.assertIn("vpk", calls[1])
         self.assertNotIn("--rewind-output", calls[1])
         self.assertIn("--vita-livearea", calls[1])
         self.assertEqual(calls[1][calls[1].index("--vita-livearea") + 1], str(self.tmp / "la"))
+        self.assertIn("--vita-trophy", calls[1])
+        self.assertEqual(calls[1][calls[1].index("--vita-trophy") + 1], f"{build.TROPHY_COMM_ID}={trp_out}")
 
     def test_main_cold_cache_offline_fails_closed_naming_no_livearea(self):
         cold_cache = self.tmp / "cold-store"
@@ -492,6 +505,8 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
                 mock.patch.object(t2d_livearea, "_extract_game_bubble_sprites",
                                   return_value={"IMAGE_HIGH_T800_ARRAY_3": self.t800_sprite}), \
                 mock.patch.object(build, "LIVEAREA_DIR", out_dir), \
+                mock.patch.object(build, "export_trophies",
+                                  side_effect=AssertionError("must fail closed on livearea before trophies")), \
                 mock.patch.object(t2d_livearea.urllib.request, "urlopen",
                                   side_effect=urllib.error.URLError("offline")), \
                 mock.patch.object(build.locate, "radical", return_value=radical_root), \
@@ -511,15 +526,19 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
                 mock.patch.object(build.locate, "port", return_value=Path("C:/port")), \
                 mock.patch.object(build.locate, "sources", return_value={}), \
                 mock.patch.object(build, "export_livearea") as exp_la, \
+                mock.patch.object(build, "export_trophies") as exp_trp, \
                 mock.patch.object(build.subprocess, "run",
                                   side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
             with self.assertRaises(SystemExit) as e:
-                build.main(["--arch", "armv7", "--no-livearea", "vpk"])
+                build.main(["--arch", "armv7", "--no-livearea", "--no-trophies", "vpk"])
         self.assertEqual(e.exception.code, 0)
         loc.assert_called_once_with(needs=("pipeline", "vita_target"), exe=False)
         exp_la.assert_not_called()
+        exp_trp.assert_not_called()
         self.assertNotIn("--vita-livearea", calls[0])
         self.assertNotIn("--no-livearea", calls[0])
+        self.assertNotIn("--vita-trophy", calls[0])
+        self.assertNotIn("--no-trophies", calls[0])
 
 
 if __name__ == "__main__":

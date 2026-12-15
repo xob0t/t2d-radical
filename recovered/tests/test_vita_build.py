@@ -167,6 +167,7 @@ class PackCommand(unittest.TestCase):
                 self.assertEqual("--vita-livearea" in calls[0], not no_la)
                 self.assertEqual("--no-livearea" in calls[0], no_la)
                 self.assertEqual("--vita-trophy" in calls[0], not no_trp)
+                self.assertEqual("--no-trophies" in calls[0], no_trp)
 
         # 3. User override in rest suppresses auto-generation for that artifact without clobbering user's flag.
         calls.clear()
