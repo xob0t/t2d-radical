@@ -599,12 +599,14 @@ def verify_with_psp2pubcmd(trp_path, *, pubcmd=None, log=print) -> dict:
         [str(exe), 'file_verify', '--iformat', 'psp2_trp', str(trp_path)],
         capture_output=True,
         text=True,
+        timeout=30,
         check=False,
     )
     output = '\n'.join(part for part in (proc.stdout, proc.stderr) if part).strip()
     lines = output.splitlines() if output else []
+    fatal_lines = [ln.strip() for ln in lines if ln.lstrip().startswith('[Fatal]')]
     error_lines = [ln.strip() for ln in lines if ln.lstrip().startswith('[Error]')]
-    disallowed = [ln for ln in error_lines if not _is_allowed_pubcmd_error(ln)]
+    disallowed = fatal_lines + [ln for ln in error_lines if not _is_allowed_pubcmd_error(ln)]
 
     if disallowed:
         xml_amp = [ln for ln in disallowed if 'Invalid XML text(&)' in ln]
@@ -621,7 +623,9 @@ def verify_with_psp2pubcmd(trp_path, *, pubcmd=None, log=print) -> dict:
             f'{preview}{more}{note}'
         )
 
-    if proc.returncode != 0 and not error_lines:
+    if proc.returncode not in (0, 1):
+        raise ValueError(f'psp2pubcmd exited abnormally (exit {proc.returncode}): {output or "no output"}')
+    if proc.returncode == 1 and not error_lines:
         raise ValueError(f'psp2pubcmd failed (exit {proc.returncode}): {output or "no output"}')
 
     status = 'ok (unsigned TROPCONF.SFM only)' if error_lines else 'ok'
@@ -667,6 +671,8 @@ def verify_trp_file(
     conf_root = ET.fromstring(tropconf_bytes)
     if conf_root.tag != 'trophyconf':
         raise ValueError(f'TROPCONF.SFM root tag is {conf_root.tag!r}, expected "trophyconf"')
+    if conf_root.attrib.get('version') != '1.1':
+        raise ValueError(f'TROPCONF.SFM version is {conf_root.attrib.get("version")!r}, expected "1.1"')
     if conf_root.attrib.get('platform') != trp_mod.SFM_PLATFORM:
         raise ValueError(f'TROPCONF.SFM platform is {conf_root.attrib.get("platform")!r}, expected {trp_mod.SFM_PLATFORM!r}')
     if conf_root.attrib.get('policy') != TROPHY_POLICY:
@@ -675,6 +681,13 @@ def verify_trp_file(
     got_ver = (ver_node.text or '').strip() if ver_node is not None else ''
     if got_ver != TROPHIES_VERSION:
         raise ValueError(f'TROPCONF.SFM trophyset-version is {got_ver!r}, expected {TROPHIES_VERSION!r}')
+    pl_node = conf_root.find('parental-level')
+    conf_parental = (
+        pl_node.attrib.get('license-area'),
+        (pl_node.text or '').strip() if pl_node is not None else None,
+    ) if pl_node is not None else None
+    if conf_parental is None or conf_parental[1] == '':
+        raise ValueError('TROPCONF.SFM is missing <parental-level>')
 
     conf_trophies = conf_root.findall('trophy')
     if len(conf_trophies) != TROPHY_COUNT:
@@ -716,9 +729,27 @@ def verify_trp_file(
             sroot = ET.fromstring(sfm_bytes)
         except ET.ParseError as exc:
             raise ValueError(f'{sfm_name} is not valid XML: {exc}') from None
+        if sroot.tag != 'trophyconf':
+            raise ValueError(f'{sfm_name} root tag is {sroot.tag!r}, expected "trophyconf"')
+        if sroot.attrib.get('version') != '1.1':
+            raise ValueError(f'{sfm_name} version is {sroot.attrib.get("version")!r}, expected "1.1"')
+        if sroot.attrib.get('platform') != trp_mod.SFM_PLATFORM:
+            raise ValueError(f'{sfm_name} platform is {sroot.attrib.get("platform")!r}, expected {trp_mod.SFM_PLATFORM!r}')
+        if sroot.attrib.get('policy') != TROPHY_POLICY:
+            raise ValueError(f'{sfm_name} policy is {sroot.attrib.get("policy")!r}, expected {TROPHY_POLICY!r}')
         nc = sroot.find('npcommid')
         if nc is None or (nc.text or '').strip() != comm_id:
             raise ValueError(f'{sfm_name} <npcommid> does not match {comm_id!r}')
+        sver = sroot.find('trophyset-version')
+        if sver is None or (sver.text or '').strip() != got_ver:
+            raise ValueError(f'{sfm_name} <trophyset-version> does not match {got_ver!r}')
+        spl = sroot.find('parental-level')
+        sfm_parental = (
+            spl.attrib.get('license-area'),
+            (spl.text or '').strip(),
+        ) if spl is not None else None
+        if sfm_parental != conf_parental:
+            raise ValueError(f'{sfm_name} <parental-level> {sfm_parental!r} != TROPCONF.SFM {conf_parental!r}')
         t_name = sroot.find('title-name')
         t_detail = sroot.find('title-detail')
         trp_mod._check_text(
@@ -764,14 +795,13 @@ def verify_trp_file(
             )
 
     trp_mod._validate_png_bytes(entries['ICON0.PNG'], trp_mod.ICON0_SIZE, 'ICON0.PNG')
-    ach_pngs = set()
+    all_pngs = set()
     for tid in range(TROPHY_COUNT):
         fname = f'TROP{tid:03d}.PNG'
         trp_mod._validate_png_bytes(entries[fname], trp_mod.TROPHY_ICON_SIZE, fname)
-        if tid >= 1:
-            ach_pngs.add(entries[fname])
-    if len(ach_pngs) != NUM_ACHIEVEMENTS:
-        raise ValueError(f'expected {NUM_ACHIEVEMENTS} distinct achievement PNGs (TROP001..TROP032), got {len(ach_pngs)}')
+        all_pngs.add(entries[fname])
+    if len(all_pngs) != TROPHY_COUNT:
+        raise ValueError(f'expected {TROPHY_COUNT} distinct trophy PNGs (TROP000..TROP032), got {len(all_pngs)}')
 
     if log is not None:
         log(
@@ -857,6 +887,31 @@ def dump_trp_file(trp_path, *, extract_dir=None, radical_root=None, log=print) -
     return entries
 
 
+def _effective_vpk_trophy_comm_id(vpk_path: Path):
+    """Returns the NP comm ID the Vita host will load from `vpk_path` (`radical-game.txt` / `param.sfo`), or None."""
+    import zipfile
+
+    with zipfile.ZipFile(vpk_path, 'r') as zf:
+        names = set(zf.namelist())
+        if 'radical-game.txt' in names:
+            for raw_line in zf.read('radical-game.txt').decode('utf-8', 'replace').splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith('#'):
+                    continue
+                parts = line.split(None, 1)
+                if len(parts) == 2 and parts[0] == 'trophy_comm_id' and parts[1].strip():
+                    return parts[1].strip()
+        if 'sce_sys/param.sfo' in names:
+            try:
+                import export_base
+                title_id = export_base.parse_sfo_title_id(zf.read('sce_sys/param.sfo'))
+                if len(title_id) == 9:
+                    return f'{title_id}_00'
+            except Exception:
+                pass
+    return None
+
+
 def main(argv=None):
     import argparse
 
@@ -901,6 +956,11 @@ def main(argv=None):
             )
             if a.pack_vpk:
                 _la, trp_mod = _load_radical_web_builder()
+                expected_comm = _effective_vpk_trophy_comm_id(Path(a.pack_vpk))
+                if expected_comm is not None and a.comm_id != expected_comm:
+                    raise ValueError(
+                        f'--comm-id {a.comm_id!r} does not match VPK effective trophy_comm_id {expected_comm!r}'
+                    )
                 digest = trp_mod.pack_vpk_trophy(
                     Path(a.pack_vpk),
                     a.comm_id,

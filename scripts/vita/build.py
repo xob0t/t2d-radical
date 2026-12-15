@@ -70,7 +70,7 @@ TEXTURE_PACK = locate.WORK / "texture-pack" / "rgba4444" / "manifest.bin"  # too
 LIVEAREA_DIR = locate.WORK / "livearea"
 TROPHY_TRP = locate.WORK / "trophies" / "TROPHY.TRP"
 TROPHY_COMM_ID = "TNFR00001_00"
-OWNED = ("arch", "game", "backend")  # this wrapper's options: never forwarded
+OWNED = ("arch", "game", "backend", "no-livearea", "no-trophies", "export-trophies")  # this wrapper's options: never forwarded
 
 
 def owned(args):

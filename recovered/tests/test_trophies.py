@@ -238,7 +238,7 @@ class T2DTrophiesPyodideAndCliTest(unittest.TestCase):
         bad_dup["TROP022.PNG"] = bad_dup["TROP001.PNG"]
         p = self.tmp / "dup_icon.trp"
         p.write_bytes(trp.pack_trp(list(bad_dup.items())))
-        with self.assertRaisesRegex(ValueError, "distinct achievement PNGs"):
+        with self.assertRaisesRegex(ValueError, "distinct trophy PNGs"):
             t2d_trophies.verify_trp_file(p, run_pubcmd=False, log=None)
 
         # 6. SFM missing signature placeholder (starts with <?xml ...?>)
@@ -371,7 +371,8 @@ class RecoveredBuildTrophyWiringTest(unittest.TestCase):
     def test_trophies_only_without_livearea_requests_web_builder(self):
         calls = []
         trp_out = self.tmp / "TROPHY.TRP"
-        with mock.patch.object(rec_build.locate, "radical", return_value=Path("C:/rad")) as loc, \
+        with mock.patch.object(rec_build.locate, "WORK", self.tmp), \
+                mock.patch.object(rec_build.locate, "radical", return_value=Path("C:/rad")) as loc, \
                 mock.patch.object(rec_build.locate, "port", return_value=Path("C:/port")), \
                 mock.patch.object(rec_build.locate, "sources", return_value={}), \
                 mock.patch.object(rec_build, "export_livearea") as exp_la, \
@@ -391,7 +392,8 @@ class RecoveredBuildTrophyWiringTest(unittest.TestCase):
 
     def test_explicit_vita_trophy_suppresses_auto_generation(self):
         calls = []
-        with mock.patch.object(rec_build.locate, "radical", return_value=Path("C:/rad")) as loc, \
+        with mock.patch.object(rec_build.locate, "WORK", self.tmp), \
+                mock.patch.object(rec_build.locate, "radical", return_value=Path("C:/rad")) as loc, \
                 mock.patch.object(rec_build.locate, "port", return_value=Path("C:/port")), \
                 mock.patch.object(rec_build.locate, "sources", return_value={}), \
                 mock.patch.object(rec_build, "export_livearea") as exp_la, \
@@ -458,6 +460,89 @@ class RecoveredBuildTrophyWiringTest(unittest.TestCase):
                         rec_build.want_livearea(rec_args),
                         f"recovered/build.py would double-generate LiveArea for {rec_args}",
                     )
+
+
+    def test_export_trophies_refuses_extra_args(self):
+        with self.assertRaises(SystemExit) as e:
+            rec_build.main(["--arch", "armv7", "--export-trophies", "vpk"])
+        self.assertIn("standalone", str(e.exception.code))
+
+    def test_stages_after_double_dash_parsed_and_stripped(self):
+        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "--", "link"]))
+        self.assertTrue(rec_build.want_trophies(["--arch", "armv7", "--", "vpk"]))
+        calls = []
+        trp_out = self.tmp / "TROPHY.TRP"
+        with mock.patch.object(rec_build.locate, "WORK", self.tmp), \
+                mock.patch.object(rec_build.locate, "radical", return_value=Path("C:/rad")), \
+                mock.patch.object(rec_build.locate, "port", return_value=Path("C:/port")), \
+                mock.patch.object(rec_build.locate, "sources", return_value={}), \
+                mock.patch.object(rec_build, "export_trophies", return_value=trp_out), \
+                mock.patch.object(rec_build.subprocess, "run",
+                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            with self.assertRaises(SystemExit) as e:
+                rec_build.main(["--arch", "armv7", "--no-livearea", "--", "recover", "vpk"])
+        self.assertEqual(e.exception.code, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0].count("recover"), 1)
+        self.assertNotIn("vpk", calls[0])
+        self.assertEqual(calls[1].count("vpk"), 1)
+        self.assertNotIn("recover", calls[1])
+
+    def test_vita_build_rejects_forwarded_opt_outs_and_export(self):
+        for flag in ("--no-trophies", "--no-livearea", "--export-trophies"):
+            self.assertEqual(vita_build.owned([flag]), [flag])
+
+    def test_verify_rejects_localized_sfm_schema_mismatch_and_platinum_dup_and_fatal_pubcmd(self):
+        res_path, table = _make_synthetic_trp_resources(self.tmp)
+        raw = t2d_trophies.build_trophies_from_resources(res_path, table, log=None)
+        entries = trp.unpack_trp(raw)
+
+        # Mutated localized SFM root/platform/version must fail verification.
+        for bad_sfm in (
+            entries["TROP_01.SFM"].replace(b"<trophyconf ", b"<unrelated ").replace(b"</trophyconf>", b"</unrelated>"),
+            entries["TROP_01.SFM"].replace(b'platform="psp2"', b'platform="ps4"'),
+            entries["TROP_01.SFM"].replace(b"<trophyset-version>01.00</trophyset-version>", b"<trophyset-version>02.00</trophyset-version>"),
+        ):
+            mut = dict(entries)
+            mut["TROP_01.SFM"] = bad_sfm
+            p = self.tmp / "bad_loc.trp"
+            p.write_bytes(trp.pack_trp(list(mut.items())))
+            with self.assertRaises(ValueError):
+                t2d_trophies.verify_trp_file(p, run_pubcmd=False, radical_root=RADICAL, log=None)
+
+        # Duplicate Platinum icon (TROP000 == TROP001) must fail verification.
+        mut_plat = dict(entries)
+        mut_plat["TROP000.PNG"] = mut_plat["TROP001.PNG"]
+        p_plat = self.tmp / "dup_plat.trp"
+        p_plat.write_bytes(trp.pack_trp(list(mut_plat.items())))
+        with self.assertRaisesRegex(ValueError, "33 distinct"):
+            t2d_trophies.verify_trp_file(p_plat, run_pubcmd=False, radical_root=RADICAL, log=None)
+
+        # psp2pubcmd fatal diagnostic or abnormal exit code (-1) must fail even with unsigned notice.
+        fake_pub = self.tmp / "psp2pubcmd.exe"
+        fake_pub.write_bytes(b"")
+        p_ok = self.tmp / "ok.trp"
+        p_ok.write_bytes(raw)
+        for rc, out in (
+            (-1, "[Error]\tTROPHY.TRP:TROPCONF.SFM: Not signed.\n"),
+            (1, "[Error]\tTROPHY.TRP:TROPCONF.SFM: Not signed.\n[Fatal]\taborted\n"),
+        ):
+            with mock.patch("subprocess.run", return_value=mock.Mock(returncode=rc, stdout=out, stderr="")):
+                with self.assertRaises(ValueError):
+                    t2d_trophies.verify_with_psp2pubcmd(p_ok, pubcmd=fake_pub, log=None)
+
+    def test_pack_vpk_rejects_mismatched_comm_id(self):
+        res_path, table = _make_synthetic_trp_resources(self.tmp)
+        raw = t2d_trophies.build_trophies_from_resources(res_path, table, log=None)
+        vpk = self.tmp / "bad_comm.vpk"
+        with zipfile.ZipFile(vpk, "w") as zf:
+            zf.writestr("radical-game.txt", "trophy_comm_id OTHR00001_00\n")
+        trp_out = self.tmp / "TROPHY.TRP"
+        trp_out.write_bytes(raw)
+        with mock.patch.object(t2d_trophies, "build_trophies", return_value=raw):
+            with self.assertRaises(SystemExit) as e:
+                t2d_trophies.main(["build", "--out", str(trp_out), "--pack-vpk", str(vpk), "--quiet"])
+        self.assertIn("effective trophy_comm_id", str(e.exception.code))
 
 
 if __name__ == "__main__":

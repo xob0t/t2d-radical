@@ -114,13 +114,17 @@ def _strip_opt(args, name):
 
 def _strip_stages(args):
     out = []
+    after_dd = False
     for i, a in enumerate(args):
-        if a == "--":
-            out.extend(args[i:])
-            break
-        if a in KNOWN_STAGES and (i == 0 or args[i - 1] not in _VALUE_OPTS):
+        if not after_dd and a == "--":
+            after_dd = True
+            out.append(a)
+            continue
+        if a in KNOWN_STAGES and (after_dd or i == 0 or args[i - 1] not in _VALUE_OPTS):
             continue
         out.append(a)
+    if out and out[-1] == "--":
+        out.pop()
     return out
 
 
@@ -132,11 +136,15 @@ def _insert_before_dd(args, extra):
 
 
 def _stages_in(args):
-    head = _head(args)
-    return [
-        a for i, a in enumerate(head)
-        if a in KNOWN_STAGES and (i == 0 or head[i - 1] not in _VALUE_OPTS)
-    ]
+    stages = []
+    after_dd = False
+    for i, a in enumerate(args):
+        if not after_dd and a == "--":
+            after_dd = True
+            continue
+        if a in KNOWN_STAGES and (after_dd or i == 0 or args[i - 1] not in _VALUE_OPTS):
+            stages.append(a)
+    return stages
 
 
 def want_livearea(args):
@@ -230,15 +238,17 @@ def main(argv=None):
         sys.exit(f"{', '.join(bad)}: --pack and --work are set by this wrapper (recovered/, work/)")
     if "--export-trophies" in _head(args):
         rest = _strip_flag(args, "export-trophies")
+        leftover = _strip_opt(rest, "game")
+        if leftover:
+            sys.exit(
+                "--export-trophies is a standalone command (only accepts --game); "
+                f"unexpected extra arguments: {' '.join(leftover)}"
+            )
         game_dir = _opt_value(rest, "game")
         radical = locate.radical(needs=("web_builder",), exe=False)
         trp_path = export_trophies(radical, game_dir=game_dir)
         print(f"exported PS Vita trophies: {trp_path}")
-        if not _strip_opt(rest, "game"):
-            return
-        args = rest
-        if _is_armv7(args) and not _has_opt(args, "vita-trophy") and not _has_opt(args, "no-trophies"):
-            args = ["--vita-trophy", f"{TROPHY_COMM_ID}={trp_path}"] + args
+        return
     do_livearea = want_livearea(args)
     do_trophies = want_trophies(args)
     args = _strip_flag(_strip_flag(args, "no-livearea"), "no-trophies")

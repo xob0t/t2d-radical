@@ -17,43 +17,43 @@ Sony `"large"` policy requires a point total in `[950, 1050]` (Gold = 90, Silver
 
 - **1 Platinum** (0 pts) + **5 Gold** (450 pts) + **12 Silver** (360 pts) + **15 Bronze** (225 pts) = **1,035 pts**
 - Trophy `000` (`NO FATE`, `pid="-1"`) is the Platinum trophy; `SceNpTrophy` awards it automatically when trophies `001`–`032` (`pid="000"`) are all unlocked.
-- T2D achievement index `i` (`0..31`) maps directly to PS Vita trophy ID `i + 1` (`001..032`).
+- T2D achievement index `i` (`0..31`) maps directly to PS Vita trophy ID `i + 1` (`001..032`). Localized titles and descriptions are extracted at build time from `resources.assets` (`achievement_title_0..31` / `achievement_desc_0..31`) and are not committed to this repository; run `python -I tools/t2d_trophies.py dump work/trophies/TROPHY.TRP` to inspect the resolved text from your build.
 
-| Trophy ID | T2D Index | Grade | Pts | Name (`TROP.SFM`) | Description (`TROP.SFM`) |
-|---|---|---|---|---|---|
-| `000` | — | Platinum (`P`) | 0 | NO FATE | Unlock all other trophies. |
-| `001` | `0` | Silver (`S`) | 30 | SPARE DYSON | COMPLETE THE 'SPARE DYSON' ROUTE |
-| `002` | `1` | Silver (`S`) | 30 | SARAH KILLS DYSON | COMPLETE THE 'SARAH KILLS DYSON' ROUTE |
-| `003` | `2` | Silver (`S`) | 30 | TERMINATOR KILLS DYSON | COMPLETE THE 'TERMINATOR KILLS DYSON' ROUTE |
-| `004` | `3` | Bronze (`B`) | 15 | 25 CHAIN | ATTAIN A 25 CHAIN |
-| `005` | `4` | Bronze (`B`) | 15 | 50 CHAIN | ATTAIN A 50 CHAIN |
-| `006` | `5` | Silver (`S`) | 30 | 100 CHAIN | ATTAIN A 100 CHAIN |
-| `007` | `6` | Silver (`S`) | 30 | COMPLETE STORY HARD | COMPLETE ANY ROUTE ON 'HARD' DIFFICULTY |
-| `008` | `7` | Gold (`G`) | 90 | COMPLETE STORY VERY HARD | COMPLETE ANY ROUTE ON 'VERY HARD' DIFFICULTY |
-| `009` | `8` | Gold (`G`) | 90 | COMPLETE STORY HARD S | COMPLETE ANY ROUTE ON 'HARD' DIFFICULTY WITH AN 'S' RANK |
-| `010` | `9` | Bronze (`B`) | 15 | KICK IN THE DOOR! | KICK A DOOR OPEN TAKING OUT 3 OR MORE ENEMIES |
-| `011` | `10` | Bronze (`B`) | 15 | LASER FOCUS | CLEAR DESERT TOWN USING ONLY AIMED SHOTS |
-| `012` | `11` | Silver (`S`) | 30 | MAN'S BEST FRIEND | COMPLETE STORY MODE WITHOUT KILLING DOG ENEMIES |
-| `013` | `12` | Bronze (`B`) | 15 | STING LIKE A BEE | TAKE OUT 50 ENEMIES WITH THE MELEE ATTACK |
-| `014` | `13` | Silver (`S`) | 30 | SKYNET SECRET FINDER | COLLECT ALL OF THE HIDDEN SKYNET CONTINUES |
-| `015` | `14` | Bronze (`B`) | 15 | SPEED DEMON | COLLECT ALL SPEED UP ICONS ON TRUCK CHASE |
-| `016` | `15` | Silver (`S`) | 30 | STEALTH NINJA | MAKE IT THROUGH THE HOSPITAL WITHOUT BEING DETECTED |
-| `017` | `16` | Bronze (`B`) | 15 | MASTER OF UNLOCKING | UNLOCK EVERY DOOR IN THE HOSPITAL ON FIRST ATTEMPT |
-| `018` | `17` | Silver (`S`) | 30 | YOU'RE NOT THE BOSS OF ME | KILL ALL BOSSES IN BOSS RUSH MODE |
-| `019` | `18` | Bronze (`B`) | 15 | A CRACKING GOOD TIME | PERFORM 10 T-800 HEADBUTTS |
-| `020` | `19` | Bronze (`B`) | 15 | WATCH THE PAINTJOB | AVOID ALL OBSTACLES ON FREEWAY CHASE |
-| `021` | `20` | Bronze (`B`) | 15 | I'LL BE BACK | USE A CONTINUE ON A BOSS FIGHT |
-| `022` | `21` | Bronze (`B`) | 15 | GET SWOLE | MAX OUT THE ENERGY HEALTH BAR |
-| `023` | `22` | Bronze (`B`) | 15 | BAD TO THE BONE | PUNCH THE BIKER BAR JUKEBOX |
-| `024` | `23` | Bronze (`B`) | 15 | EASY MONEY | COMPLETE STORY MODE ON EASY |
-| `025` | `24` | Bronze (`B`) | 15 | HUNTER-KILLER | KILL EVERY ENEMY IN FUTURE WAR 1 |
-| `026` | `25` | Bronze (`B`) | 15 | PARKOUR!!! | SLIDE UNDERNEATH EVERY OPEN DOOR IN THE RESEARCH LAB |
-| `027` | `26` | Silver (`S`) | 30 | NO PIPEBOMBS | GET THROUGH BOSS RUSH WITHOUT USING A PIPEBOMB |
-| `028` | `27` | Silver (`S`) | 30 | TERMINATOR | KILL 250 ENEMIES IN INFINITE MODE |
-| `029` | `28` | Gold (`G`) | 90 | MOTHER OF THE FUTURE | COMPLETE MOTHER OF THE FUTURE MODE |
-| `030` | `29` | Gold (`G`) | 90 | SPEEDRUNNER | COMPLETE ARCADE MODE IN UNDER 15 MINUTES |
-| `031` | `30` | Gold (`G`) | 90 | S RANK | ACHIEVE AN 'S' RANK ON EVERY LEVEL |
-| `032` | `31` | Silver (`S`) | 30 | FIND ASSAULT RIFLES | FIND THE THREE HIDDEN ASSAULT RIFLES |
+| Trophy ID | T2D Index | Localization Keys | Grade | Pts |
+|---|---|---|---|---|
+| `000` | — | Platinum (`NO FATE`) | Platinum (`P`) | 0 |
+| `001` | `0` | `achievement_title_0` / `achievement_desc_0` | Silver (`S`) | 30 |
+| `002` | `1` | `achievement_title_1` / `achievement_desc_1` | Silver (`S`) | 30 |
+| `003` | `2` | `achievement_title_2` / `achievement_desc_2` | Silver (`S`) | 30 |
+| `004` | `3` | `achievement_title_3` / `achievement_desc_3` | Bronze (`B`) | 15 |
+| `005` | `4` | `achievement_title_4` / `achievement_desc_4` | Bronze (`B`) | 15 |
+| `006` | `5` | `achievement_title_5` / `achievement_desc_5` | Silver (`S`) | 30 |
+| `007` | `6` | `achievement_title_6` / `achievement_desc_6` | Silver (`S`) | 30 |
+| `008` | `7` | `achievement_title_7` / `achievement_desc_7` | Gold (`G`) | 90 |
+| `009` | `8` | `achievement_title_8` / `achievement_desc_8` | Gold (`G`) | 90 |
+| `010` | `9` | `achievement_title_9` / `achievement_desc_9` | Bronze (`B`) | 15 |
+| `011` | `10` | `achievement_title_10` / `achievement_desc_10` | Bronze (`B`) | 15 |
+| `012` | `11` | `achievement_title_11` / `achievement_desc_11` | Silver (`S`) | 30 |
+| `013` | `12` | `achievement_title_12` / `achievement_desc_12` | Bronze (`B`) | 15 |
+| `014` | `13` | `achievement_title_13` / `achievement_desc_13` | Silver (`S`) | 30 |
+| `015` | `14` | `achievement_title_14` / `achievement_desc_14` | Bronze (`B`) | 15 |
+| `016` | `15` | `achievement_title_15` / `achievement_desc_15` | Silver (`S`) | 30 |
+| `017` | `16` | `achievement_title_16` / `achievement_desc_16` | Bronze (`B`) | 15 |
+| `018` | `17` | `achievement_title_17` / `achievement_desc_17` | Silver (`S`) | 30 |
+| `019` | `18` | `achievement_title_18` / `achievement_desc_18` | Bronze (`B`) | 15 |
+| `020` | `19` | `achievement_title_19` / `achievement_desc_19` | Bronze (`B`) | 15 |
+| `021` | `20` | `achievement_title_20` / `achievement_desc_20` | Bronze (`B`) | 15 |
+| `022` | `21` | `achievement_title_21` / `achievement_desc_21` | Bronze (`B`) | 15 |
+| `023` | `22` | `achievement_title_22` / `achievement_desc_22` | Bronze (`B`) | 15 |
+| `024` | `23` | `achievement_title_23` / `achievement_desc_23` | Bronze (`B`) | 15 |
+| `025` | `24` | `achievement_title_24` / `achievement_desc_24` | Bronze (`B`) | 15 |
+| `026` | `25` | `achievement_title_25` / `achievement_desc_25` | Bronze (`B`) | 15 |
+| `027` | `26` | `achievement_title_26` / `achievement_desc_26` | Silver (`S`) | 30 |
+| `028` | `27` | `achievement_title_27` / `achievement_desc_27` | Silver (`S`) | 30 |
+| `029` | `28` | `achievement_title_28` / `achievement_desc_28` | Gold (`G`) | 90 |
+| `030` | `29` | `achievement_title_29` / `achievement_desc_29` | Gold (`G`) | 90 |
+| `031` | `30` | `achievement_title_30` / `achievement_desc_30` | Gold (`G`) | 90 |
+| `032` | `31` | `achievement_title_31` / `achievement_desc_31` | Silver (`S`) | 30 |
 
 ## Localization (13 PS Vita Languages)
 
