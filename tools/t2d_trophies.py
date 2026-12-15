@@ -682,12 +682,19 @@ def verify_trp_file(
     if got_ver != TROPHIES_VERSION:
         raise ValueError(f'TROPCONF.SFM trophyset-version is {got_ver!r}, expected {TROPHIES_VERSION!r}')
     pl_node = conf_root.find('parental-level')
-    conf_parental = (
-        pl_node.attrib.get('license-area'),
-        (pl_node.text or '').strip() if pl_node is not None else None,
-    ) if pl_node is not None else None
-    if conf_parental is None or conf_parental[1] == '':
+    if pl_node is None:
         raise ValueError('TROPCONF.SFM is missing <parental-level>')
+    pl_area = pl_node.attrib.get('license-area')
+    pl_text = (pl_node.text or '').strip()
+    if pl_area != 'default':
+        raise ValueError(f'TROPCONF.SFM <parental-level> license-area is {pl_area!r}, expected "default"')
+    try:
+        pl_int = int(pl_text)
+    except ValueError:
+        raise ValueError(f'TROPCONF.SFM <parental-level> is {pl_text!r}, expected integer 0..11') from None
+    if not (0 <= pl_int <= 11):
+        raise ValueError(f'TROPCONF.SFM <parental-level> {pl_int} is out of range 0..11')
+    conf_parental = (pl_area, pl_text)
 
     conf_trophies = conf_root.findall('trophy')
     if len(conf_trophies) != TROPHY_COUNT:
@@ -888,27 +895,40 @@ def dump_trp_file(trp_path, *, extract_dir=None, radical_root=None, log=print) -
 
 
 def _effective_vpk_trophy_comm_id(vpk_path: Path):
-    """Returns the NP comm ID the Vita host will load from `vpk_path` (`radical-game.txt` / `param.sfo`), or None."""
+    """Returns the NP comm ID the Vita host will load from `vpk_path` (`radical-game.txt` / `param.sfo`), or None.
+
+    Matches `hosts/vita/game_main.cpp` `read_config` and Radical's `_effective_trophy_comm_id`:
+    last `trophy_comm_id` / `title_id` line wins, and an empty `trophy_comm_id` resets to `<title_id>_00`.
+    """
     import zipfile
 
     with zipfile.ZipFile(vpk_path, 'r') as zf:
         names = set(zf.namelist())
+        comm_id = ''
+        cfg_title_id = ''
         if 'radical-game.txt' in names:
             for raw_line in zf.read('radical-game.txt').decode('utf-8', 'replace').splitlines():
-                line = raw_line.strip()
+                line = raw_line.strip(' \t\r\n')
                 if not line or line.startswith('#'):
                     continue
-                parts = line.split(None, 1)
-                if len(parts) == 2 and parts[0] == 'trophy_comm_id' and parts[1].strip():
-                    return parts[1].strip()
-        if 'sce_sys/param.sfo' in names:
-            try:
-                import export_base
-                title_id = export_base.parse_sfo_title_id(zf.read('sce_sys/param.sfo'))
-                if len(title_id) == 9:
-                    return f'{title_id}_00'
-            except Exception:
-                pass
+                m = re.search(r'[ \t]', line)
+                if m is None:
+                    key, val = line, ''
+                else:
+                    key = line[:m.start()]
+                    val = line[m.start():].strip(' \t\r\n')
+                if key == 'trophy_comm_id':
+                    comm_id = val
+                elif key == 'title_id':
+                    cfg_title_id = val
+        if comm_id:
+            return comm_id
+        title_id = cfg_title_id
+        if not title_id and 'sce_sys/param.sfo' in names:
+            import export_base
+            title_id = export_base.read_sfo_title_id(zf.read('sce_sys/param.sfo'))
+        if len(title_id) == 9:
+            return f'{title_id}_00'
     return None
 
 

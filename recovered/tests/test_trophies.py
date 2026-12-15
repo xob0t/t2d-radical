@@ -532,17 +532,59 @@ class RecoveredBuildTrophyWiringTest(unittest.TestCase):
                     t2d_trophies.verify_with_psp2pubcmd(p_ok, pubcmd=fake_pub, log=None)
 
     def test_pack_vpk_rejects_mismatched_comm_id(self):
+        import export_base
         res_path, table = _make_synthetic_trp_resources(self.tmp)
         raw = t2d_trophies.build_trophies_from_resources(res_path, table, log=None)
-        vpk = self.tmp / "bad_comm.vpk"
-        with zipfile.ZipFile(vpk, "w") as zf:
-            zf.writestr("radical-game.txt", "trophy_comm_id OTHR00001_00\n")
         trp_out = self.tmp / "TROPHY.TRP"
         trp_out.write_bytes(raw)
+
+        # 1. Explicit mismatched trophy_comm_id (last line wins).
+        vpk1 = self.tmp / "bad_comm_last.vpk"
+        with zipfile.ZipFile(vpk1, "w") as zf:
+            zf.writestr("radical-game.txt", "trophy_comm_id TNFR00001_00\ntrophy_comm_id OTHR00001_00\n")
+        self.assertEqual(t2d_trophies._effective_vpk_trophy_comm_id(vpk1), "OTHR00001_00")
         with mock.patch.object(t2d_trophies, "build_trophies", return_value=raw):
             with self.assertRaises(SystemExit) as e:
-                t2d_trophies.main(["build", "--out", str(trp_out), "--pack-vpk", str(vpk), "--quiet"])
+                t2d_trophies.main(["build", "--out", str(trp_out), "--pack-vpk", str(vpk1), "--quiet"])
         self.assertIn("effective trophy_comm_id", str(e.exception.code))
+
+        # 2. Empty trophy_comm_id resets to <title_id>_00 from radical-game.txt.
+        vpk2 = self.tmp / "bad_comm_reset.vpk"
+        with zipfile.ZipFile(vpk2, "w") as zf:
+            zf.writestr("radical-game.txt", "title_id OTHR00002\ntrophy_comm_id TNFR00001_00\ntrophy_comm_id\n")
+        self.assertEqual(t2d_trophies._effective_vpk_trophy_comm_id(vpk2), "OTHR00002_00")
+
+        # 3. Fallback to sce_sys/param.sfo via export_base.read_sfo_title_id.
+        def _make_sfo(title_id: str) -> bytes:
+            key = b"TITLE_ID\x00"
+            val = title_id.encode("ascii") + b"\x00"
+            key_off = 20 + 16
+            data_off = (key_off + len(key) + 3) & ~3
+            hdr = struct.pack("<4sIIII", b"\x00PSF", 0x00000101, key_off, data_off, 1)
+            idx = struct.pack("<HHIII", 0, 0x0204, len(val), len(val), 0)
+            pad = b"\x00" * (data_off - (key_off + len(key)))
+            return hdr + idx + key + pad + val
+
+        vpk3 = self.tmp / "bad_comm_sfo.vpk"
+        with zipfile.ZipFile(vpk3, "w") as zf:
+            zf.writestr("sce_sys/param.sfo", _make_sfo("OTHR00003"))
+        self.assertEqual(export_base.read_sfo_title_id(_make_sfo("OTHR00003")), "OTHR00003")
+        self.assertEqual(t2d_trophies._effective_vpk_trophy_comm_id(vpk3), "OTHR00003_00")
+
+        # 4. Invalid parental-level (99 or missing license-area) across all SFMs must fail verify_trp_file.
+        entries = trp.unpack_trp(raw)
+        for bad_pl in (
+            b'<parental-level license-area="default">99</parental-level>',
+            b'<parental-level>0</parental-level>',
+        ):
+            mut = {
+                k: (v.replace(b'<parental-level license-area="default">0</parental-level>', bad_pl) if k.endswith(".SFM") else v)
+                for k, v in entries.items()
+            }
+            p_pl = self.tmp / "bad_pl.trp"
+            p_pl.write_bytes(trp.pack_trp(list(mut.items())))
+            with self.assertRaisesRegex(ValueError, "parental-level"):
+                t2d_trophies.verify_trp_file(p_pl, run_pubcmd=False, radical_root=RADICAL, log=None)
 
 
 if __name__ == "__main__":
