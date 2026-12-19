@@ -589,6 +589,8 @@ class WebBuilderTests(unittest.TestCase):
         vpk_path = vpk_dir / 'radical_vita_game.vpk'
         with zipfile.ZipFile(vpk_path, 'w') as zf:
             zf.writestr('eboot.bin', b'EBOOT')
+            if backend == 'dn2cpp':
+                zf.writestr('shader-cache.bin', b'GXP cache')
             zf.writestr('sce_sys/param.sfo', _make_sfo([('TITLE_ID', 'TNFR00001'), ('TITLE', 'T2D')]))
             # Include LiveArea PNGs & TROPHY.TRP in source VPK to prove stage_web NEVER leaks them into web/base/.
             zf.writestr('sce_sys/icon0.png', b'\x89PNG\r\n\x1a\nFAKE-ICON0')
@@ -793,6 +795,18 @@ class WebBuilderTests(unittest.TestCase):
         base_dir = site / 'web' / 'base'
         bundle1 = fake_repo / 'work' / 'web-base' / 't2d-web-base.tar.gz'
         bundle2 = fake_repo / 'work' / 'web-base' / 't2d-web-base-2.tar.gz'
+        self.assertIn('shader_cache app0:/shader-cache.bin', (base_dir / 'radical-game.txt').read_text())
+        self.assertEqual((base_dir / 'shader-cache.bin').read_bytes(), b'GXP cache')
+        old_base = fake_repo / 'work' / 'uncached-base'
+        shutil.copytree(base_dir, old_base)
+        (old_base / 'shader-cache.bin').unlink()
+        old_manifest = old_base / 'base-manifest.json'
+        doc = json.loads(old_manifest.read_text(encoding='utf-8'))
+        doc['files'] = [e for e in doc['files'] if e['path'] != 'shader-cache.bin']
+        old_manifest.write_text(json.dumps(doc), encoding='utf-8')
+        stage_web.validate_base_dir(old_base, require_dn2cpp=True)
+        with self.assertRaisesRegex(ValueError, 'shader-cache.bin'):
+            stage_web.pack_base_bundle(old_base, bundle1, require_dn2cpp=True)
         b1 = stage_web.pack_base_bundle(base_dir, bundle1, require_dn2cpp=True)
         b2 = stage_web.pack_base_bundle(base_dir, bundle2, require_dn2cpp=True)
         # Packing must be deterministic (identical bytes and SHA-256) and leak zero LiveArea PNGs or TROPHY.TRP.
