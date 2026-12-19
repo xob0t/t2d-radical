@@ -802,6 +802,23 @@ class WebBuilderTests(unittest.TestCase):
             bundle_names = [m.name for m in tf.getmembers()]
         self.assertFalse(any(n.lower().endswith(('.png', '.trp')) for n in bundle_names), bundle_names)
 
+        # Local builds may contain a cache, but release bundles must compile on the Vita.
+        manifest_path = base_dir / 'base-manifest.json'
+        original = manifest_path.read_bytes()
+        for rel in ('shader-cache.bin', 'shader-cache/example.gxp'):
+            with self.subTest(rel=rel):
+                manifest = json.loads(original)
+                cache = base_dir / rel
+                cache.parent.mkdir(exist_ok=True)
+                cache.write_bytes(b'GXP')
+                manifest['files'].append({'path': rel, 'size': 3, 'sha256': _sha(b'GXP')})
+                manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+                stage_web.validate_base_dir(base_dir)
+                with self.assertRaisesRegex(ValueError, 'local builds only'):
+                    stage_web.pack_base_bundle(base_dir, bundle2, require_dn2cpp=True)
+                cache.unlink()
+                manifest_path.write_bytes(original)
+
         # Standalone CLI --verify-bundle succeeds without RADICAL_ROOT or game install.
         extracted = self.tmp / 'extracted' / 'base'
         proc = subprocess.run(

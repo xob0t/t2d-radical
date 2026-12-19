@@ -76,6 +76,9 @@ Every automated PC run is hidden, silent, and bounded: `RADICAL_WINDOW=hidden`, 
 
 ### PS Vita (zero-Unity `dn2cpp` VPK and browser-builder bundle)
 
+Release builds compile shaders on the Vita. For a local development VPK you can pass
+`-- --precompile-shaders` to `scripts/vita/build.py`. Rebuild without it before packing a release bundle.
+
 ```sh
 python -I scripts/vita/build.py                                      # build zero-Unity dn2cpp VPK (work/recovered-build/armv7-dn2cpp/vpk)
 python -I scripts/vita/build.py --run --frames 2400 --seconds 300 --env RADICAL_RENDER_SHOT=600,2399
