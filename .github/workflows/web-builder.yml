@@ -5,11 +5,11 @@ name: Web builder
 on:
   push:
     branches: ['main']
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py', 'tools/atlas-repack/**',
+    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/vita/build_web_base.py', 'scripts/locate.py', 'tools/atlas-repack/**',
             'tools/t2d_livearea.py', 'tools/t2d_trophies.py',
             'recovered/tests/test_web_builder.py', '.github/workflows/web-builder.yml']
   pull_request:
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py', 'tools/atlas-repack/**',
+    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/vita/build_web_base.py', 'scripts/locate.py', 'tools/atlas-repack/**',
             'tools/t2d_livearea.py', 'tools/t2d_trophies.py',
             'recovered/tests/test_web_builder.py', '.github/workflows/web-builder.yml']
   release:
@@ -66,6 +66,7 @@ jobs:
         run: |
           python -I -B -m unittest discover -v -s recovered/tests -p test_web_builder.py
           python -I -B -m unittest discover -s tools/atlas-repack/tests
+          python -I -m py_compile scripts/vita/build_web_base.py
           node --check web/app.js
           node --check web/worker.js
 

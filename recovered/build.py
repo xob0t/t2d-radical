@@ -45,6 +45,7 @@ _VALUE_OPTS = frozenset({
     "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
     "--rewind", "--signatures", "--engine", "--cecil", "--unity", "--rewind-output",
     "--recovered", "--vita-host", "--vita-jobs", "--vita-heap-mb", "--vita-opt",
+    "--precompile-backend", "--precompile-jobs", "--psp2cgc", "--schemas", "--radical-exe",
     "--vita-gc-time-slice-ms", "--vita-livearea", "--vita-trophy", "--vita-shader-cache",
 })
 

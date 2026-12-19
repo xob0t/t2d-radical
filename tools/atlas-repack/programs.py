@@ -91,6 +91,24 @@ class Mismatch(Exception):
     pass
 
 
+def probe_assembly():
+    """Only probe through a port build. The shipped binary can launch Steam."""
+    base = port.WORK / 'recovered-build'
+    configured = os.environ.get('T2D_PROBE_BUILD')
+    candidates = [Path(configured)] if configured else [base / 'x64-dn2cpp', base / 'x64']
+    for folder in candidates:
+        dll = folder / 'GameAssembly.dll'
+        if not (dll.is_file() and (folder / 'radical-manifest.txt').is_file()):
+            continue
+        args = ['--game-assembly', str(dll)]
+        data = folder / 'Data' / 'il2cpp_data'
+        if data.is_dir():
+            args.extend(['--il2cpp-data', str(data)])
+        return args
+    raise Mismatch('shader probe needs a recovered PC build. Run python -I recovered/build.py '
+                   '--arch x64 --backend dn2cpp or set T2D_PROBE_BUILD to its package directory')
+
+
 def read(game, build, radical=None, schemas=None, timeout=300):
     """The declarations, as (vs, ps, cg_vs, cg_ps, kind, mask, property) with digests as bytes, after checking that
     the install's programs and Radical's Cg programs for them are the pinned ones. Runs radical.exe --probe programs
@@ -118,7 +136,7 @@ def read(game, build, radical=None, schemas=None, timeout=300):
         shutil.rmtree(work)
     env = dict(os.environ, RADICAL_WINDOW='hidden', RADICAL_AUDIO='null',
                RADICAL_PROGRAMS_SHADERS=','.join(name for name, *_ in DECLARED))
-    r = subprocess.run([str(exe), '--game', str(game), '--frames', '1', '--work', str(work), '--schemas', str(schemas),
+    r = subprocess.run([str(exe), '--game', str(game), *probe_assembly(), '--frames', '1', '--work', str(work), '--schemas', str(schemas),
                         '--cg-programs', str(CG_PROGRAMS), '--probe', 'programs'],
                        env=env, capture_output=True, text=True, errors='replace', timeout=timeout)
     tsv = work / 'run' / 'programs.tsv'

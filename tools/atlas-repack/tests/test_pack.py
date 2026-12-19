@@ -491,6 +491,20 @@ class Guards(unittest.TestCase):
             port.inside_work(pack.WORK.parent / 'elsewhere')
         self.assertEqual(port.inside_work(pack.WORK / 'x'), (pack.WORK / 'x').resolve())
 
+    def test_shader_probe_uses_a_port_build(self):
+        path = fresh('probe-build')
+        with mock.patch.dict(os.environ, T2D_PROBE_BUILD=str(path)):
+            dll = path / 'GameAssembly.dll'
+            dll.touch()
+            with self.assertRaises(programs.Mismatch):
+                programs.probe_assembly()
+            (path / 'radical-manifest.txt').touch()
+            args = ['--game-assembly', str(dll)]
+            self.assertEqual(programs.probe_assembly(), args)
+            data = path / 'Data' / 'il2cpp_data'
+            data.mkdir(parents=True)
+            self.assertEqual(programs.probe_assembly(), args + ['--il2cpp-data', str(data)])
+
     def test_programs_need_vita_target_8(self):
         """radical.exe --cg-programs is vita_target 8's: programs.read refuses an older Radical before running it, and
         pack.py asks locate for vita_target with texture_pack."""

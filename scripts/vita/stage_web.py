@@ -380,6 +380,9 @@ def pack_base_bundle(base_dir, bundle_path, require_dn2cpp=False):
     """Validates `base_dir` and packs it deterministically into `<bundle_path>` (.tar.gz) plus `<bundle_path>.sha256`."""
     base = Path(base_dir)
     manifest = validate_base_dir(base, require_dn2cpp=require_dn2cpp)
+    if manifest.get('aot_backend') == 'dn2cpp' and not any(
+            e['path'] == 'shader-cache.bin' and e['size'] > 0 for e in manifest['files']):
+        raise ValueError("release bundle needs shader-cache.bin; rebuild with --precompile-shaders --precompile-backend psp2cgc")
     out = Path(bundle_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 

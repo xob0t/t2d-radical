@@ -338,7 +338,10 @@ async function loadPinnedBaseManifest() {
   }
   // T2D's Cg programs (recovered/cg, Radical's docs/vita-shaders.md): every cg/ file the base lists goes into the VPK
   // as it is, where the base's radical-game.txt names them (cg_programs app0:/cg/cg-programs.txt).
-  const cgEntries = Object.keys(files).filter((p) => p.startsWith('cg/')).sort().map((p) => [p, p]);
+  // Older releases ship only Cg. Carry the cache named in radical-game.txt when present.
+  const shaderEntries = Object.keys(files)
+    .filter((p) => p.startsWith('cg/') || p === 'shader-cache.bin' || p.startsWith('shader-cache/'))
+    .sort().map((p) => [p, p]);
   if (!files['cg/cg-programs.txt']) {
     // A base exported before T2D's Cg programs left Radical (v0.2.0 and older): its eboot.bin still has them
     // built in, and this builder would pack a VPK the base can't describe. web/base-release.txt names the base it needs.
@@ -349,7 +352,7 @@ async function loadPinnedBaseManifest() {
   }
   const vpkEntries = [
     ...(aotBackend === 'dn2cpp' ? CORE_BASE_VPK_ENTRIES : [...CORE_BASE_VPK_ENTRIES, ...IL2CPP_BASE_VPK_ENTRIES]),
-    ...cgEntries,
+    ...shaderEntries,
   ];
   for (const [, rel] of vpkEntries) {
     if (!files[rel]) throw new Error(`base/base-manifest.json does not list ${rel}.`);
@@ -391,6 +394,9 @@ async function startFromEntries(rootName, fileEntries) {
   let pinnedBase;
   try {
     pinnedBase = await loadPinnedBaseManifest();
+    el['shader-note'].textContent = pinnedBase.files['shader-cache.bin']
+      ? 'This VPK includes precompiled shaders and needs no libshacccg.suprx.'
+      : 'This VPK needs libshacccg.suprx to compile shaders on first launch.';
     scanned = scanFileEntries(rootName, fileEntries);
   } catch (e) {
     Object.assign(ui, { state: 'rejected', note: ['err', e.message] });

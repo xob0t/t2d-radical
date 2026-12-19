@@ -17,7 +17,7 @@ Build a ready-to-install PS Vita VPK from your own PC install of Terminator 2D: 
    - Everything runs locally in your browser via Pyodide Web Workers and the streaming File System Access API. **Nothing leaves your computer.**
    - The builder verifies your install (`GameAssembly.dll` and `global-metadata.dat` SHA-256), repacks the 4096² atlases into a Vita texture pack, composes the LiveArea art and 33-trophy `TROPHY.TRP`, and writes a self-contained `Terminator2D.vpk`.
 3. Copy `Terminator2D.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (leave ~1.3 GB free while installing; ~610 MB once installed).
-4. **PS Vita requirements:** HENkaku or Ensō, VitaShell, and `libshacccg.suprx` (for first-launch shader compilation, cached afterwards). **No `kubridge` or `FdFix` required.** Saves live under `ux0:data/radical/`.
+4. **PS Vita requirements:** HENkaku or Ensō, and VitaShell. The v0.4.0 base and other builds without `shader-cache.bin` also need `libshacccg.suprx` for first-launch compilation. **No `kubridge` or `FdFix` required.** Saves live under `ux0:data/radical/`.
 5. **Native PS Vita Trophies (optional):** the VPK includes all 33 native trophies (1 Platinum, 5 Gold, 12 Silver, 15 Bronze) in 13 languages. On retail PS Vita hardware, install **NoTrpDrm** under `*main` in `ur0:tai/config.txt` to enable native trophy popups; without it the game still runs normally using its built-in achievement banners. See [docs/trophies.md](docs/trophies.md) for details and the full trophy list.
 
 The prebuilt Vita base (`eboot.bin`, title ID `TNFR00001`) is built with Radical's clean-room zero-Unity `dn2cpp` AOT runtime and open `vitasdk` — **no Unity `libil2cpp`, no `global-metadata.dat`, no Sony SDK, and no game files** are in this repo. GitHub Pages fetches and SHA-256/manifest-verifies `t2d-web-base.tar.gz` from [GitHub Releases](https://github.com/xob0t/t2d-radical/releases) at deploy time.
@@ -76,10 +76,18 @@ Every automated PC run is hidden, silent, and bounded: `RADICAL_WINDOW=hidden`, 
 
 ### PS Vita (zero-Unity `dn2cpp` VPK and browser-builder bundle)
 
+For a release, set `RADICAL_ROOT` and `RADICAL_PSP2CGC` on a trusted build machine.
+Run the full `cmake --build build` in Radical so the shader probe passes its freshness check.
+The [private tag workflow](https://github.com/xob0t/radical/blob/main/docs/vita-web-release.md)
+runs the same Python script and leaves the bundle and checksum under `work/web-base/`.
+The public Pages job uses the pinned release and never runs the compiler.
+The shader probe uses the port's PC build. The release script builds it with dn2cpp
+unless you set `T2D_PROBE_BUILD` to an existing recovered x64 package directory.
+
 ```sh
 python -I scripts/vita/build.py                                      # build zero-Unity dn2cpp VPK (work/recovered-build/armv7-dn2cpp/vpk)
 python -I scripts/vita/build.py --run --frames 2400 --seconds 300 --env RADICAL_RENDER_SHOT=600,2399
-python -I scripts/vita/stage_web.py --backend dn2cpp --bundle        # stage site + pack work/web-base/t2d-web-base.tar.gz (+ .sha256); add --serve to test locally
+python -I scripts/vita/build_web_base.py                                # build a fresh VPK and release bundle with precompiled shaders
 ```
 
 The Pages workflow deploys the base release that `web/base-release.txt` names, not simply the newest one, so a base and the `web/` change that needs it go live together. Releases use semantic versions, `vMAJOR.MINOR.PATCH` (pre-1.0 while the port is in early development: a minor bump for new features or fixes players notice, a patch bump for small fixes). Upload `t2d-web-base.tar.gz` and `t2d-web-base.tar.gz.sha256` to the next `vX.Y.Z` GitHub Release and name it in `web/base-release.txt`. Write release notes for players: what changed, what's known not to work, and how to install; keep build hashes and revisions in a short "Build details" section at the end. If the new base needs a `web/` change that isn't on `main` yet, keep the release a draft until that change merges, then publish it. Publishing triggers the workflow, which verifies and deploys the pinned base.
