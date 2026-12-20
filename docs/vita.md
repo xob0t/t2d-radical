@@ -1,5 +1,7 @@
 # T2D's own code on the PS Vita (milestone 4)
 
+> **Current heap model:** Radical game VPKs now use a **dynamic** TLSF C heap backed by 4 MiB `sceKernelAllocMemBlock` blocks (`hosts/vita/heap.cpp`, Radical's `docs/vita-game.md`) that reserves nothing at startup, leaves a 48 MiB user-RAM reserve for Boehm GC / GXM / thread stacks, and returns empty blocks immediately. `--vita-heap-mb` is a soft live-byte budget for speculative caches rather than a fixed reservation; the `C heap (newlib, 192 MiB reserved)` labels in the November–December 2026 measurement tables below are historical from before the dynamic heap landed.
+
 T2D's recovered code, built by Radical's Vita target (Radical's `docs/vita-game.md`, xob0t/radical#25), ran on Vita3K on 2026-11-30. On the way to its title menu it ran:
 - `Main.main()`;
 - the attract sequence and its sound effects;
