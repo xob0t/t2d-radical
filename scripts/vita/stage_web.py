@@ -267,8 +267,8 @@ def parse_cg_programs_manifest(text: str) -> set[str]:
         if kws_str == '-':
             kw_key = ()
         else:
-            kws = kws_str.split(',')
-            if any(not k or k != k.strip(' ') for k in kws) or len(set(kws)) != len(kws):
+            kws = kws_str.split(' ')
+            if any(not re.fullmatch(r'[A-Za-z0-9_]{1,128}', k) for k in kws) or len(set(kws)) != len(kws):
                 raise ValueError(f'cg-programs.txt line {lineno}: bad keywords {kws_str!r}')
             kw_key = tuple(sorted(kws))
         prog_key = (shader, int(pass_str), kw_key)

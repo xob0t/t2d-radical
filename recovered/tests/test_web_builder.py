@@ -665,6 +665,16 @@ assert.throws(
   () => parseDeclaredCgPrograms('radical-cg-programs 1\\nprogram\\tSprites/Default\\t0\\t-\\ttextured.vert.cg\\tnormal.frag.cg\\nprogram\\tSprites/Default\\t0\\t-\\ttextured.vert.cg\\tnormal.frag.cg\\n'),
   /Duplicate program declaration/,
 );
+for (const badKw of ['A A', 'A,B', 'A!']) {{
+  assert.throws(
+    () => parseDeclaredCgPrograms(`radical-cg-programs 1\\nprogram\\tSprites/Default\\t0\\t${{badKw}}\\ttextured.vert.cg\\tnormal.frag.cg\\n`),
+    /Invalid keywords/,
+  );
+}}
+assert.throws(
+  () => parseDeclaredCgPrograms('radical-cg-programs 1\\nprogram\\tSprites/Default\\t0\\tA B\\ttextured.vert.cg\\tnormal.frag.cg\\nprogram\\tSprites/Default\\t0\\tB A\\ttextured.vert.cg\\tnormal.frag.cg\\n'),
+  /Duplicate program declaration/,
+);
 
 // Reject forbidden game-derived files (eboot.bin, frametable.json.gz, .enc, il2cpp_data/)
 for (const bad of ['eboot.bin', 'frametable.json.gz', 'aot/eboot.bin', 'param.sfo.enc', 'il2cpp_data/Metadata/global-metadata.dat']) {{
@@ -778,7 +788,18 @@ console.log('T2D_JS_OK');
             stage_web.validate_base_dir(base, radical_root=RADICAL)
         sfo_p.write_bytes(saved)
 
-        # Duplicate program declaration in cg/cg-programs.txt rejected by both stage_web and Radical parser
+        # Duplicate program declaration and malformed keywords in cg/cg-programs.txt rejected
+        for bad_kw in ('A A', 'A,B', 'A!'):
+            with self.assertRaisesRegex(ValueError, 'bad keywords'):
+                stage_web.parse_cg_programs_manifest(
+                    f'radical-cg-programs 1\nprogram\tSprites/Default\t0\t{bad_kw}\ttextured.vert.cg\tnormal.frag.cg\n'
+                )
+        with self.assertRaisesRegex(ValueError, 'duplicate program'):
+            stage_web.parse_cg_programs_manifest(
+                'radical-cg-programs 1\n'
+                'program\tSprites/Default\t0\tA B\ttextured.vert.cg\tnormal.frag.cg\n'
+                'program\tSprites/Default\t0\tB A\ttextured.vert.cg\tnormal.frag.cg\n'
+            )
         cg_p = base / 'cg' / 'cg-programs.txt'
         saved_cg = cg_p.read_bytes()
         first_prog = next(l for l in saved_cg.decode('utf-8').splitlines() if l.startswith('program\t'))

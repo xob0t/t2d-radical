@@ -394,11 +394,11 @@ export function parseDeclaredCgPrograms(text) {
     }
     let kwKey = '-';
     if (kwsStr !== '-') {
-      const kws = kwsStr.split(',');
-      if (kws.some((k) => !k || k !== k.trim()) || new Set(kws).size !== kws.length) {
+      const kws = kwsStr.split(' ');
+      if (kws.some((k) => !/^[A-Za-z0-9_]{1,128}$/.test(k)) || new Set(kws).size !== kws.length) {
         throw new Error(`Invalid keywords in cg/cg-programs.txt: ${kwsStr}`);
       }
-      kwKey = [...kws].sort().join(',');
+      kwKey = [...kws].sort().join(' ');
     }
     const progKey = `${shader}\0${Number(passStr)}\0${kwKey}`;
     if (seenPrograms.has(progKey)) {
