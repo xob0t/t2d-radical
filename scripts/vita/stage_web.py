@@ -1,17 +1,17 @@
-"""Stages the T2D browser VPK builder (web/) with provenance-verified Vita base files into work/web-site/.
+"""Stages Terminator 2D: NO FATE's 100% open-source, zero-encryption PS Vita browser VPK builder.
 
-Uses Radical's generic tools/web-builder/export_base.py (web_builder API 3) to verify the VPK stage's full
-provenance chain (vpk -> package -> build-info.json, VPK SHA-256, game pack digest, Radical source digest,
-and param.sfo TITLE_ID), export eboot.bin, param.sfo, il2cpp_data/, type-tree schemas, app0:/ radical-game.txt
-and base-manifest.json, and then adds T2D's verified frame table (bound to the same recover provenance record),
-verified shader pass declarations (probed via radical.exe --probe programs on the same Radical checkout),
-scenes.json, and static web assets.
+Zero game files, zero encryption, and zero hosted `eboot.bin` or `frametable.json.gz`. Everything staged
+under `site/web/base/` is open-source tooling and metadata; the user's browser compiles `eboot.bin`
+(Rewind + FrametableExtractor + InControl + Repairs + RadicalDn2Cpp + llvm.wasm + Prebuilt Engine SDK),
+repacks RGBA 4444 textures, draws LiveArea art, builds the 33-trophy TRP, and streams `Terminator2D.vpk`.
 
 Usage:
-  python -I scripts/vita/stage_web.py [--out work/web-site] [--vpk <radical_vita_game.vpk>]
-      [--asm <recover stage>/assemblies/Assembly-CSharp.dll] [--game <T2D folder>]
-      [--radical <Radical checkout>] [--schemas <radical>/work/typetrees]
-      [--scenes <t2d-no-fate-vita>/tools/downgrade/atlas/scenes.json] [--serve [PORT]]
+  python -I scripts/vita/stage_web.py --assemble-site <site_dir> [--radical <checkout>]
+  python -I scripts/vita/stage_web.py --stage-open-base <base_dir> \
+      --aot-toolchain-dir <dir> --t2d-aot-wasm-dir <dir> --unity-runtime-dir <dir> \
+      --schemas <dir> [--vita-port <t2d-no-fate-vita>] [--radical <checkout>] [--version <ver>]
+  python -I scripts/vita/stage_web.py --verify-base <base_dir> [--radical <checkout>]
+  python -I scripts/vita/stage_web.py --serve [PORT] [--out work/web-site]
 """
 
 import argparse
@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
 
@@ -39,37 +40,72 @@ sys.path.insert(0, str(REPO / 'scripts'))
 sys.path.insert(0, str(REPO / 'tools'))
 sys.path.insert(0, str(REPO / 'tools' / 'atlas-repack'))
 
-import frametable  # noqa: E402
 import locate  # noqa: E402
 import port  # noqa: E402
 import programs as programs_mod  # noqa: E402
-import provenance  # noqa: E402
+import unity_runtime  # noqa: E402
 
 DEFAULT_OUT = REPO / 'work' / 'web-site'
-DEFAULT_BUNDLE = REPO / 'work' / 'web-base' / 't2d-web-base.tar.gz'
+AOT_TOOLCHAIN_JSON = REPO / 'web' / 'aot-toolchain.json'
+GAME_PACK_JSON = REPO / 'recovered' / 'game-pack.json'
 SCHEMAS = ('6000.0.60f1', '6000.0.51f1')
 TEXTURE_PACK_REL = 'texture-pack-f8/manifest.bin'
 ATLAS_SCRIPTS = ('packs.py', 'pack.py')
 TITLE_ID = 'TNFR00001'
+TITLE = 'Terminator 2D: NO FATE'
+SHORT_TITLE = 'T2D NO FATE'
+BUILD_NAME = 'Steam build 24040403'
+
 REL_PATH_RE = re.compile(r'^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$')
 SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
-REQUIRED_CORE_BASE_FILES = frozenset((
-    'eboot.bin',
+FLAT_CG_RE = re.compile(r'^cg/[A-Za-z0-9_.-]+\.cg$')
+FLAT_FW_RE = re.compile(r'^aot/t2d-aot-wasm/_framework/[A-Za-z0-9_.-]+\.(?:js|wasm)$')
+
+REQUIRED_AOT_FILES = (
+    'aot/sources.tar.gz',
+    'aot/unity-6000.tar.gz',
+    'aot/bcl-win-11.tar.gz',
+    'aot/headers.tar.gz',
+    'aot/sdk.tar.gz',
+    'aot/llvm.wasm.gz',
+    'aot/vita-elf-create.wasm',
+)
+
+ALLOWED_EXACT_BASE_PATHS = frozenset((
     'param.sfo',
     'template.xml',
     'radical-game.txt',
     'version.txt',
-    'typetrees/6000.0.60f1.bin',
-    'typetrees/6000.0.51f1.bin',
-    'frametable.json.gz',
+    'game-pack.json',
     'scenes.json',
     'passes.json',
-    'cg/cg-programs.txt',  # T2D's Cg programs (vita.cg_programs); web/app.js refuses a base without them
+    'cg/cg-programs.txt',
+    *(f'typetrees/{v}.bin' for v in SCHEMAS),
+    *REQUIRED_AOT_FILES,
 ))
-REQUIRED_IL2CPP_BASE_FILES = frozenset((
-    'il2cpp_data/Metadata/global-metadata.dat',
-    'il2cpp_data/Resources/mscorlib.dll-resources.dat',
+
+FORBIDDEN_BASENAMES = frozenset((
+    'eboot.bin',
+    'eboot.bin.enc',
+    'frametable.json',
+    'frametable.json.gz',
+    'global-metadata.dat',
+    'mscorlib.dll-resources.dat',
+    'shader-cache.bin',
+    'plan.json',
 ))
+
+RADICAL_WEB_JS = (
+    'zip_stream.js',
+    'worker_helpers.js',
+    'aot_tar.js',
+    'aot_compile.js',
+    'aot_pool.js',
+    'aot_worker.js',
+    'wasi_vfs.js',
+    'relpack.js',
+    'fself.js',
+)
 
 
 def git_version(repo=REPO):
@@ -93,7 +129,11 @@ def _copy_file(src, dst):
     shutil.copy2(src, dst)
 
 
-def _sha256_file(path):
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, 'rb') as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b''):
@@ -101,163 +141,7 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
-def _load_radical_web_builder(radical_root):
-    wb_dir = Path(radical_root) / 'tools' / 'web-builder'
-    if str(wb_dir) not in sys.path:
-        sys.path.insert(0, str(wb_dir))
-    import export_base
-    import livearea as radical_livearea
-    return export_base, radical_livearea
-
-
-def serialize_passes(build_name, passes, radical_sources=None):
-    return {
-        'format': 1,
-        'build': build_name,
-        'radical_sources': radical_sources,
-        'passes': [
-            {
-                'vs': vs.hex(),
-                'ps': ps.hex(),
-                'cg_vs': cg_vs.hex(),
-                'cg_ps': cg_ps.hex(),
-                'kind': kind,
-                'mask': mask,
-                'property': prop,
-            }
-            for vs, ps, cg_vs, cg_ps, kind, mask, prop in passes
-        ],
-    }
-
-
-def stage_site(out_dir, vpk_path, asm_bytes, recover_record_path, build_name, passes, scenes_path, schemas_dir,
-               radical_root, version=None, repo=REPO, require_current_radical=True, pack_env=None, pack_dir=None,
-               recover_record_sha256=None):
-    """Validates all inputs and atomically stages the complete browser builder site into `out_dir`."""
-    export_base, radical_livearea = _load_radical_web_builder(radical_root)
-    radical_root = Path(radical_root).resolve()
-    scenes_path = Path(scenes_path)
-    if not scenes_path.is_file():
-        raise FileNotFoundError(f'scenes.json not found: {scenes_path}')
-
-    # Validate output path is a strict descendant of repo/work and overlaps no inputs BEFORE touching disk.
-    work_root = Path(repo) / 'work'
-    vpk_p = Path(vpk_path)
-    forbidden = [vpk_p, vpk_p.parent, vpk_p.parent.parent, scenes_path, Path(schemas_dir)]
-    if recover_record_path is not None:
-        rec_p = Path(recover_record_path)
-        forbidden.extend([rec_p, rec_p.parent])
-    out = export_base.strict_inside_work(out_dir, work_root, forbidden_roots=forbidden)
-
-    # Require the recover provenance SHA-256 captured atomically when Assembly-CSharp.dll was verified.
-    if recover_record_sha256 is None:
-        raise export_base.ExportError('missing recover_record_sha256 from assembly verification')
-    if not isinstance(recover_record_sha256, str) or len(recover_record_sha256) != 64:
-        raise export_base.ExportError(f'invalid recover_record_sha256: {recover_record_sha256!r}')
-
-    # Read and validate frame table before staging.
-    table = frametable.read(asm_bytes, log=lambda *_a: None)
-    if table['problems']:
-        raise ValueError(f'Frame table has {len(table["problems"])} problems (first: {table["problems"][0]})')
-    ft_json = json.dumps(table, separators=(',', ':')).encode('utf-8')
-    ver = version if version is not None else git_version(repo)
-
-    def populate(tmp_dir):
-        web_src = Path(repo) / 'web'
-        web_dst = tmp_dir / 'web'
-        web_dst.mkdir(parents=True, exist_ok=True)
-        for item in sorted(web_src.iterdir()):
-            if item.name == 'base' or item.name == '__pycache__':
-                continue
-            if item.is_file():
-                _copy_file(item, web_dst / item.name)
-
-        # Generic browser runtime assets from Radical tools/web-builder
-        wb_root = radical_root / 'tools' / 'web-builder'
-        _copy_file(wb_root / 'zip_stream.js', web_dst / 'zip_stream.js')
-        _copy_file(wb_root / 'worker_helpers.js', web_dst / 'worker_helpers.js')
-        _copy_file(wb_root / 'livearea.py', tmp_dir / 'tools' / 'web-builder' / 'livearea.py')
-        _copy_file(wb_root / 'trp.py', tmp_dir / 'tools' / 'web-builder' / 'trp.py')
-        template_bytes = radical_livearea.TEMPLATE_XML.encode('utf-8')
-
-        # Port + engine Python modules imported by web/worker.js
-        _copy_file(Path(repo) / 'recovered' / 'game-pack.json', tmp_dir / 'recovered' / 'game-pack.json')
-        _copy_file(Path(repo) / 'tools' / 'port.py', tmp_dir / 'tools' / 'port.py')
-        _copy_file(Path(repo) / 'tools' / 't2d_livearea.py', tmp_dir / 'tools' / 't2d_livearea.py')
-        _copy_file(Path(repo) / 'tools' / 't2d_trophies.py', tmp_dir / 'tools' / 't2d_trophies.py')
-        for name in ATLAS_SCRIPTS:
-            _copy_file(Path(repo) / 'tools' / 'atlas-repack' / name, tmp_dir / 'tools' / 'atlas-repack' / name)
-        _copy_file(radical_root / 'tools' / 'texture-pack' / 'manifest.py',
-                   tmp_dir / 'tools' / 'texture-pack' / 'manifest.py')
-
-        # Provenance-verified Vita base export from Radical
-        base_dir = web_dst / 'base'
-        base_manifest = export_base.export_web_base(
-            Path(pack_dir) if pack_dir is not None else Path(repo) / 'recovered',
-            vpk_p,
-            build_name,
-            schemas_dir,
-            SCHEMAS,
-            base_dir,
-            radical_root=radical_root,
-            texture_pack_rel=TEXTURE_PACK_REL,
-            version=ver,
-            require_current_radical=require_current_radical,
-            layout='app0',
-            env=pack_env,
-        )
-
-        # Bind the recovered Assembly-CSharp.dll frame table to the exact same recover stage as the VPK.
-        vpk_recover = base_manifest['provenance'].get('recover_provenance_sha256')
-        if not isinstance(vpk_recover, str) or len(vpk_recover) != 64:
-            raise export_base.ExportError('VPK provenance is missing recover_provenance_sha256')
-        if vpk_recover != recover_record_sha256:
-            raise export_base.ExportError(
-                f'recover provenance mismatch: VPK was built from recover {vpk_recover[:12]}..., '
-                f'but Assembly-CSharp.dll came from {recover_record_sha256[:12]}...'
-            )
-
-        # Write T2D-specific staged metadata + LiveArea template under base/ and include all of them
-        # in base-manifest.json so the browser verifies every downloaded file against one pinned snapshot.
-        def record_base_file(rel_path, data):
-            dst = base_dir / rel_path
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(data)
-            base_manifest['files'].append({
-                'path': rel_path,
-                'size': len(data),
-                'sha256': hashlib.sha256(data).hexdigest(),
-            })
-
-        gz_buf = gzip.compress(ft_json, mtime=0)
-        record_base_file('frametable.json.gz', gz_buf)
-        record_base_file('scenes.json', scenes_path.read_bytes())
-        passes_doc = serialize_passes(build_name, passes, base_manifest['provenance'].get('radical_sources'))
-        record_base_file('passes.json', (json.dumps(passes_doc, indent=2) + '\n').encode('utf-8'))
-        record_base_file('template.xml', template_bytes)
-        (base_dir / 'base-manifest.json').write_text(json.dumps(base_manifest, indent=2) + '\n', encoding='utf-8')
-
-        (tmp_dir / 'index.html').write_text(
-            '<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n', encoding='utf-8'
-        )
-        (tmp_dir / '.nojekyll').write_text('', encoding='utf-8')
-        return base_manifest
-
-    base_manifest = export_base.stage_into_temp_and_swap(out, populate)
-    files = [p for p in out.rglob('*') if p.is_file()]
-    return {
-        'out': str(out),
-        'files': len(files),
-        'bytes': sum(p.stat().st_size for p in files),
-        'frametable_rows': table['rows'],
-        'passes': len(passes),
-        'title_id': base_manifest['title_id'],
-        'aot_backend': base_manifest.get('aot_backend', 'il2cpp'),
-        'version': ver,
-    }
-
-
-def _is_safe_rel_path(rel):
+def _is_safe_rel_path(rel) -> bool:
     return (
         isinstance(rel, str)
         and bool(REL_PATH_RE.fullmatch(rel))
@@ -266,7 +150,50 @@ def _is_safe_rel_path(rel):
     )
 
 
-def _replace_dir_atomically(tmp_dir, dst_dir):
+def _is_link_or_reparse(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if os.name == 'nt' and getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return True
+    return False
+
+
+def _check_safe_destination(dest: Path, *, required_markers=(), repo=REPO):
+    """Refuses protected roots, tracked repo directories, symlinks/reparse ancestors, or unrelated folders."""
+    cur = dest
+    for anc in (cur, *cur.parents):
+        if _is_link_or_reparse(anc):
+            raise ValueError(f'refusing symlink or reparse point in destination path: {anc}')
+    resolved = dest.resolve()
+    repo_root = Path(repo).resolve()
+    work_root = (repo_root / 'work').resolve()
+    protected = {Path('.').resolve(), repo_root, Path.home().resolve(), Path(resolved.anchor).resolve()}
+    for p in protected:
+        if resolved == p or p.is_relative_to(resolved):
+            raise ValueError(f'refusing protected directory or ancestor: {resolved}')
+    # Never overwrite tracked directories inside the repository (e.g. web/, recovered/, tools/);
+    # only work/ subdirectories inside the repository are permitted as staging outputs.
+    if resolved.is_relative_to(repo_root) and not (resolved != work_root and resolved.is_relative_to(work_root)):
+        raise ValueError(f'refusing to overwrite tracked repository path: {resolved}')
+    if resolved.exists():
+        if not resolved.is_dir():
+            raise ValueError(f'destination exists and is not a directory: {resolved}')
+        if (resolved / '.git').exists():
+            raise ValueError(f'refusing git repository directory: {resolved}')
+        entries = list(resolved.iterdir())
+        if entries:
+            if not required_markers or not all((resolved / m).is_file() for m in required_markers):
+                raise ValueError(
+                    f'refusing non-empty directory without expected staging markers '
+                    f'{list(required_markers)!r}: {resolved}'
+                )
+
+
+def _replace_dir_atomically(tmp_dir: Path, dst_dir: Path):
     dst = Path(dst_dir)
     dst.parent.mkdir(parents=True, exist_ok=True)
     backup = None
@@ -287,12 +214,390 @@ def _replace_dir_atomically(tmp_dir, dst_dir):
             shutil.rmtree(backup, ignore_errors=True)
 
 
-def validate_base_dir(base_dir, require_dn2cpp=False):
-    """Validates a staged `web/base/` directory against its pinned `base-manifest.json`.
+def _load_radical_web_builder(radical_root):
+    wb_dir = Path(radical_root) / 'tools' / 'web-builder'
+    if str(wb_dir) not in sys.path:
+        sys.path.insert(0, str(wb_dir))
+    import export_base
+    import livearea as radical_livearea
+    return export_base, radical_livearea
 
-    Verifies exact file inventory (no missing or unexpected files), every file's size and SHA-256,
-    TITLE_ID, backend consistency, and zero `il2cpp_data/` entries for `dn2cpp` builds.
-    """
+
+def load_aot_toolchain_pin(pin_path=None):
+    path = Path(pin_path) if pin_path is not None else AOT_TOOLCHAIN_JSON
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    if doc.get('format') != 1 or doc.get('sdk_variant') != '2d':
+        raise ValueError(f'{path}: invalid format or sdk_variant')
+    arts = doc.get('artifacts')
+    if not isinstance(arts, dict):
+        raise ValueError(f'{path}: missing artifacts map')
+    for req in ('llvm.wasm.gz', 'vita-elf-create.wasm', 'headers.tar.gz', 'sdk.tar.gz', 'bcl-win-11.tar.gz'):
+        spec = arts.get(req)
+        if not isinstance(spec, dict) or not isinstance(spec.get('size'), int) or not SHA256_RE.fullmatch(str(spec.get('sha256', ''))):
+            raise ValueError(f'{path}: invalid artifact pin for {req}')
+    llvm_spec = arts['llvm.wasm.gz']
+    if (not isinstance(llvm_spec.get('uncompressed_size'), int) or llvm_spec['uncompressed_size'] <= 0
+            or not SHA256_RE.fullmatch(str(llvm_spec.get('uncompressed_sha256', '')))):
+        raise ValueError(f'{path}: llvm.wasm.gz pin missing uncompressed_size/uncompressed_sha256')
+    return doc
+
+
+def parse_cg_programs_manifest(text: str) -> set[str]:
+    declared = set()
+    seen_programs = set()
+    saw_header = False
+    for lineno, raw in enumerate(text.replace('\r\n', '\n').split('\n'), 1):
+        if not raw or raw.startswith('#'):
+            continue
+        if any(ord(c) < 32 and c != '\t' for c in raw):
+            raise ValueError(f'cg-programs.txt line {lineno}: control character')
+        if not saw_header:
+            if raw != 'radical-cg-programs 1':
+                raise ValueError(f'cg-programs.txt line {lineno}: unexpected header {raw!r}')
+            saw_header = True
+            continue
+        cols = raw.split('\t')
+        if len(cols) not in (6, 7) or cols[0] != 'program':
+            raise ValueError(f'cg-programs.txt line {lineno}: malformed row {raw!r}')
+        shader, pass_str, kws_str = cols[1], cols[2], cols[3]
+        if not shader or len(shader) > 256 or shader != shader.strip(' '):
+            raise ValueError(f'cg-programs.txt line {lineno}: bad shader name {shader!r}')
+        if not re.fullmatch(r'0|[1-9][0-9]{0,2}', pass_str) or int(pass_str) > 255:
+            raise ValueError(f'cg-programs.txt line {lineno}: bad pass index {pass_str!r}')
+        if kws_str == '-':
+            kw_key = ()
+        else:
+            kws = kws_str.split(' ')
+            if any(not re.fullmatch(r'[A-Za-z0-9_]{1,128}', k) for k in kws) or len(set(kws)) != len(kws):
+                raise ValueError(f'cg-programs.txt line {lineno}: bad keywords {kws_str!r}')
+            kw_key = tuple(sorted(kws))
+        prog_key = (shader, int(pass_str), kw_key)
+        if prog_key in seen_programs:
+            raise ValueError(f'cg-programs.txt line {lineno}: duplicate program declaration for {shader!r} pass {pass_str}')
+        seen_programs.add(prog_key)
+        for fname in (cols[4], cols[5]):
+            rel = f'cg/{fname}'
+            if not FLAT_CG_RE.fullmatch(rel):
+                raise ValueError(f'cg-programs.txt line {lineno}: unsafe shader filename {fname!r}')
+            declared.add(rel)
+    if not saw_header:
+        raise ValueError('cg-programs.txt: missing "radical-cg-programs 1" header')
+    if not seen_programs:
+        raise ValueError('cg-programs.txt: declares zero shader programs')
+    return declared
+
+
+def _make_deterministic_tar_gz(entries: list[tuple[str, bytes]]) -> bytes:
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename='', mode='wb', fileobj=buf, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode='w', format=tarfile.USTAR_FORMAT) as tf:
+            for name, data in sorted(entries, key=lambda kv: kv[0]):
+                if not _is_safe_rel_path(name):
+                    raise ValueError(f'unsafe tar member path: {name!r}')
+                info = tarfile.TarInfo(name=name)
+                info.size = len(data)
+                info.mtime = 0
+                info.mode = 0o644
+                info.uid = 0
+                info.gid = 0
+                info.uname = ''
+                info.gname = ''
+                tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def pack_t2d_aot_sources(repo: Path, signatures_path: Path) -> bytes:
+    """Packs open-source T2D AOT inputs (Rewind signature library, InControl C# sources, gate.txt)."""
+    sig = Path(signatures_path)
+    if not sig.is_file():
+        raise FileNotFoundError(f'Rewind signature library not found: {sig}')
+    entries = [('signatures/unity-6000.0.60f1-windows-x64.sig', sig.read_bytes())]
+    gate_path = Path(repo) / 'recovered' / 'gate.txt'
+    if not gate_path.is_file():
+        raise FileNotFoundError(f'Missing gate.txt: {gate_path}')
+    entries.append(('gate.txt', gate_path.read_bytes()))
+    ic_dir = Path(repo) / 'recovered' / 'incontrol'
+    ic_files = sorted(ic_dir.glob('*.cs'))
+    if not ic_files:
+        raise FileNotFoundError(f'No InControl .cs files found in {ic_dir}')
+    for f in ic_files:
+        entries.append((f'incontrol/{f.name}', f.read_bytes()))
+    return _make_deterministic_tar_gz(entries)
+
+
+def pack_unity_6000_bundle(unity_runtime_dir: Path, *, expected_digests: dict[str, str] | None = None) -> bytes:
+    """Verifies and packs the 9 pinned Unity 6000.0.60f1 engine modules into a deterministic tar.gz."""
+    managed = Path(unity_runtime_dir) / 'Managed'
+    if not managed.is_dir():
+        managed = Path(unity_runtime_dir)
+    unity_runtime.verify_modules(managed, expected_digests=expected_digests)
+    entries = []
+    for name in unity_runtime.UNITY_6000_MODULES:
+        p = managed / name
+        entries.append((f'unity-6000/{name}', p.read_bytes()))
+    return _make_deterministic_tar_gz(entries)
+
+
+def make_open_passes_doc(radical_sources: str, build_name: str = BUILD_NAME) -> dict:
+    """Builds open-source passes.json directly from tools/atlas-repack/programs.py pinned SHA-256 digests."""
+    pinned = programs_mod.PINNED.get(build_name)
+    pinned_cg = programs_mod.PINNED_CG.get(build_name)
+    if not pinned or not pinned_cg:
+        raise ValueError(f'No pinned shader pass digests for {build_name!r}')
+    items = []
+    for name, kind, mask, prop in programs_mod.DECLARED:
+        vs, ps = pinned[name]
+        cg_vs, cg_ps = pinned_cg[name]
+        items.append({
+            'vs': vs,
+            'ps': ps,
+            'cg_vs': cg_vs,
+            'cg_ps': cg_ps,
+            'kind': kind,
+            'mask': mask,
+            'property': prop,
+        })
+    return {
+        'format': 1,
+        'build': build_name,
+        'radical_sources': radical_sources,
+        'passes': items,
+    }
+
+
+SITE_MARKER = '.radical-web-site'
+
+
+def assemble_site(out_dir, radical_root, repo=REPO):
+    """Stages the static browser UI + open-source JS/Python scripts (without web/base/)."""
+    out = Path(out_dir)
+    _check_safe_destination(out, required_markers=(SITE_MARKER, '.nojekyll'), repo=repo)
+    radical_root = Path(radical_root).resolve()
+    repo = Path(repo).resolve()
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = out.parent / f'.{out.name}.tmp-{secrets.token_hex(6)}'
+    try:
+        tmp_dir.mkdir(parents=False, exist_ok=False)
+        web_dst = tmp_dir / 'web'
+        web_dst.mkdir(parents=True, exist_ok=True)
+        for item in sorted((repo / 'web').iterdir()):
+            if item.name in ('base', '__pycache__', 'base-release.txt'):
+                continue
+            if item.is_file():
+                _copy_file(item, web_dst / item.name)
+        _copy_file(repo / 'tools' / 'web-aot' / 't2d_aot_wasm.mjs', web_dst / 't2d_aot_wasm.mjs')
+
+        wb_root = radical_root / 'tools' / 'web-builder'
+        for js in RADICAL_WEB_JS:
+            _copy_file(wb_root / js, web_dst / js)
+        _copy_file(wb_root / 'livearea.py', tmp_dir / 'tools' / 'web-builder' / 'livearea.py')
+        _copy_file(wb_root / 'trp.py', tmp_dir / 'tools' / 'web-builder' / 'trp.py')
+
+        # Radical pure-Python Unity asset scanners (persistent_calls + engine_classes)
+        for name in ('unityfs.py', 'persistent_calls.py', 'engine_classes.py'):
+            _copy_file(radical_root / 'tools' / 'recovered' / name, tmp_dir / 'tools' / 'recovered' / name)
+
+        _copy_file(repo / 'recovered' / 'game-pack.json', tmp_dir / 'recovered' / 'game-pack.json')
+        _copy_file(repo / 'tools' / 'port.py', tmp_dir / 'tools' / 'port.py')
+        _copy_file(repo / 'tools' / 't2d_livearea.py', tmp_dir / 'tools' / 't2d_livearea.py')
+        _copy_file(repo / 'tools' / 't2d_trophies.py', tmp_dir / 'tools' / 't2d_trophies.py')
+        for name in ATLAS_SCRIPTS:
+            _copy_file(repo / 'tools' / 'atlas-repack' / name, tmp_dir / 'tools' / 'atlas-repack' / name)
+        _copy_file(radical_root / 'tools' / 'texture-pack' / 'manifest.py',
+                   tmp_dir / 'tools' / 'texture-pack' / 'manifest.py')
+
+        (tmp_dir / 'index.html').write_text(
+            '<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n', encoding='utf-8'
+        )
+        (tmp_dir / '.nojekyll').write_text('', encoding='utf-8')
+        (tmp_dir / SITE_MARKER).write_text('t2d-radical-web-site\n', encoding='utf-8')
+        _replace_dir_atomically(tmp_dir, out)
+        tmp_dir = None
+    finally:
+        if tmp_dir is not None and tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+    return out
+
+
+def stage_open_base(
+    base_dir,
+    *,
+    radical_root,
+    aot_toolchain_dir,
+    t2d_aot_wasm_dir,
+    unity_runtime_dir,
+    schemas_dir,
+    scenes_path,
+    signatures_path,
+    version=None,
+    repo=REPO,
+    pin_path=None,
+    unity_module_digests=None,
+):
+    """Builds a zero-encryption format-3 web/base/ directory."""
+    base = Path(base_dir)
+    _check_safe_destination(base, required_markers=('base-manifest.json', 'param.sfo'), repo=repo)
+    radical_root = Path(radical_root).resolve()
+    repo = Path(repo).resolve()
+    export_base, radical_livearea = _load_radical_web_builder(radical_root)
+
+    pin = load_aot_toolchain_pin(pin_path)
+    tc_dir = Path(aot_toolchain_dir)
+    wasm_fw = Path(t2d_aot_wasm_dir) / 'wwwroot' / '_framework'
+    if not wasm_fw.is_dir():
+        wasm_fw = Path(t2d_aot_wasm_dir) / '_framework'
+    if not (wasm_fw / 'dotnet.js').is_file():
+        raise FileNotFoundError(f'Missing published T2dAotWasm _framework/dotnet.js under {t2d_aot_wasm_dir}')
+
+    scenes_p = Path(scenes_path)
+    if not scenes_p.is_file():
+        raise FileNotFoundError(f'Missing scenes.json: {scenes_p}')
+
+    ver = version if version is not None else git_version(repo)
+    radical_sources = export_base._radical_sources_digest(radical_root)
+
+    gp_doc = json.loads((repo / 'recovered' / 'game-pack.json').read_text(encoding='utf-8'))
+    vita_cfg = gp_doc['vita']
+    gp_ns = SimpleNamespace(
+        name=gp_doc['name'],
+        vita=SimpleNamespace(
+            title_id=vita_cfg['title_id'],
+            title=vita_cfg['title'],
+            short_title=vita_cfg.get('short_title'),
+            platform=vita_cfg['platform'],
+            cg_programs=vita_cfg.get('cg_programs'),
+            env=vita_cfg.get('env'),
+        ),
+    )
+
+    param_sfo = export_base.make_param_sfo(
+        TITLE,
+        TITLE_ID,
+        short_title=SHORT_TITLE,
+        extended_memory=True,
+    )
+    radical_game_txt = export_base.make_packaged_game_txt(
+        gp_ns,
+        layout='app0',
+        texture_pack_rel=TEXTURE_PACK_REL,
+    )
+    passes_doc = make_open_passes_doc(radical_sources, BUILD_NAME)
+    sources_gz = pack_t2d_aot_sources(repo, Path(signatures_path))
+    unity_gz = pack_unity_6000_bundle(Path(unity_runtime_dir), expected_digests=unity_module_digests)
+
+    base.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = base.parent / f'.{base.name}.tmp-{secrets.token_hex(6)}'
+    try:
+        tmp_dir.mkdir(parents=False, exist_ok=False)
+        files_list = []
+
+        def write_entry(rel: str, data: bytes):
+            if not _is_safe_rel_path(rel):
+                raise ValueError(f'unsafe relative path: {rel!r}')
+            dst = tmp_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+            files_list.append({
+                'path': rel,
+                'size': len(data),
+                'sha256': _sha256_bytes(data),
+            })
+
+        write_entry('param.sfo', param_sfo)
+        write_entry('template.xml', radical_livearea.TEMPLATE_XML.encode('utf-8'))
+        write_entry('radical-game.txt', radical_game_txt)
+        write_entry('version.txt', (ver + '\n').encode('utf-8'))
+        write_entry('game-pack.json', (repo / 'recovered' / 'game-pack.json').read_bytes())
+        write_entry('scenes.json', scenes_p.read_bytes())
+        write_entry('passes.json', (json.dumps(passes_doc, indent=2) + '\n').encode('utf-8'))
+
+        # Type-tree schemas
+        schemas_p = Path(schemas_dir)
+        for sv in SCHEMAS:
+            sp = schemas_p / f'{sv}.bin'
+            if not sp.is_file():
+                raise FileNotFoundError(f'Missing type-tree schema {sp}')
+            write_entry(f'typetrees/{sv}.bin', sp.read_bytes())
+
+        # Declared Cg programs from recovered/cg/
+        cg_dir = repo / 'recovered' / 'cg'
+        cg_manifest_bytes = (cg_dir / 'cg-programs.txt').read_bytes()
+        declared_cg = parse_cg_programs_manifest(cg_manifest_bytes.decode('utf-8'))
+        write_entry('cg/cg-programs.txt', cg_manifest_bytes)
+        for rel in sorted(declared_cg):
+            src_cg = cg_dir / rel.split('/', 1)[1]
+            if not src_cg.is_file():
+                raise FileNotFoundError(f'Missing declared Cg program {src_cg}')
+            write_entry(rel, src_cg.read_bytes())
+
+        # Deterministic AOT archives
+        write_entry('aot/sources.tar.gz', sources_gz)
+        write_entry('aot/unity-6000.tar.gz', unity_gz)
+
+        # Pinned open-source Radical AOT toolchain artifacts (size + SHA-256 verified)
+        for dst_name, spec in sorted(pin['artifacts'].items()):
+            src_art = tc_dir / spec['asset']
+            if not src_art.is_file():
+                raise FileNotFoundError(f'Missing AOT toolchain asset {src_art}')
+            blob = src_art.read_bytes()
+            if len(blob) != spec['size'] or _sha256_bytes(blob) != spec['sha256']:
+                raise ValueError(
+                    f'AOT toolchain asset {src_art} digest mismatch: '
+                    f'size={len(blob)} (want {spec["size"]}), sha256={_sha256_bytes(blob)} (want {spec["sha256"]})'
+                )
+            write_entry(f'aot/{dst_name}', blob)
+
+        # Published .NET 11 Browser WASM runtime (flat .js / .wasm only; skip .br/.gz/.map/.json)
+        fw_count = 0
+        for p in sorted(wasm_fw.iterdir()):
+            if not p.is_file() or _is_link_or_reparse(p):
+                continue
+            if p.suffix not in ('.js', '.wasm'):
+                continue
+            write_entry(f'aot/t2d-aot-wasm/_framework/{p.name}', p.read_bytes())
+            fw_count += 1
+        if fw_count == 0:
+            raise ValueError(f'No .js/.wasm files found in {wasm_fw}')
+
+        files_list.sort(key=lambda e: e['path'])
+        llvm_pin = pin['artifacts']['llvm.wasm.gz']
+        manifest = {
+            'format': 3,
+            'aot_mode': 'browser',
+            'aot_backend': 'dn2cpp',
+            'layout': 'app0',
+            'title_id': TITLE_ID,
+            'build': BUILD_NAME,
+            'provenance': {
+                'radical_sources': radical_sources,
+            },
+            'aot_toolchain': {
+                'repo': pin['repo'],
+                'tag': pin['tag'],
+                'sdk_variant': pin['sdk_variant'],
+                'llvm_uncompressed': {
+                    'size': llvm_pin['uncompressed_size'],
+                    'sha256': llvm_pin['uncompressed_sha256'],
+                },
+            },
+            'web': {
+                'version': ver,
+            },
+            'files': files_list,
+        }
+        (tmp_dir / 'base-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+        validate_base_dir(tmp_dir, radical_root=radical_root)
+        _replace_dir_atomically(tmp_dir, base)
+        tmp_dir = None
+        return manifest
+    finally:
+        if tmp_dir is not None and tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def validate_base_dir(base_dir, radical_root=None):
+    """Validates a staged format-3 open-source web/base/ directory fail-closed."""
     base = Path(base_dir)
     manifest_path = base / 'base-manifest.json'
     if not manifest_path.is_file():
@@ -302,51 +607,65 @@ def validate_base_dir(base_dir, require_dn2cpp=False):
     except ValueError as exc:
         raise ValueError(f'{manifest_path}: invalid JSON: {exc}') from None
 
-    if manifest.get('format') != 1:
-        raise ValueError(f'{manifest_path}: unsupported format {manifest.get("format")!r}')
+    if manifest.get('format') != 3 or manifest.get('aot_mode') != 'browser':
+        raise ValueError(f'{manifest_path}: expected format 3 with aot_mode="browser"')
+    if 'encryption' in manifest:
+        raise ValueError(f'{manifest_path}: must not declare encryption')
+    if manifest.get('aot_backend') != 'dn2cpp':
+        raise ValueError(f'{manifest_path}: expected aot_backend="dn2cpp"')
     if manifest.get('title_id') != TITLE_ID:
-        raise ValueError(f'{manifest_path}: unexpected title_id {manifest.get("title_id")!r} (expected {TITLE_ID!r})')
-    backend = manifest.get('aot_backend', 'il2cpp')
-    if backend not in ('il2cpp', 'dn2cpp'):
-        raise ValueError(f'{manifest_path}: invalid aot_backend {backend!r}')
-    if require_dn2cpp and backend != 'dn2cpp':
-        raise ValueError(f'{manifest_path}: expected aot_backend="dn2cpp", got {backend!r}')
+        raise ValueError(f'{manifest_path}: unexpected title_id {manifest.get("title_id")!r}')
+    prov = manifest.get('provenance') or {}
+    if not isinstance(prov.get('radical_sources'), str) or not SHA256_RE.fullmatch(prov['radical_sources']):
+        raise ValueError(f'{manifest_path}: missing valid provenance.radical_sources')
+    tc = manifest.get('aot_toolchain') or {}
+    uncomp = tc.get('llvm_uncompressed') or {}
+    if (not isinstance(uncomp.get('size'), int) or uncomp['size'] <= 0
+            or not isinstance(uncomp.get('sha256'), str) or not SHA256_RE.fullmatch(uncomp['sha256'])):
+        raise ValueError(f'{manifest_path}: missing valid aot_toolchain.llvm_uncompressed')
 
     entries = manifest.get('files')
     if not isinstance(entries, list) or not entries:
         raise ValueError(f'{manifest_path}: missing files list')
 
     by_path = {}
+    seen_lower = set()
     for entry in entries:
         if not isinstance(entry, dict):
             raise ValueError(f'{manifest_path}: non-object file entry')
+        if 'encrypted' in entry:
+            raise ValueError(f'{manifest_path}: must not contain encrypted entry {entry.get("path")!r}')
         rel = entry.get('path')
         size = entry.get('size')
         sha = entry.get('sha256')
         if not _is_safe_rel_path(rel) or rel == 'base-manifest.json':
-            raise ValueError(f'{manifest_path}: unsafe or reserved file path {rel!r}')
-        if rel in by_path:
+            raise ValueError(f'{manifest_path}: unsafe or reserved path {rel!r}')
+        low = rel.lower()
+        if low in seen_lower:
             raise ValueError(f'{manifest_path}: duplicate file entry {rel!r}')
+        seen_lower.add(low)
         if not isinstance(size, int) or size < 0 or not isinstance(sha, str) or not SHA256_RE.fullmatch(sha):
             raise ValueError(f'{manifest_path}: invalid size/sha256 for {rel!r}')
-        if backend == 'dn2cpp' and rel.startswith('il2cpp_data/'):
-            raise ValueError(f'{manifest_path}: dn2cpp base must not contain {rel!r}')
+        bname = low.rsplit('/', 1)[-1]
+        if low.endswith('.enc') or low.startswith('il2cpp_data/') or bname in FORBIDDEN_BASENAMES:
+            raise ValueError(f'{manifest_path}: forbidden game-derived path {rel!r}')
         if rel.lower().endswith(('.png', '.trp')):
-            raise ValueError(f'{manifest_path}: web base must not contain game-derived LiveArea/trophy asset {rel!r}')
+            raise ValueError(f'{manifest_path}: must not contain LiveArea/trophy binary {rel!r}')
+        if rel not in ALLOWED_EXACT_BASE_PATHS and not FLAT_CG_RE.fullmatch(rel) and not FLAT_FW_RE.fullmatch(rel):
+            raise ValueError(f'{manifest_path}: unlisted path {rel!r}')
         by_path[rel] = (size, sha)
 
-    required = set(REQUIRED_CORE_BASE_FILES)
-    if backend == 'il2cpp':
-        required |= REQUIRED_IL2CPP_BASE_FILES
-    missing = sorted(required - set(by_path))
+    missing = sorted(ALLOWED_EXACT_BASE_PATHS - set(by_path))
     if missing:
-        raise ValueError(f'{manifest_path}: missing required base files: {", ".join(missing)}')
+        raise ValueError(f'{manifest_path}: missing required files: {", ".join(missing)}')
+    if 'aot/t2d-aot-wasm/_framework/dotnet.js' not in by_path:
+        raise ValueError(f'{manifest_path}: missing aot/t2d-aot-wasm/_framework/dotnet.js')
 
     actual_files = set()
     for p in base.rglob('*'):
+        if _is_link_or_reparse(p):
+            raise ValueError(f'{p}: symlinks/reparse points are not allowed in web base')
         st = os.lstat(p)
-        if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f'{p}: symlinks are not allowed in web base')
         if stat.S_ISDIR(st.st_mode):
             continue
         if not stat.S_ISREG(st.st_mode):
@@ -362,130 +681,38 @@ def validate_base_dir(base_dir, require_dn2cpp=False):
         raise ValueError(f'{base}: unexpected files not listed in base-manifest.json: {", ".join(extra)}')
     absent = sorted(expected_files - actual_files)
     if absent:
-        raise ValueError(f'{base}: files listed in base-manifest.json are missing on disk: {", ".join(absent)}')
+        raise ValueError(f'{base}: files missing on disk: {", ".join(absent)}')
 
     for rel, (want_size, want_sha) in sorted(by_path.items()):
         p = base / rel
-        raw_size = p.stat().st_size
-        if raw_size != want_size:
-            raise ValueError(f'{base / rel}: size {raw_size} != manifest {want_size}')
+        if p.stat().st_size != want_size:
+            raise ValueError(f'{p}: size {p.stat().st_size} != manifest {want_size}')
         got_sha = _sha256_file(p)
         if got_sha != want_sha:
-            raise ValueError(f'{base / rel}: sha256 {got_sha} != manifest {want_sha}')
+            raise ValueError(f'{p}: sha256 {got_sha} != manifest {want_sha}')
+
+    # Validate cg/*.cg files match cg/cg-programs.txt strictly (and run Radical's parser when available)
+    cg_manifest_path = base / 'cg' / 'cg-programs.txt'
+    declared_cg = parse_cg_programs_manifest(cg_manifest_path.read_text(encoding='utf-8'))
+    if radical_root is not None:
+        import importlib.util
+        pack_py = Path(radical_root) / 'tools' / 'recovered' / 'pack.py'
+        if pack_py.is_file():
+            spec = importlib.util.spec_from_file_location('_radical_pack_cg_check', pack_py)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            try:
+                mod.cg_program_files(cg_manifest_path, where='base/cg/cg-programs.txt')
+            except mod.PackError as exc:
+                raise ValueError(str(exc)) from None
+    manifest_cg = {p for p in by_path if FLAT_CG_RE.fullmatch(p)}
+    if manifest_cg != declared_cg:
+        raise ValueError(
+            f'{base}: shader files do not match cg-programs.txt '
+            f'(extra={sorted(manifest_cg - declared_cg)}, missing={sorted(declared_cg - manifest_cg)})'
+        )
 
     return manifest
-
-
-def pack_base_bundle(base_dir, bundle_path, require_dn2cpp=False):
-    """Validates `base_dir` and packs it deterministically into `<bundle_path>` (.tar.gz) plus `<bundle_path>.sha256`."""
-    base = Path(base_dir)
-    manifest = validate_base_dir(base, require_dn2cpp=require_dn2cpp)
-    out = Path(bundle_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    rel_paths = sorted([entry['path'] for entry in manifest['files']] + ['base-manifest.json'])
-    tmp_out = out.parent / f'.{out.name}.tmp-{secrets.token_hex(6)}'
-    try:
-        with open(tmp_out, 'wb') as raw_fh:
-            with gzip.GzipFile(filename='', mode='wb', fileobj=raw_fh, mtime=0) as gz_fh:
-                with tarfile.open(fileobj=gz_fh, mode='w', format=tarfile.USTAR_FORMAT) as tf:
-                    for rel in rel_paths:
-                        data = (base / rel).read_bytes()
-                        info = tarfile.TarInfo(name=rel)
-                        info.size = len(data)
-                        info.mtime = 0
-                        info.mode = 0o644
-                        info.uid = 0
-                        info.gid = 0
-                        info.uname = ''
-                        info.gname = ''
-                        tf.addfile(info, io.BytesIO(data))
-        os.replace(tmp_out, out)
-    except BaseException:
-        if tmp_out.exists():
-            tmp_out.unlink()
-        raise
-
-    digest = _sha256_file(out)
-    sha_path = Path(str(out) + '.sha256')
-    sha_path.write_text(f'{digest}  {out.name}\n', encoding='utf-8')
-    return {
-        'bundle': str(out),
-        'sha256_file': str(sha_path),
-        'sha256': digest,
-        'size': out.stat().st_size,
-        'files': len(rel_paths),
-        'aot_backend': manifest.get('aot_backend', 'il2cpp'),
-        'title_id': manifest['title_id'],
-    }
-
-
-def parse_sha256_file(sha256_path):
-    """Parses a `<64-hex>  <filename>` checksum sidecar file and returns the lowercase SHA-256 hex digest."""
-    lines = [ln.strip() for ln in Path(sha256_path).read_text(encoding='utf-8').splitlines() if ln.strip()]
-    if len(lines) != 1:
-        raise ValueError(f'{sha256_path}: expected 1 checksum line, got {len(lines)}')
-    token = lines[0].split()[0].lower()
-    if not SHA256_RE.fullmatch(token):
-        raise ValueError(f'{sha256_path}: invalid SHA-256 digest {token!r}')
-    return token
-
-
-def verify_and_extract_base_bundle(bundle_path, dest_dir, expected_sha256=None, sha256_file=None,
-                                   require_dn2cpp=False):
-    """Verifies a release `t2d-web-base.tar.gz` bundle and atomically extracts it into `dest_dir`."""
-    bundle = Path(bundle_path)
-    if not bundle.is_file():
-        raise ValueError(f'bundle not found: {bundle}')
-    want_sha = expected_sha256.lower() if expected_sha256 else None
-    if sha256_file is not None:
-        file_sha = parse_sha256_file(sha256_file)
-        if want_sha and want_sha != file_sha:
-            raise ValueError(f'expected_sha256 ({want_sha}) disagrees with {sha256_file} ({file_sha})')
-        want_sha = file_sha
-    if want_sha is not None:
-        if not SHA256_RE.fullmatch(want_sha):
-            raise ValueError(f'invalid expected_sha256: {want_sha!r}')
-        got_sha = _sha256_file(bundle)
-        if got_sha != want_sha:
-            raise ValueError(f'{bundle}: sha256 {got_sha} != expected {want_sha}')
-
-    dest = Path(dest_dir)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp_dir = dest.parent / f'.{dest.name}.tmp-{secrets.token_hex(6)}'
-    try:
-        tmp_dir.mkdir(parents=False, exist_ok=False)
-        seen = set()
-        with tarfile.open(bundle, mode='r:gz') as tf:
-            for member in tf.getmembers():
-                if member.isdir():
-                    continue
-                if not member.isreg() or member.issym() or member.islnk():
-                    raise ValueError(f'{bundle}: non-regular archive member {member.name!r}')
-                # Strip at most one leading "./" prefix (never lstrip('./'), which would turn "./../../x" into "x").
-                name = member.name[2:] if member.name.startswith('./') else member.name
-                if not _is_safe_rel_path(name):
-                    raise ValueError(f'{bundle}: unsafe archive member path {member.name!r}')
-                if name in seen:
-                    raise ValueError(f'{bundle}: duplicate archive member {name!r}')
-                seen.add(name)
-                if require_dn2cpp and name.startswith('il2cpp_data/'):
-                    raise ValueError(f'{bundle}: dn2cpp bundle must not contain {name!r}')
-                extracted = tf.extractfile(member)
-                if extracted is None:
-                    raise ValueError(f'{bundle}: unreadable archive member {name!r}')
-                out_file = tmp_dir / name
-                out_file.parent.mkdir(parents=True, exist_ok=True)
-                with open(out_file, 'wb') as out_fh:
-                    shutil.copyfileobj(extracted, out_fh)
-
-        manifest = validate_base_dir(tmp_dir, require_dn2cpp=require_dn2cpp)
-        _replace_dir_atomically(tmp_dir, dest)
-        tmp_dir = None
-        return manifest
-    finally:
-        if tmp_dir is not None and tmp_dir.exists():
-            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _serve(site_dir, host='127.0.0.1', port_num=8080):
@@ -496,8 +723,7 @@ def _serve(site_dir, host='127.0.0.1', port_num=8080):
 
     handler = functools.partial(_NoCacheHandler, directory=str(site_dir))
     server = http.server.ThreadingHTTPServer((host, port_num), handler)
-    url = f'http://{host}:{port_num}/web/'
-    print(f'Serving {site_dir} at {url} (Ctrl+C to stop)', flush=True)
+    print(f'Serving {site_dir} at http://{host}:{port_num}/web/ (Ctrl+C to stop)', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -508,110 +734,81 @@ def _serve(site_dir, host='127.0.0.1', port_num=8080):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--out', default=str(DEFAULT_OUT), help='output subfolder under work/ (default work/web-site)')
-    ap.add_argument('--backend', choices=('il2cpp', 'dn2cpp'), default='dn2cpp',
-                    help='default VPK backend when --vpk is omitted: dn2cpp (scripts/vita/build.py builds only that '
-                         'since Radical vita_target 9), or il2cpp for an older VPK')
-    ap.add_argument('--vpk', help='prebuilt radical_vita_game.vpk (default work/recovered-build/armv7[-dn2cpp]/vpk/radical_vita_game.vpk)')
-    ap.add_argument('--asm', help='recover stage Assembly-CSharp.dll (default work/recovered/rewind/assemblies/Assembly-CSharp.dll)')
-    ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install for build identity and shader probe checks')
-    ap.add_argument('--radical', help='Radical checkout (validated via scripts/locate.py)')
-    ap.add_argument('--vita-port', help='t2d-no-fate-vita checkout for scenes.json')
-    ap.add_argument('--schemas', help="Radical's work/typetrees folder")
+    ap.add_argument('--assemble-site', metavar='SITE_DIR', help='stage clean static UI/scripts into SITE_DIR')
+    ap.add_argument('--stage-open-base', metavar='BASE_DIR', help='build format-3 open-source web/base/ into BASE_DIR')
+    ap.add_argument('--verify-base', metavar='BASE_DIR', help='validate a staged format-3 web/base/ directory')
+    ap.add_argument('--radical', help='Radical checkout')
+    ap.add_argument('--vita-port', help='t2d-no-fate-vita checkout (for scenes.json and .sig)')
     ap.add_argument('--scenes', help='path to scenes.json')
-    ap.add_argument('--bundle', nargs='?', const=str(DEFAULT_BUNDLE), metavar='TAR_GZ',
-                    help='pack the staged web/base/ into a deterministic .tar.gz + .sha256 release asset under work/')
-    ap.add_argument('--verify-bundle', metavar='TAR_GZ',
-                    help='verify a prebuilt web-base .tar.gz release asset and extract it to --extract-to (no Radical/game needed)')
-    ap.add_argument('--extract-to', metavar='DIR',
-                    help='destination directory for --verify-bundle (e.g. site/web/base)')
-    ap.add_argument('--sha256-file', metavar='SHA256',
-                    help='optional .sha256 sidecar file checked by --verify-bundle')
-    ap.add_argument('--require-dn2cpp', action='store_true',
-                    help='with --verify-bundle or --bundle: require aot_backend=="dn2cpp" and zero il2cpp_data/')
-    ap.add_argument('--serve', nargs='?', const=8080, type=int, metavar='PORT',
-                    help='serve the staged site locally on 127.0.0.1:PORT after staging')
+    ap.add_argument('--signatures', help='path to unity-6000.0.60f1-windows-x64.sig')
+    ap.add_argument('--schemas', help='directory containing 6000.0.60f1.bin and 6000.0.51f1.bin')
+    ap.add_argument('--aot-toolchain-dir', help='directory containing pinned aot-toolchain-v1 assets')
+    ap.add_argument('--t2d-aot-wasm-dir', help='published T2dAotWasm directory containing wwwroot/_framework')
+    ap.add_argument('--unity-runtime-dir', help='directory containing Unity 6000.0.60f1 Managed/*.dll')
+    ap.add_argument('--version', help='override version string written to version.txt')
+    ap.add_argument('--out', default=str(DEFAULT_OUT), help='site directory for --serve (default work/web-site)')
+    ap.add_argument('--serve', nargs='?', const=8080, type=int, metavar='PORT', help='serve site locally')
     a = ap.parse_args()
 
-    if a.verify_bundle:
-        if not a.extract_to:
-            sys.exit('--verify-bundle requires --extract-to <dir>')
+    if a.verify_base:
+        rad = None
+        if a.radical:
+            rad = Path(a.radical).resolve()
+        else:
+            try:
+                rad = locate.radical(needs=('web_builder',), exe=False)
+            except SystemExit:
+                rad = None
         try:
-            manifest = verify_and_extract_base_bundle(
-                a.verify_bundle,
-                a.extract_to,
-                sha256_file=a.sha256_file,
-                require_dn2cpp=a.require_dn2cpp,
-            )
-        except (OSError, ValueError, tarfile.TarError) as exc:
-            sys.exit(f'refusing web-base bundle {a.verify_bundle}: {exc}')
+            manifest = validate_base_dir(a.verify_base, radical_root=rad)
+        except (OSError, ValueError) as exc:
+            sys.exit(f'invalid web base {a.verify_base}: {exc}')
         print(
-            f'Verified and extracted {len(manifest["files"])} base files into {a.extract_to} '
-            f'(title {manifest["title_id"]}, backend {manifest.get("aot_backend", "il2cpp")})',
+            f'Verified open-source base {a.verify_base}: {len(manifest["files"])} files '
+            f'(format {manifest["format"]}, title {manifest["title_id"]}, backend {manifest["aot_backend"]})',
             flush=True,
         )
         return
 
-    # Always validate Radical via locate.radical (even with explicit --radical) and require up-to-date radical.exe.
-    radical = locate.radical(
-        root=a.radical,
-        needs=('pipeline', 'vita_target', 'texture_pack', 'web_builder'),
-        exe=True,
-    )
-    export_base, _ = _load_radical_web_builder(radical)
+    radical = locate.radical(root=a.radical, needs=('pipeline', 'vita_target', 'texture_pack', 'web_builder'), exe=False)
 
-    default_pkg = 'armv7-dn2cpp' if a.backend == 'dn2cpp' else 'armv7'
-    vpk = Path(a.vpk) if a.vpk else REPO / 'work' / 'recovered-build' / default_pkg / 'vpk' / 'radical_vita_game.vpk'
-    schemas = Path(a.schemas) if a.schemas else radical / 'work' / 'typetrees'
-    vita_port_dir = port.vita_port(a.vita_port)
-    scenes = Path(a.scenes) if a.scenes else vita_port_dir / 'tools' / 'downgrade' / 'atlas' / 'scenes.json'
-    pack_env = dict(os.environ, T2D_PORT=str(vita_port_dir))
+    if a.assemble_site:
+        assemble_site(a.assemble_site, radical_root=radical)
+        print(f'Assembled clean open-source site UI into {a.assemble_site}', flush=True)
 
-    try:
-        build = port.check_game(a.game, str(radical))
-        asm_bytes, record_path, record_sha = provenance.assembly_bytes_with_record_sha256(a.asm, build)
-        passes = programs_mod.read(a.game, build, str(radical), str(schemas))
-        info = stage_site(a.out, vpk, asm_bytes, record_path, build, passes, scenes, schemas, radical,
-                          pack_env=pack_env, recover_record_sha256=record_sha)
-        bundle_info = None
-        if a.bundle:
-            bundle_forbidden = [
-                Path(info['out']),
-                vpk,
-                vpk.parent,
-                vpk.parent.parent,
-                record_path,
-                record_path.parent,
-                scenes,
-                schemas,
-                REPO / 'work' / 'recovered',
-            ]
-            if a.asm:
-                asm_p = Path(a.asm)
-                bundle_forbidden.extend([asm_p, asm_p.parent])
-            bundle_out = export_base.strict_inside_work(a.bundle, REPO / 'work', forbidden_roots=bundle_forbidden)
-            export_base.strict_inside_work(str(bundle_out) + '.sha256', REPO / 'work', forbidden_roots=bundle_forbidden)
-            bundle_info = pack_base_bundle(
-                Path(info['out']) / 'web' / 'base',
-                bundle_out,
-                require_dn2cpp=a.require_dn2cpp or (a.backend == 'dn2cpp'),
-            )
-    except (port.Refused, provenance.Refused, programs_mod.Mismatch, export_base.ExportError, OSError, ValueError) as exc:
-        sys.exit(f'refusing to stage web builder: {exc}')
-
-    print(f'Verified {build}; Assembly-CSharp.dll from {record_path}; {info["passes"]} probed shader passes', flush=True)
-    print(f'Staged {info["files"]} files ({info["bytes"] / 1048576:.1f} MiB) into {info["out"]} '
-          f'(title {info["title_id"]}, backend {info["aot_backend"]}, version {info["version"]}, '
-          f'{info["frametable_rows"]} image rows)', flush=True)
-    if bundle_info:
+    if a.stage_open_base:
+        missing_opts = [
+            flag for flag, val in (
+                ('--aot-toolchain-dir', a.aot_toolchain_dir),
+                ('--t2d-aot-wasm-dir', a.t2d_aot_wasm_dir),
+                ('--unity-runtime-dir', a.unity_runtime_dir),
+            ) if not val
+        ]
+        if missing_opts:
+            sys.exit(f'--stage-open-base requires {", ".join(missing_opts)}')
+        vita_port_dir = port.vita_port(a.vita_port)
+        scenes = Path(a.scenes) if a.scenes else vita_port_dir / 'tools' / 'downgrade' / 'atlas' / 'scenes.json'
+        sigs = Path(a.signatures) if a.signatures else vita_port_dir / 'tools' / 'rewind' / 'signatures' / 'unity-6000.0.60f1-windows-x64.sig'
+        schemas = Path(a.schemas) if a.schemas else radical / 'work' / 'typetrees'
+        manifest = stage_open_base(
+            a.stage_open_base,
+            radical_root=radical,
+            aot_toolchain_dir=a.aot_toolchain_dir,
+            t2d_aot_wasm_dir=a.t2d_aot_wasm_dir,
+            unity_runtime_dir=a.unity_runtime_dir,
+            schemas_dir=schemas,
+            scenes_path=scenes,
+            signatures_path=sigs,
+            version=a.version,
+        )
         print(
-            f'Packed {bundle_info["files"]} base files ({bundle_info["size"] / 1048576:.1f} MiB) into '
-            f'{bundle_info["bundle"]} (sha256 {bundle_info["sha256"]})',
+            f'Staged open-source base into {a.stage_open_base}: {len(manifest["files"])} files '
+            f'(format {manifest["format"]}, title {manifest["title_id"]})',
             flush=True,
         )
 
     if a.serve is not None:
-        _serve(info['out'], port_num=a.serve)
+        _serve(a.assemble_site or a.out, port_num=a.serve)
 
 
 if __name__ == '__main__':

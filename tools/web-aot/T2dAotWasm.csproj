@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>dn2cpp</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <WasmMainJSPath>t2d_aot_wasm.mjs</WasmMainJSPath>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <PublishTrimmed>false</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DefineConstants>$(DefineConstants);CECIL_0_11</DefineConstants>
+    <NoWarn>$(NoWarn);CS0168;CS0169;CS0219;CS0414;CS0618;CS0649;CS8632;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;CA1416;SYSLIB0050</NoWarn>
+    <RadicalRoot Condition="'$(RadicalRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\radical</RadicalRoot>
+    <Dn2CppRoot Condition="'$(Dn2CppRoot)' == ''">$(RadicalRoot)\work\dn2cpp</Dn2CppRoot>
+    <T2dPortRoot Condition="'$(T2dPortRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\t2d-no-fate-vita</T2dPortRoot>
+    <RewindRoot Condition="'$(RewindRoot)' == ''">$(T2dPortRoot)\tools\external\rewind</RewindRoot>
+    <T2dRoot>$(MSBuildThisFileDirectory)..\..</T2dRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <PackageReference Include="Iced" Version="1.22.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.12.0" />
+    <ProjectReference Include="$(Dn2CppRoot)\src\Dn2Cpp.Transpiler\Dn2Cpp.Transpiler.csproj" />
+    <ProjectReference Include="$(Dn2CppRoot)\src\Dn2Cpp.Runtime\Dn2Cpp.Runtime.csproj" />
+
+    <!-- Radical dn2cpp backend -->
+    <Compile Include="$(RadicalRoot)\tools\dn2cpp-radical\*.cs"
+             Exclude="$(RadicalRoot)\tools\dn2cpp-radical\Program.cs" />
+
+    <!-- Radical repair engine + shape passes (exclude CLI entrypoints) -->
+    <Compile Include="$(RadicalRoot)\tools\recovered\engine\*.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\ArrayStores.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\AssemblyRefs.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\Bind.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\Delegates.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\Gate.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\NoRules.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\PlatformStubs.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\StructBits.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\Typing.cs" />
+
+    <!-- Rewind IL2CPP decompiler (pure managed x64 recovery + Cecil assembly emission; no Capstone/ILSpy) -->
+    <Compile Include="$(RewindRoot)\src\Rewind.Core\**\*.cs"
+             Exclude="$(RewindRoot)\src\Rewind.Core\obj\**\*.cs;$(RewindRoot)\src\Rewind.Core\bin\**\*.cs" />
+    <Compile Include="$(RewindRoot)\src\Rewind.Analysis\**\*.cs"
+             Exclude="$(RewindRoot)\src\Rewind.Analysis\obj\**\*.cs;$(RewindRoot)\src\Rewind.Analysis\bin\**\*.cs" />
+    <Compile Include="$(RewindRoot)\src\Rewind.Output\AssemblyEmitter.cs" />
+    <Compile Include="$(RewindRoot)\src\Rewind.Output\BodyEmitter.cs" />
+
+    <!-- T2D MIT repair rules (t2d-no-fate-vita + t2d-radical) and 4 T2D Cecil passes -->
+    <Compile Include="$(T2dPortRoot)\tools\downgrade\repairs\rules\*.cs" />
+    <Compile Include="$(T2dRoot)\recovered\rules\*.cs" />
+    <Compile Include="$(T2dRoot)\recovered\passes\*.cs" />
+  </ItemGroup>
+</Project>

@@ -14,13 +14,13 @@ Build a ready-to-install PS Vita VPK from your own PC install of Terminator 2D: 
 
 1. Open the **[Web VPK Builder](https://xob0t.github.io/t2d-radical/)** in desktop Chrome, Edge, or another Chromium browser.
 2. Select or drop your PC `Terminator 2D NO FATE` folder (currently pinned to Steam build `24040403`, Unity `6000.0.60f1`).
-   - Everything runs locally in your browser via Pyodide Web Workers and the streaming File System Access API. **Nothing leaves your computer.**
-   - The builder verifies your install (`GameAssembly.dll` and `global-metadata.dat` SHA-256), repacks the 4096² atlases into a Vita texture pack, composes the LiveArea art and 33-trophy `TROPHY.TRP`, and writes a self-contained `Terminator2D.vpk`.
+   - Everything runs locally in your browser via `.NET 11` Browser WASM, Radical's open-source `llvm.wasm` + Prebuilt Engine SDK, Pyodide Web Workers, and the streaming File System Access API. **Nothing leaves your computer.**
+   - The builder verifies your install (`GameAssembly.dll` and `global-metadata.dat` SHA-256), decompiles and compiles `eboot.bin` locally, extracts the sprite frame table, repacks the 4096² atlases into a Vita texture pack, composes the LiveArea art and 33-trophy `TROPHY.TRP`, and writes a self-contained `Terminator2D.vpk`.
 3. Copy `Terminator2D.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (leave ~1.3 GB free while installing; ~610 MB once installed).
 4. **PS Vita requirements:** HENkaku or Ensō, VitaShell, and `libshacccg.suprx` (for first-launch shader compilation, cached afterwards). **No `kubridge` or `FdFix` required.** Saves live under `ux0:data/radical/`.
 5. **Native PS Vita Trophies (optional):** the VPK includes all 33 native trophies (1 Platinum, 5 Gold, 12 Silver, 15 Bronze) in 13 languages. On retail PS Vita hardware, install **NoTrpDrm** under `*main` in `ur0:tai/config.txt` to enable native trophy popups; without it the game still runs normally using its built-in achievement banners. See [docs/trophies.md](docs/trophies.md) for details and the full trophy list.
 
-The prebuilt Vita base (`eboot.bin`, title ID `TNFR00001`) is built with Radical's clean-room zero-Unity `dn2cpp` AOT runtime and open `vitasdk` — **no Unity `libil2cpp`, no `global-metadata.dat`, no Sony SDK, and no game files** are in this repo. GitHub Pages fetches and SHA-256/manifest-verifies `t2d-web-base.tar.gz` from [GitHub Releases](https://github.com/xob0t/t2d-radical/releases) at deploy time.
+The browser builder uses **zero encrypted game assets and zero hosted game binaries** — neither `eboot.bin` nor `frametable.json.gz` is hosted on GitHub Pages or Releases. GitHub Actions automatically builds and deploys the open-source browser AOT toolchain (`xob0t/radical` `aot-toolchain-v1` + `T2dAotWasm`) alongside Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (fetched from Unity's CDN at deploy time with SHA-256 verification, never committed to git) on push to `main`.
 
 ## Performance
 
@@ -49,7 +49,7 @@ The current release, v0.4.0 (2026-12-05), carries these audio fixes; v0.3.0 coul
 
 [Radical](https://github.com/xob0t/radical) is the generic Unity-compatible engine: it loads a game's shipped Unity data and runs its code without knowing anything about a specific game. This repo holds everything specific to T2D:
 
-- `web/` and `scripts/vita/stage_web.py`: the [browser VPK builder](https://xob0t.github.io/t2d-radical/) (Pyodide Web Worker + streaming ZIP over the File System Access API), plus the staging/bundling tool (`--bundle` / `--verify-bundle`) used by GitHub Releases and GitHub Pages.
+- `web/`, `tools/web-aot/`, and `scripts/vita/stage_web.py`: the [browser VPK builder](https://xob0t.github.io/t2d-radical/) (`.NET 11` Browser WASM + `llvm.wasm` browser AOT + Pyodide Web Worker + streaming ZIP over the File System Access API), plus the open-source staging tool (`--assemble-site` / `--stage-open-base` / `--verify-base`) run by GitHub Pages CI.
 - `recovered/`: T2D's game pack for Radical's recovered-IL pipeline (`game-pack.json`):
   - the repair rules (`rules/`) and compile gate (`gate.txt`) for T2D's Rewind-recovered IL;
   - the IL passes (`passes/`): `Platform.cs` (strips Steamworks and adapts PC-only menu toggles on Vita), `ScenePreload.cs` (names scene texture groups ahead of cuts), `AtlasFastLoad.cs` (adopts atlas `TextAsset`s via `Radical.TexturePack.LoadImage`), and `SpriteBatch.cs` (routes sprite draws through `Radical.QuadBatch`);
@@ -74,15 +74,15 @@ To develop or rebuild `eboot.bin`, the recovered PC build, or a new Release base
 
 Every automated PC run is hidden, silent, and bounded: `RADICAL_WINDOW=hidden`, `RADICAL_AUDIO=null` (or `wav:<file>`), and `--frames N`.
 
-### PS Vita (zero-Unity `dn2cpp` VPK and browser-builder bundle)
+### PS Vita (zero-Unity `dn2cpp` VPK and open-source browser builder)
 
 ```sh
 python -I scripts/vita/build.py                                      # build zero-Unity dn2cpp VPK (work/recovered-build/armv7-dn2cpp/vpk)
 python -I scripts/vita/build.py --run --frames 2400 --seconds 300 --env RADICAL_RENDER_SHOT=600,2399
-python -I scripts/vita/stage_web.py --backend dn2cpp --bundle        # stage site + pack work/web-base/t2d-web-base.tar.gz (+ .sha256); add --serve to test locally
+python -I scripts/vita/stage_web.py --assemble-site work/web-site    # stage clean browser UI locally (see .github/workflows/web-builder.yml for --stage-open-base)
 ```
 
-The Pages workflow deploys the base release that `web/base-release.txt` names, not simply the newest one, so a base and the `web/` change that needs it go live together. Releases use semantic versions, `vMAJOR.MINOR.PATCH` (pre-1.0 while the port is in early development: a minor bump for new features or fixes players notice, a patch bump for small fixes). Upload `t2d-web-base.tar.gz` and `t2d-web-base.tar.gz.sha256` to the next `vX.Y.Z` GitHub Release and name it in `web/base-release.txt`. Write release notes for players: what changed, what's known not to work, and how to install; keep build hashes and revisions in a short "Build details" section at the end. If the new base needs a `web/` change that isn't on `main` yet, keep the release a draft until that change merges, then publish it. Publishing triggers the workflow, which verifies and deploys the pinned base.
+GitHub Pages builds and deploys the zero-encryption format-3 browser AOT site automatically on push to `main` (`.github/workflows/web-builder.yml`): it publishes `tools/web-aot/T2dAotWasm.csproj`, fetches Radical's pinned open-source `aot-toolchain-v1` release and Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (SHA-256 verified, never committed to git), generates type-tree schemas, runs `--stage-open-base` + `--verify-base`, and publishes the site with zero hosted game files or encryption.
 
 ### PC (shipped and recovered builds)
 
