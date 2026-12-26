@@ -41,7 +41,7 @@ const REQUIRED_AOT_FILES = [
   'aot/vita-elf-create.wasm',
 ];
 
-const WORKER_BASE_FILES = ['scenes.json', 'passes.json'];
+const WORKER_BASE_FILES = ['scenes.json', 'passes.json', 'builtin-cg.json'];
 
 const ALLOWED_EXACT_BASE_PATHS = new Set([
   'param.sfo',
@@ -51,6 +51,7 @@ const ALLOWED_EXACT_BASE_PATHS = new Set([
   'game-pack.json',
   'scenes.json',
   'passes.json',
+  'builtin-cg.json',
   'cg/cg-programs.txt',
   'typetrees/6000.0.60f1.bin',
   'typetrees/6000.0.51f1.bin',
@@ -65,6 +66,9 @@ const FORBIDDEN_BASENAMES = new Set([
   'global-metadata.dat',
   'mscorlib.dll-resources.dat',
   'shader-cache.bin',
+  'shader-cache.bin.enc',
+  'cg-jobs.bin',
+  'cg-jobs.bin.enc',
   'plan.json',
 ]);
 
@@ -76,6 +80,7 @@ const GENERATED_VPK_ENTRIES = [
   ['sce_sys/trophy/TNFR00001_00/TROPHY.TRP', 'TROPHY.TRP'],
   ['texture-pack-f8/manifest.bin', 'manifest.bin'],
   ['texture-pack-f8/pages.bin', 'pages.bin'],
+  ['cg-jobs.bin', 'cg-jobs.bin'],
 ];
 
 const CHROMIUM_SUPPORTED = typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
@@ -126,7 +131,7 @@ function renderProgress() {
 function render() {
   const { state } = ui;
   const working = state === 'building' || state === 'saving';
-  const icon = working ? 'favicon-rec.svg?v=6' : 'favicon.svg?v=6';
+  const icon = working ? 'favicon-rec.svg?v=7' : 'favicon.svg?v=7';
   if (!el.favicon.href.endsWith(icon)) el.favicon.href = icon;
 
   el.heading.textContent = {
@@ -187,7 +192,7 @@ function onWorkerCrash(event) {
 
 function callPy(fn, args, transfer = []) {
   if (!worker) {
-    worker = new Worker('worker.js?v=6', { type: 'module' });
+    worker = new Worker('worker.js?v=7', { type: 'module' });
     worker.addEventListener('message', onWorkerMessage);
     worker.addEventListener('error', onWorkerCrash);
   }
@@ -232,7 +237,7 @@ function onAotMessage({ data }) {
 
 function callAot(fn, payload, transfer = []) {
   terminateAotWorker('Replaced by a new AOT build');
-  aotWorker = new Worker('aot_t2d_worker.js?v=6', { type: 'module' });
+  aotWorker = new Worker('aot_t2d_worker.js?v=7', { type: 'module' });
   aotWorker.addEventListener('message', onAotMessage);
   aotWorker.addEventListener('error', (event) => {
     terminateAotWorker(`The AOT compiler worker stopped (${event.message || 'no details'}). Close other tabs and try again.`);
@@ -604,10 +609,10 @@ async function startFromEntries(rootName, fileEntries) {
 
     ui.ebootBytes = new Uint8Array(aotRes.eboot);
 
-    // 3. Repack RGBA 4444 textures, draw LiveArea art, and build 33-trophy TROPHY.TRP using client frametable.json
+    // 3. Repack RGBA 4444 textures, draw LiveArea art, pack TROPHY.TRP, and build first-launch cg-jobs.bin
     const { summary, artifacts, baseIdentity } = await callPy(
       'build',
-      [{ expectedBase: pinnedBase, frametableJson: aotRes.frametableJson }],
+      [{ expectedBase: pinnedBase, frametableJson: aotRes.frametableJson, dataFiles: scanned.dataFiles }],
       [aotRes.frametableJson],
     );
     if (!baseIdentity || baseIdentity.radicalSources !== pinnedBase.radicalSources) {
@@ -620,8 +625,12 @@ async function startFromEntries(rootName, fileEntries) {
     ui.artifacts = converted;
     ui.summary = summary;
     const baseTotal = pinnedBase.vpkEntries.reduce((acc, [, rel]) => acc + pinnedBase.files[rel].size, 0);
-    const estBytes = dataTotal + ui.ebootBytes.byteLength + summary.pages_bytes + summary.manifest_bytes + (summary.trophy_bytes || 0) + baseTotal;
+    const estBytes = dataTotal + ui.ebootBytes.byteLength + summary.pages_bytes + summary.manifest_bytes
+      + (summary.trophy_bytes || 0) + (summary.cg_jobs_bytes || 0) + baseTotal;
     ui.log.push(`Texture pack verified (${summary.pages} pages, ${summary.rects} frames)`);
+    if (summary.cg_jobs) {
+      ui.log.push(`First-launch shader jobs ready (${summary.cg_jobs} jobs, ${MB(summary.cg_jobs_bytes || 0)})`);
+    }
     Object.assign(ui, {
       state: 'ready',
       step: [1, 'VPK ready'],
@@ -758,7 +767,7 @@ async function saveVpk() {
     Object.assign(ui, {
       state: 'saved',
       step: [1, 'Done'],
-      note: ['ok', `${fileHandle.name} saved (${MB(totalSize)}). Copy it to ux0:VPK/ and install in VitaShell.`],
+      note: ['ok', `${fileHandle.name} saved (${MB(totalSize)}). Copy it to ux0:VPK/ and install in VitaShell. Install libshacccg.suprx before playing. The first launch prepares shaders.`],
     });
   } catch (e) {
     if (writable) {

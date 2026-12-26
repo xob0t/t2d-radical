@@ -584,10 +584,23 @@ class WebBuilderTests(unittest.TestCase):
             'web/builder.py', 'recovered/game-pack.json', 'tools/port.py', 'tools/t2d_livearea.py',
             'tools/t2d_trophies.py', 'tools/atlas-repack/packs.py', 'tools/atlas-repack/pack.py',
             'tools/texture-pack/manifest.py', 'tools/web-builder/livearea.py', 'tools/web-builder/trp.py',
+            'tools/web-builder/cg_jobs.py', 'web/py/packages.zip', 'web/py/files.json',
             'tools/recovered/unityfs.py', 'tools/recovered/persistent_calls.py', 'tools/recovered/engine_classes.py',
         ):
             self.assertTrue((site / rel).is_file(), f'missing staged file: {rel}')
         self.assertFalse((site / 'web' / 'base-release.txt').exists())
+
+        # Verify web/py/packages.zip and files.json contain pure-Python UnityPy & tpk_ar without native binaries.
+        py_files_doc = json.loads((site / 'web' / 'py' / 'files.json').read_text(encoding='utf-8'))
+        self.assertEqual([e['path'] for e in py_files_doc['files']], ['packages.zip'])
+        pkg_bytes = (site / 'web' / 'py' / 'packages.zip').read_bytes()
+        self.assertEqual(py_files_doc['files'][0]['size'], len(pkg_bytes))
+        self.assertEqual(py_files_doc['files'][0]['sha256'], _sha(pkg_bytes))
+        with zipfile.ZipFile(io.BytesIO(pkg_bytes)) as zf:
+            names = zf.namelist()
+            self.assertTrue(any(n.startswith('UnityPy/') for n in names))
+            self.assertTrue(any(n.startswith('tpk_ar/') for n in names))
+            self.assertFalse(any(n.endswith(('.pyd', '.so', '.dll', '.pyc')) for n in names))
 
         base = self._make_open_base_fixture(self.tmp)
         manifest = stage_web.validate_base_dir(base, radical_root=RADICAL)
@@ -600,6 +613,9 @@ class WebBuilderTests(unittest.TestCase):
         paths = {e['path'] for e in manifest['files']}
         self.assertNotIn('eboot.bin', paths)
         self.assertNotIn('frametable.json.gz', paths)
+        self.assertNotIn('cg-jobs.bin', paths)
+        self.assertNotIn('shader-cache.bin', paths)
+        self.assertIn('builtin-cg.json', paths)
         self.assertFalse(any(p.endswith('.enc') for p in paths))
         self.assertFalse(any(p.startswith('il2cpp_data/') for p in paths))
         self.assertIn('aot/t2d-aot-wasm/_framework/dotnet.js', paths)
@@ -676,8 +692,8 @@ assert.throws(
   /Duplicate program declaration/,
 );
 
-// Reject forbidden game-derived files (eboot.bin, frametable.json.gz, .enc, il2cpp_data/)
-for (const bad of ['eboot.bin', 'frametable.json.gz', 'aot/eboot.bin', 'param.sfo.enc', 'il2cpp_data/Metadata/global-metadata.dat']) {{
+// Reject forbidden game-derived files (eboot.bin, frametable.json.gz, cg-jobs.bin, shader-cache.bin, .enc, il2cpp_data/)
+for (const bad of ['eboot.bin', 'frametable.json.gz', 'cg-jobs.bin', 'shader-cache.bin', 'aot/eboot.bin', 'param.sfo.enc', 'il2cpp_data/Metadata/global-metadata.dat']) {{
   const m = structuredClone({json.dumps(manifest)});
   m.files.push({{ path: bad, size: 4, sha256: '9'.repeat(64) }});
   assert.throws(() => readOpenBaseManifest(m), /forbidden game-derived/);
@@ -751,8 +767,8 @@ console.log('T2D_JS_OK');
         mpath = base / 'base-manifest.json'
         orig = mpath.read_text(encoding='utf-8')
 
-        # Forbidden hosted eboot.bin / frametable.json.gz rejected
-        for bad_rel in ('eboot.bin', 'frametable.json.gz', 'aot/eboot.bin'):
+        # Forbidden hosted eboot.bin / frametable.json.gz / cg-jobs.bin / shader-cache.bin rejected
+        for bad_rel in ('eboot.bin', 'frametable.json.gz', 'cg-jobs.bin', 'shader-cache.bin', 'aot/eboot.bin'):
             m = json.loads(orig)
             bp = base / bad_rel
             bp.write_bytes(b'BAD')
@@ -815,6 +831,59 @@ console.log('T2D_JS_OK');
             stage_web.validate_base_dir(base, radical_root=RADICAL)
         cg_p.write_bytes(saved_cg)
         mpath.write_text(orig, encoding='utf-8')
+
+        # Corrupt builtin-cg.json rejected
+        bcg_p = base / 'builtin-cg.json'
+        saved_bcg = bcg_p.read_bytes()
+        bad_bcg = b'{"format": 999}\n'
+        bcg_p.write_bytes(bad_bcg)
+        m = json.loads(orig)
+        for e in m['files']:
+            if e['path'] == 'builtin-cg.json':
+                e['size'] = len(bad_bcg)
+                e['sha256'] = _sha(bad_bcg)
+        mpath.write_text(json.dumps(m), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'builtin-cg.json'):
+            stage_web.validate_base_dir(base, radical_root=RADICAL)
+        bcg_p.write_bytes(saved_bcg)
+        mpath.write_text(orig, encoding='utf-8')
+
+    def test_make_cg_jobs_generates_valid_rcgj_bundle(self):
+        from unittest.mock import patch
+        import cg_jobs as rad_cg_jobs
+        import export_builtin_cg
+
+        base_dir = self.tmp / 'cg-base'
+        (base_dir / 'cg').mkdir(parents=True)
+        bcg = export_builtin_cg.extract_builtin_cg(RADICAL)
+        (base_dir / 'builtin-cg.json').write_text(json.dumps(bcg, separators=(',', ':')) + '\n', encoding='utf-8')
+        shutil.copytree(REPO / 'recovered' / 'cg', base_dir / 'cg', dirs_exist_ok=True)
+
+        data_dir = self.tmp / 'cg-data'
+        data_dir.mkdir()
+        out_dir = self.tmp / 'cg-out'
+        out_dir.mkdir()
+
+        with self.assertRaises(rad_cg_jobs.CgJobsError):
+            builder.make_cg_jobs(str(data_dir), str(base_dir), str(out_dir), log=lambda *_a: None)
+
+        fake_shader = rad_cg_jobs.ShaderSpec(
+            name='Unlit/NormalShader',
+            subshaders=[[rad_cg_jobs.PassSpec(
+                pass_index=0,
+                vs_variants=[rad_cg_jobs.VariantSpec()],
+                ps_variants=[rad_cg_jobs.VariantSpec()],
+            )]],
+        )
+        with patch.object(rad_cg_jobs, 'collect_shaders_from_data_dir', return_value=[fake_shader]):
+            stats = builder.make_cg_jobs(str(data_dir), str(base_dir), str(out_dir), log=lambda *_a: None)
+        self.assertGreaterEqual(stats['jobs'], 4)
+        self.assertGreater(stats['bytes'], 12)
+        blob = (out_dir / 'cg-jobs.bin').read_bytes()
+        self.assertTrue(blob.startswith(b'RCGJ'))
+        decoded = rad_cg_jobs.decode_cg_jobs(blob)
+        self.assertEqual(len(decoded), stats['jobs'])
+        self.assertTrue(any('Unlit/NormalShader' in j.label for j in decoded))
 
 
 if __name__ == '__main__':
