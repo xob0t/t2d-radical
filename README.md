@@ -15,9 +15,10 @@ Build a ready-to-install PS Vita VPK from your own PC install of Terminator 2D: 
 1. Open the **[Web VPK Builder](https://xob0t.github.io/t2d-radical/)** in desktop Chrome, Edge, or another Chromium browser.
 2. Select or drop your PC `Terminator 2D NO FATE` folder (currently pinned to Steam build `24040403`, Unity `6000.0.60f1`).
    - Everything runs locally in your browser via `.NET 11` Browser WASM, Radical's open-source `llvm.wasm` + Prebuilt Engine SDK, Pyodide Web Workers, and the streaming File System Access API. **Nothing leaves your computer.**
-   - The builder verifies your install (`GameAssembly.dll` and `global-metadata.dat` SHA-256), decompiles and compiles `eboot.bin` locally, extracts the sprite frame table, repacks the 4096² atlases into a Vita texture pack, composes the LiveArea art and 33-trophy `TROPHY.TRP`, and writes a self-contained `Terminator2D.vpk`.
+   - The builder verifies your install (`GameAssembly.dll` and `global-metadata.dat` SHA-256), decompiles and compiles `eboot.bin` locally, extracts the sprite frame table, repacks the 4096² atlases into a Vita texture pack, prepares first-launch shader jobs (`cg-jobs.bin`), composes the LiveArea art and 33-trophy `TROPHY.TRP`, and writes a self-contained `Terminator2D.vpk`.
 3. Copy `Terminator2D.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (leave ~1.3 GB free while installing; ~610 MB once installed).
-4. **PS Vita requirements:** HENkaku or Ensō, VitaShell, and `libshacccg.suprx` (for first-launch shader compilation, cached afterwards). **No `kubridge` or `FdFix` required.** Saves live under `ux0:data/radical/`.
+4. **PS Vita requirements:** HENkaku or Ensō, VitaShell, and [`libshacccg.suprx`](https://cimmerian.gitbook.io/vita-troubleshooting-guide/shader-compiler/extract-libshacccg.suprx) in `ur0:data/` or `ur0:data/external/`. **No `kubridge` or `FdFix` required.** Saves live under `ux0:data/radical/`.
+   - The first time you start the game, the Vita shows a progress bar while it compiles the shaders from `cg-jobs.bin`. If you close the game partway through, it resumes from the last checkpoint next time. Later launches reuse the cached shaders.
 5. **Native PS Vita Trophies (optional):** the VPK includes all 33 native trophies (1 Platinum, 5 Gold, 12 Silver, 15 Bronze) in 13 languages. On retail PS Vita hardware, install **NoTrpDrm** under `*main` in `ur0:tai/config.txt` to enable native trophy popups; without it the game still runs normally using its built-in achievement banners. See [docs/trophies.md](docs/trophies.md) for details and the full trophy list.
 
 The browser builder uses **zero encrypted game assets and zero hosted game binaries** — neither `eboot.bin` nor `frametable.json.gz` is hosted on GitHub Pages or Releases. GitHub Actions automatically builds and deploys the open-source browser AOT toolchain (`xob0t/radical` `aot-toolchain-v1` + `T2dAotWasm`) alongside Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (fetched from Unity's CDN at deploy time with SHA-256 verification, never committed to git) on push to `main`.
@@ -77,7 +78,8 @@ Every automated PC run is hidden, silent, and bounded: `RADICAL_WINDOW=hidden`, 
 ### PS Vita (zero-Unity `dn2cpp` VPK and open-source browser builder)
 
 ```sh
-python -I scripts/vita/build.py                                      # build zero-Unity dn2cpp VPK (work/recovered-build/armv7-dn2cpp/vpk)
+python -I scripts/vita/build.py                                      # local dev VPK with precompiled shaders (app0:shader-cache.bin)
+python -I scripts/vita/build.py --release                            # release VPK with first-launch cg-jobs.bin + VPK verification
 python -I scripts/vita/build.py --run --frames 2400 --seconds 300 --env RADICAL_RENDER_SHOT=600,2399
 python -I scripts/vita/stage_web.py --assemble-site work/web-site    # stage clean browser UI locally (see .github/workflows/web-builder.yml for --stage-open-base)
 ```

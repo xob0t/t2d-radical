@@ -12,10 +12,11 @@ const GENERATED_FILES = [
   'startup.png',
   'pic0.png',
   'TROPHY.TRP',
+  'cg-jobs.bin',
 ];
 // Open-source metadata verified against base-manifest.json (frametable.json is computed client-side
 // by T2dAotWasm directly from the user's recovered Assembly-CSharp.dll).
-const VERIFIED_BASE_FILES = ['scenes.json', 'passes.json'];
+const VERIFIED_BASE_FILES = ['scenes.json', 'passes.json', 'builtin-cg.json'];
 const STEAM_APP_ID = 1718460;
 const STEAM_STORE_CDNS = [
   `https://cdn.akamai.steamstatic.com/steam/apps/${STEAM_APP_ID}/`,
@@ -27,9 +28,9 @@ const STEAM_STORE_ART = [
 ];
 const MISSING_HINT = 'Run python -I scripts/vita/stage_web.py --stage-open-base first.';
 
-const pythonReady = createPyodideRunner({
+const basePythonReady = createPyodideRunner({
   loadPyodide,
-  packages: ['lz4', 'numpy', 'pillow', 'xxhash'],
+  packages: ['lz4', 'numpy', 'pillow', 'xxhash', 'brotli', 'attrs', 'fsspec'],
   scripts: [
     'builder.py',
     '../tools/port.py',
@@ -40,6 +41,7 @@ const pythonReady = createPyodideRunner({
     '../tools/texture-pack/manifest.py',
     '../tools/web-builder/livearea.py',
     '../tools/web-builder/trp.py',
+    '../tools/web-builder/cg_jobs.py',
     '../tools/recovered/unityfs.py',
     '../tools/recovered/persistent_calls.py',
     '../tools/recovered/engine_classes.py',
@@ -47,10 +49,38 @@ const pythonReady = createPyodideRunner({
   baseFiles: {
     'game-pack.json': '../recovered/game-pack.json',
   },
-  dirs: ['/py', '/base', '/base/store', '/gamedata', OUT_DIR],
+  dirs: ['/py', '/base', '/base/cg', '/base/store', '/gamedata', OUT_DIR],
   initCode: 'import sys\nsys.path.insert(0, "/py")\nimport builder',
   missingHint: MISSING_HINT,
 });
+
+let packagesLoadedPromise = null;
+
+async function pythonReady() {
+  const py = await basePythonReady();
+  packagesLoadedPromise ??= (async () => {
+    const listingBytes = await downloadBytes('py/files.json', MISSING_HINT);
+    const listing = JSON.parse(new TextDecoder().decode(listingBytes));
+    for (const f of listing.files || []) {
+      const bytes = await downloadBytes(`py/${f.path}`, MISSING_HINT);
+      if (bytes.byteLength !== f.size) {
+        throw new Error(`py/${f.path} changed size (${bytes.byteLength} != ${f.size}); reload the page and retry.`);
+      }
+      const got = await sha256Hex(bytes);
+      if (got !== f.sha256) {
+        throw new Error(`py/${f.path} SHA-256 mismatch (${got.slice(0, 12)}... != ${f.sha256.slice(0, 12)}...); reload the page and retry.`);
+      }
+      if (f.path === 'packages.zip') {
+        py.unpackArchive(bytes, 'zip', { extractDir: '/py' });
+      }
+    }
+  })().catch((e) => {
+    packagesLoadedPromise = null;
+    throw e;
+  });
+  await packagesLoadedPromise;
+  return py;
+}
 
 async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -61,7 +91,15 @@ async function fetchVerifiedBaseFiles(py, expectedBase) {
   if (!expectedBase || !expectedBase.files || !expectedBase.radicalSources) {
     throw new Error('Missing pinned base-manifest identity; reload the page and try again.');
   }
-  for (const rel of VERIFIED_BASE_FILES) {
+  const cgFiles = Object.keys(expectedBase.files)
+    .filter((rel) => rel === 'cg/cg-programs.txt' || (rel.startsWith('cg/') && rel.endsWith('.cg')))
+    .sort();
+  if (!cgFiles.includes('cg/cg-programs.txt')) {
+    throw new Error('base-manifest.json is missing cg/cg-programs.txt; re-stage the site.');
+  }
+  py.runPython('import shutil\nshutil.rmtree("/base/cg", ignore_errors=True)');
+  py.FS.mkdirTree('/base/cg');
+  for (const rel of [...VERIFIED_BASE_FILES, ...cgFiles]) {
     const spec = expectedBase.files[rel];
     if (!spec || typeof spec.size !== 'number' || typeof spec.sha256 !== 'string') {
       throw new Error(`base-manifest.json is missing ${rel}; re-stage the site.`);
@@ -74,7 +112,10 @@ async function fetchVerifiedBaseFiles(py, expectedBase) {
     if (got !== spec.sha256) {
       throw new Error(`base/${rel} SHA-256 changed (${got.slice(0, 12)}... != ${spec.sha256.slice(0, 12)}...); reload the page and retry.`);
     }
-    py.FS.writeFile(`/base/${rel}`, bytes);
+    const dst = `/base/${rel}`;
+    const slash = dst.lastIndexOf('/');
+    if (slash > 0) py.FS.mkdirTree(dst.slice(0, slash));
+    py.FS.writeFile(dst, bytes);
   }
 }
 
@@ -119,18 +160,19 @@ let verifiedBuild = null;
 let mountedPaths = null;
 
 function mountDataTree(py, dataFiles) {
-  // Mount top-level serialized files in /gamedata for persistent_calls + engine_classes scanning.
+  // Mount the full _Data tree (including Resources/unity default resources & unity_builtin_extra)
+  // read-only at /gamedata via WORKERFS for persistent_calls, engine_classes, and cg-jobs.bin generation.
   try {
     py.FS.unmount('/gamedata');
   } catch {
     // ignore if not mounted
   }
-  const topFiles = [];
-  for (const { relPath, file } of dataFiles) {
-    if (relPath.includes('/')) continue;
-    topFiles.push(file);
-  }
-  py.FS.mount(py.FS.filesystems.WORKERFS, { files: topFiles }, '/gamedata');
+  py.FS.mkdirTree('/gamedata');
+  py.FS.mount(
+    py.FS.filesystems.WORKERFS,
+    { blobs: dataFiles.map(({ relPath, file }) => ({ name: relPath, data: file })) },
+    '/gamedata',
+  );
 }
 
 bindWorkerApi({
@@ -174,38 +216,48 @@ bindWorkerApi({
     }
   },
 
-  async build({ expectedBase, frametableJson }) {
+  async build({ expectedBase, frametableJson, dataFiles }) {
     if (!verifiedBuild || !mountedPaths) {
       throw new Error('Select and verify the game folder first.');
     }
     if (!frametableJson || frametableJson.byteLength === 0) {
       throw new Error('Missing client-extracted frametable.json from browser AOT stage.');
     }
+    if (!Array.isArray(dataFiles) || dataFiles.length === 0) {
+      throw new Error('Missing mounted game data files for first-launch shader job generation.');
+    }
     const py = await pythonReady();
     // Write client-computed frametable.json (and remove any stale .gz copy)
     try { py.FS.unlink('/base/frametable.json.gz'); } catch { /* ignore */ }
     py.FS.writeFile('/base/frametable.json', new Uint8Array(frametableJson));
 
-    // Fetch and verify open-source T2D metadata (scenes.json, passes.json) against base-manifest.json
+    // Fetch and verify open-source T2D metadata (scenes.json, passes.json, builtin-cg.json, cg/*) against base-manifest.json
     await fetchVerifiedBaseFiles(py, expectedBase);
     await fetchSteamStoreArt(py);
-    const summary = py.globals.get('builder')
-      .build(
-        mountedPaths.resourcesAssets,
-        '/base',
-        OUT_DIR,
-        verifiedBuild,
-        (text) => self.postMessage({ event: 'line', text }),
-        (fraction, text) => self.postMessage({ event: 'step', fraction, text }),
-        256,
-        1,
-        8,
-        0.5,
-        'lz4',
-        'groups',
-        expectedBase.radicalSources,
-      )
-      .toJs({ dict_converter: Object.fromEntries });
+    mountDataTree(py, dataFiles);
+    let summary;
+    try {
+      summary = py.globals.get('builder')
+        .build(
+          mountedPaths.resourcesAssets,
+          '/base',
+          OUT_DIR,
+          verifiedBuild,
+          (text) => self.postMessage({ event: 'line', text }),
+          (fraction, text) => self.postMessage({ event: 'step', fraction, text }),
+          256,
+          1,
+          8,
+          0.5,
+          'lz4',
+          'groups',
+          expectedBase.radicalSources,
+          '/gamedata',
+        )
+        .toJs({ dict_converter: Object.fromEntries });
+    } finally {
+      try { py.FS.unmount('/gamedata'); } catch { /* ignore */ }
+    }
 
     const artifacts = {};
     const transfer = [];

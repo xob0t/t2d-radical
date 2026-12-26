@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import types
 from pathlib import Path
 
 import lz4.block
@@ -362,10 +363,58 @@ def _load_resources_assets(resources_assets_path):
     return pngs, lang_assets
 
 
+def _install_pyodide_stubs():
+    """Installs lightweight empty stubs for UnityPy's optional native extensions when absent (Pyodide)."""
+    installed = []
+    if sys.platform != 'emscripten':
+        # On desktop Python, only stub missing optional native extensions.
+        for name in ('etcpak', 'texture2ddecoder', 'astc_encoder', 'fmod_toolkit'):
+            if name in sys.modules:
+                continue
+            try:
+                __import__(name)
+            except ImportError:
+                sys.modules[name] = types.ModuleType(name)
+                installed.append(name)
+        return installed
+    for name in ('etcpak', 'texture2ddecoder', 'astc_encoder', 'fmod_toolkit'):
+        if name not in sys.modules:
+            sys.modules[name] = types.ModuleType(name)
+            installed.append(name)
+    return installed
+
+
+def make_cg_jobs(data_dir, base_dir, out_dir, log=print):
+    """Generates Radical's `cg-jobs.bin` (RCGJ v1) client-side from the player's Unity data and open-source Cg."""
+    _install_pyodide_stubs()
+    import cg_jobs as rad_cg_jobs
+
+    base = Path(base_dir)
+    builtin_path = base / 'builtin-cg.json'
+    cg_manifest = base / 'cg' / 'cg-programs.txt'
+    if not builtin_path.is_file():
+        raise FileNotFoundError(f'Missing {builtin_path}')
+    if not cg_manifest.is_file():
+        raise FileNotFoundError(f'Missing {cg_manifest}')
+    builtin_cg = rad_cg_jobs.load_builtin_cg(builtin_path)
+    jobs = rad_cg_jobs.generate_cg_jobs_from_data_dir(
+        Path(data_dir),
+        cg_manifest=cg_manifest,
+        builtin_cg=builtin_cg,
+    )
+    if not jobs:
+        raise RuntimeError(f'No shader compile jobs produced from {data_dir}')
+    blob = rad_cg_jobs.encode_cg_jobs(jobs)
+    out_path = Path(out_dir) / 'cg-jobs.bin'
+    out_path.write_bytes(blob)
+    log(f'Prepared first-launch shader jobs: {len(jobs)} jobs ({len(blob) / 1024:.1f} KiB)')
+    return {'jobs': len(jobs), 'bytes': len(blob)}
+
+
 def build(resources_assets_path, base_dir, out_dir, build_name,
           log=print, progress=lambda value, label: None, page=256, border=1, open_pages=8,
-          global_frac=0.5, codec='lz4', how='groups', expected_radical_sources=None):
-    """Builds texture-pack-f8 (manifest.bin + pages.bin), LiveArea PNGs, and TROPHY.TRP into `out_dir`."""
+          global_frac=0.5, codec='lz4', how='groups', expected_radical_sources=None, data_dir=None):
+    """Builds texture-pack-f8 (manifest.bin + pages.bin), LiveArea PNGs, TROPHY.TRP, and cg-jobs.bin into `out_dir`."""
     if log is print:
         stdout = sys.stdout
         log = lambda line: print(line, file=stdout, flush=True)
@@ -512,12 +561,17 @@ def build(resources_assets_path, base_dir, out_dir, build_name,
     for name, data in art.items():
         (out / name).write_bytes(data)
 
-    progress(0.96, 'Packing PS Vita trophies')
+    progress(0.95, 'Packing PS Vita trophies')
     trp_bytes = t2d_trophies.build_trophy_pack(sprites, trophy_icons, lang_assets, log=log)
     (out / 'TROPHY.TRP').write_bytes(trp_bytes)
 
+    cg_stats = None
+    if data_dir is not None:
+        progress(0.98, 'Preparing first-launch shader jobs')
+        cg_stats = make_cg_jobs(data_dir, base_dir, out, log=log)
+
     progress(1.0, 'Ready to save VPK')
-    return {
+    result = {
         'pages': len(pages),
         'rects': checked,
         'manifest_sha256': pack_mod.sha256_hex(manifest_bytes),
@@ -525,3 +579,7 @@ def build(resources_assets_path, base_dir, out_dir, build_name,
         'manifest_bytes': len(manifest_bytes),
         'trophy_bytes': len(trp_bytes),
     }
+    if cg_stats is not None:
+        result['cg_jobs'] = cg_stats['jobs']
+        result['cg_jobs_bytes'] = cg_stats['bytes']
+    return result

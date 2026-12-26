@@ -1,8 +1,18 @@
 """Builds T2D for the PS Vita under Radical, and optionally runs it on Vita3K on the Vita host.
 
     python -I scripts/vita/build.py [--game "<T2D folder>"] [--no-stage] [--no-texture-pack]
-                                    [--no-livearea] [--no-trophies] [stage ...] [-- more options for build.py]
+                                    [--no-livearea] [--no-trophies]
+                                    [--precompile-shaders | --first-launch-shaders | --vita-shader-cache DIR | --no-shaders | --release]
+                                    [stage ...] [-- more options for build.py]
     python -I scripts/vita/build.py --run [--frames N] [--seconds S] [--env RADICAL_NAME=value]... [--instance N]
+
+Shader modes (matching MRB / SUPERHOT / Rubinite):
+- Local development builds default to `--precompile-shaders` when the `package` stage runs, compiling GXP blobs
+  locally on PC (`psp2cgc` / Vita3K) into `app0:shader-cache.bin` for fast iteration.
+- Release builds (`--release`, or explicit `--first-launch-shaders`) export `app0:cg-jobs.bin` so the PS Vita
+  compiles shaders once on first launch via `libshacccg.suprx` with a resumable progress bar. `--release` refuses
+  precompiled caches, `--no-shaders`, `--no-livearea`, `--no-trophies`, and `--vita-test-controls`, and verifies the
+  resulting VPK. `--no-shaders` opts out to on-demand runtime compilation.
 
 Building, in order:
 1. recovered/build.py --arch armv7 --backend dn2cpp: Radical's recovered-IL pipeline with this repo's game pack, for
@@ -71,6 +81,8 @@ LIVEAREA_DIR = locate.WORK / "livearea"
 TROPHY_TRP = locate.WORK / "trophies" / "TROPHY.TRP"
 TROPHY_COMM_ID = "TNFR00001_00"
 OWNED = ("arch", "game", "backend", "no-livearea", "no-trophies", "export-trophies")  # this wrapper's options: never forwarded
+_RCGJ_MAGIC = b"RCGJ"
+_TRP_MAGIC = b"\xdc\xa2\x4d\x00"
 
 
 def owned(args):
@@ -120,6 +132,116 @@ def _strip_opt(args, name):
         out.append(a)
         i += 1
     return out
+
+
+def _strip_flag(args, name):
+    """Returns `args` with boolean flag `--<name>` removed (only before any bare `--`)."""
+    flag = f"--{name}"
+    out = []
+    for i, a in enumerate(args):
+        if a == "--":
+            out.extend(args[i:])
+            break
+        if a == flag:
+            continue
+        out.append(a)
+    return out
+
+
+def shader_mode(a, rest):
+    """Resolves the Vita shader preparation mode for `a` and `rest`.
+
+    Returns one of:
+    - "precompile": precompile GXP blobs on PC (--precompile-shaders) into app0:shader-cache.bin (local dev default)
+    - "first-launch": export app0:cg-jobs.bin (--first-launch-shaders) for on-device first-launch compilation
+    - "cache": pack an explicit precompiled directory (--vita-shader-cache)
+    - "on-demand": ship neither (runtime compilation on demand; local dev only)
+    """
+    has_precomp = bool(getattr(a, "precompile_shaders", False)) or _has_opt(rest, "precompile-shaders")
+    has_first = bool(getattr(a, "first_launch_shaders", False)) or _has_opt(rest, "first-launch-shaders")
+    has_cache = bool(getattr(a, "vita_shader_cache", None)) or _has_opt(rest, "vita-shader-cache")
+    has_none = bool(getattr(a, "no_shaders", False)) or _has_opt(rest, "no-shaders")
+    release = bool(getattr(a, "release", False))
+    chosen = sum(bool(x) for x in (has_precomp, has_first, has_cache, has_none))
+    if chosen > 1:
+        raise ValueError(
+            "Choose at most one of --precompile-shaders, --first-launch-shaders, "
+            "--vita-shader-cache, or --no-shaders."
+        )
+    if release:
+        if has_precomp or has_cache:
+            raise ValueError(
+                "Precompiled shaders are for local builds only. Rebuild with --first-launch-shaders."
+            )
+        if has_none:
+            raise ValueError(
+                "Release builds need cg-jobs.bin. Rebuild with --first-launch-shaders."
+            )
+        if getattr(a, "no_livearea", False):
+            raise ValueError("Release builds require PS Vita LiveArea art; remove --no-livearea.")
+        if getattr(a, "no_trophies", False):
+            raise ValueError("Release builds require PS Vita trophies; remove --no-trophies.")
+        if _has_opt(rest, "vita-test-controls"):
+            raise ValueError("Release builds cannot enable --vita-test-controls.")
+        return "first-launch"
+    if has_first:
+        return "first-launch"
+    if has_cache:
+        return "cache"
+    if has_none:
+        return "on-demand"
+    return "precompile"
+
+
+def verify_release_vpk(vpk_path):
+    """Checks that a release VPK ships cg-jobs.bin + TROPHY.TRP and excludes precompiled caches and test controls."""
+    vpk = Path(vpk_path)
+    if not vpk.is_file():
+        raise ValueError(f"Release VPK missing: {vpk}")
+    with zipfile.ZipFile(vpk, "r") as zf:
+        names = set(zf.namelist())
+        lower = {n.lower(): n for n in names}
+        precomp = sorted(n for n in names if n.lower() == "shader-cache.bin" or n.lower().startswith("shader-cache/"))
+        if precomp:
+            raise ValueError(
+                "Precompiled shaders are for local builds only. Rebuild with --first-launch-shaders "
+                f"(found {', '.join(precomp)} in {vpk.name})."
+            )
+        if "cg-jobs.bin" not in lower:
+            raise ValueError(f"Release VPK needs cg-jobs.bin. Rebuild with --first-launch-shaders ({vpk.name}).")
+        jobs_name = lower["cg-jobs.bin"]
+        jobs_info = zf.getinfo(jobs_name)
+        if jobs_info.file_size < len(_RCGJ_MAGIC):
+            raise ValueError(f"Release VPK has an empty or truncated cg-jobs.bin ({jobs_info.file_size} bytes).")
+        with zf.open(jobs_name, "r") as stream:
+            magic = stream.read(len(_RCGJ_MAGIC))
+        if magic != _RCGJ_MAGIC:
+            raise ValueError(f"Release VPK cg-jobs.bin has unexpected header {magic!r} (expected {_RCGJ_MAGIC!r}).")
+        trophy_member = f"sce_sys/trophy/{TROPHY_COMM_ID}/TROPHY.TRP"
+        if trophy_member not in names:
+            raise ValueError(f"Release VPK is missing {trophy_member} ({vpk.name}).")
+        trp_info = zf.getinfo(trophy_member)
+        if trp_info.file_size < len(_TRP_MAGIC):
+            raise ValueError(f"Release VPK has an empty or truncated {trophy_member} ({trp_info.file_size} bytes).")
+        with zf.open(trophy_member, "r") as stream:
+            trp_magic = stream.read(len(_TRP_MAGIC))
+        if trp_magic != _TRP_MAGIC:
+            raise ValueError(
+                f"Release VPK {trophy_member} has unexpected header {trp_magic!r} (expected {_TRP_MAGIC!r})."
+            )
+        if "radical-game.txt" not in lower:
+            raise ValueError(f"Release VPK is missing radical-game.txt ({vpk.name}).")
+        cfg = zf.read(lower["radical-game.txt"]).decode("utf-8", errors="replace")
+        for line in cfg.splitlines():
+            parts = line.strip().split()
+            if not parts:
+                continue
+            key = parts[0].lower()
+            if key == "shader_cache":
+                raise ValueError(f"Release VPK radical-game.txt sets shader_cache: {line.strip()}")
+            if key == "test_controls" and len(parts) > 1 and parts[1].lower() not in ("0", "false", "off"):
+                raise ValueError(f"Release VPK radical-game.txt enables test_controls: {line.strip()}")
+    return jobs_info.file_size
 
 
 def generate_vita_assets(radical, game_dir, *, want_livearea=True, want_trophies=True):
@@ -184,9 +306,24 @@ def generate_vita_assets(radical, game_dir, *, want_livearea=True, want_trophies
 def build(a, rest):
     # Radical's armv7 target (its docs/vita-game.md), and a host that reads the pack's manifest format.
     # Only building the texture pack invokes PC radical.exe (--probe programs); Vita-only builds don't need it.
+    try:
+        mode = shader_mode(a, rest)
+    except ValueError as err:
+        sys.exit(str(err))
+    rest = _strip_flag(rest, "no-shaders")
+    package_running = (not a.stages) or ("package" in a.stages)
     vpk_running = (not a.stages) or ("vpk" in a.stages)
     want_livearea = vpk_running and not getattr(a, "no_livearea", False) and not _has_opt(rest, "vita-livearea")
     want_trophies = vpk_running and not getattr(a, "no_trophies", False) and not _has_opt(rest, "vita-trophy")
+
+    shader_opts = []
+    if package_running:
+        if mode == "precompile" and not _has_opt(rest, "precompile-shaders"):
+            shader_opts.append("--precompile-shaders")
+        elif mode == "first-launch" and not _has_opt(rest, "first-launch-shaders"):
+            shader_opts.append("--first-launch-shaders")
+        elif mode == "cache" and getattr(a, "vita_shader_cache", None) and not _has_opt(rest, "vita-shader-cache"):
+            shader_opts += ["--vita-shader-cache", a.vita_shader_cache]
 
     needs = ["pipeline", "vita_target", "texture_pack"]
     if want_livearea or want_trophies:
@@ -201,7 +338,7 @@ def build(a, rest):
         pre_vpk = list(RECOVERED_PRE_VPK_STAGES) if not a.stages else [s for s in a.stages if s != "vpk"]
         if pre_vpk:
             pre_rest = _strip_opt(_strip_opt(rest, "vita-livearea"), "vita-trophy")
-            rc = subprocess.run(base_cmd + pre_vpk + pre_rest).returncode
+            rc = subprocess.run(base_cmd + shader_opts + pre_vpk + pre_rest).returncode
             if rc != 0:
                 sys.exit(rc)
         livearea_dir, trophy_trp = generate_vita_assets(
@@ -216,12 +353,16 @@ def build(a, rest):
             vpk_extra += ["--vita-trophy", f"{TROPHY_COMM_ID}={trophy_trp}"]
         elif getattr(a, "no_trophies", False) and not _has_opt(rest, "vita-trophy"):
             vpk_extra += ["--no-trophies"]
-        vpk_rest = _strip_opt(rest, "rewind-output") if pre_vpk else rest
+        vpk_rest = rest
+        if pre_vpk:
+            vpk_rest = _strip_opt(vpk_rest, "rewind-output")
+            vpk_rest = _strip_flag(_strip_flag(_strip_opt(vpk_rest, "vita-shader-cache"),
+                                               "precompile-shaders"), "first-launch-shaders")
         rc = subprocess.run(base_cmd + ["vpk"] + vpk_rest + vpk_extra).returncode
         if rc != 0:
             sys.exit(rc)
     else:
-        extra = []
+        extra = list(shader_opts)
         if getattr(a, "no_livearea", False) and not _has_opt(rest, "vita-livearea"):
             extra.append("--no-livearea")
         if getattr(a, "no_trophies", False) and not _has_opt(rest, "vita-trophy"):
@@ -230,6 +371,16 @@ def build(a, rest):
         rc = subprocess.run(cmd).returncode
         if rc != 0:
             sys.exit(rc)
+    if getattr(a, "release", False) and vpk_running:
+        try:
+            jobs_size = verify_release_vpk(VPK)
+        except ValueError as err:
+            sys.exit(str(err))
+        print(
+            f"release VPK verified: {VPK} "
+            f"(cg-jobs.bin {jobs_size} bytes, {TROPHY_COMM_ID} TROPHY.TRP, no precompiled cache)",
+            flush=True,
+        )
     if a.no_stage:
         return
     if not a.no_texture_pack:
@@ -348,6 +499,16 @@ def main(argv=None):
                     help="don't generate or inject PS Vita LiveArea art into the VPK")
     ap.add_argument("--no-trophies", action="store_true",
                     help="don't generate or inject the 33-trophy TROPHY.TRP pack into the VPK")
+    ap.add_argument("--precompile-shaders", action="store_true",
+                    help="precompile Vita Cg shaders into app0:shader-cache.bin (default for local dev builds)")
+    ap.add_argument("--first-launch-shaders", action="store_true",
+                    help="export app0:cg-jobs.bin so the Vita compiles shaders once on first launch via libshacccg.suprx")
+    ap.add_argument("--vita-shader-cache", metavar="DIR",
+                    help="pack an explicit precompiled shader-cache directory into app0:shader-cache.bin")
+    ap.add_argument("--no-shaders", action="store_true",
+                    help="ship neither shader-cache.bin nor cg-jobs.bin (on-demand runtime compilation; dev only)")
+    ap.add_argument("--release", action="store_true",
+                    help="build a release VPK with --first-launch-shaders (cg-jobs.bin), LiveArea, trophies, and VPK verification")
     ap.add_argument("--run", action="store_true", help="run the built VPK on Vita3K instead of building")
     ap.add_argument("--frames", type=int)
     ap.add_argument("--seconds", type=int, default=120)
@@ -366,7 +527,8 @@ def main(argv=None):
     if bad:
         sys.exit(f"{', '.join(bad)}: --arch, --game and --backend are this wrapper's (armv7; give them before --)")
     if a.run:
-        if a.stages or rest or a.no_stage or a.no_texture_pack or a.no_livearea or a.no_trophies:
+        if (a.stages or rest or a.no_stage or a.no_texture_pack or a.no_livearea or a.no_trophies
+                or a.precompile_shaders or a.first_launch_shaders or a.vita_shader_cache or a.no_shaders or a.release):
             sys.exit("--run takes no stages and no build options")
         run(a)
     else:

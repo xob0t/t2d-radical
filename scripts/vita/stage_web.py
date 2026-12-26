@@ -29,6 +29,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,6 +80,7 @@ ALLOWED_EXACT_BASE_PATHS = frozenset((
     'game-pack.json',
     'scenes.json',
     'passes.json',
+    'builtin-cg.json',
     'cg/cg-programs.txt',
     *(f'typetrees/{v}.bin' for v in SCHEMAS),
     *REQUIRED_AOT_FILES,
@@ -92,8 +94,13 @@ FORBIDDEN_BASENAMES = frozenset((
     'global-metadata.dat',
     'mscorlib.dll-resources.dat',
     'shader-cache.bin',
+    'shader-cache.bin.enc',
+    'cg-jobs.bin',
+    'cg-jobs.bin.enc',
     'plan.json',
 ))
+
+PY_PACKAGES = ('UnityPy', 'tpk_ar')
 
 RADICAL_WEB_JS = (
     'zip_stream.js',
@@ -218,9 +225,37 @@ def _load_radical_web_builder(radical_root):
     wb_dir = Path(radical_root) / 'tools' / 'web-builder'
     if str(wb_dir) not in sys.path:
         sys.path.insert(0, str(wb_dir))
+    import cg_jobs
     import export_base
+    import export_builtin_cg
     import livearea as radical_livearea
-    return export_base, radical_livearea
+    return export_base, radical_livearea, export_builtin_cg, cg_jobs
+
+
+def python_bundle() -> tuple[bytes, dict]:
+    """Zips pure-Python packages Pyodide doesn't ship (`UnityPy` without native extensions, `tpk_ar`)."""
+    import importlib
+    import importlib.metadata as md
+
+    buf = io.BytesIO()
+    versions = {}
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for name in PY_PACKAGES:
+            mod = importlib.import_module(name)
+            root = Path(mod.__file__).parent
+            for f in sorted(root.rglob('*')):
+                if f.is_dir() or '__pycache__' in f.parts or f.suffix in ('.pyd', '.so', '.pyc', '.dll'):
+                    continue
+                info = zipfile.ZipInfo(f'{name}/{f.relative_to(root).as_posix()}', (1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(info, f.read_bytes())
+            dist = md.distribution(name)
+            versions[name] = dist.version
+            for lic in [p for p in (dist.files or []) if 'LICENSE' in str(p).upper() or 'COPYING' in str(p).upper()]:
+                info = zipfile.ZipInfo(f'licenses/{name}/{Path(str(lic)).name}', (1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(info, Path(dist.locate_file(lic)).read_bytes())
+    return buf.getvalue(), versions
 
 
 def load_aot_toolchain_pin(pin_path=None):
@@ -393,6 +428,24 @@ def assemble_site(out_dir, radical_root, repo=REPO):
             _copy_file(wb_root / js, web_dst / js)
         _copy_file(wb_root / 'livearea.py', tmp_dir / 'tools' / 'web-builder' / 'livearea.py')
         _copy_file(wb_root / 'trp.py', tmp_dir / 'tools' / 'web-builder' / 'trp.py')
+        _copy_file(wb_root / 'cg_jobs.py', tmp_dir / 'tools' / 'web-builder' / 'cg_jobs.py')
+
+        # Pure-Python UnityPy + tpk_ar bundle for client-side cg-jobs.bin generation in Pyodide
+        py_bundle_bytes, py_versions = python_bundle()
+        py_dir = web_dst / 'py'
+        py_dir.mkdir(parents=True, exist_ok=True)
+        (py_dir / 'packages.zip').write_bytes(py_bundle_bytes)
+        (py_dir / 'files.json').write_text(
+            json.dumps({
+                'files': [{
+                    'path': 'packages.zip',
+                    'size': len(py_bundle_bytes),
+                    'sha256': _sha256_bytes(py_bundle_bytes),
+                }],
+                'packages': py_versions,
+            }, indent=1) + '\n',
+            encoding='utf-8',
+        )
 
         # Radical pure-Python Unity asset scanners (persistent_calls + engine_classes)
         for name in ('unityfs.py', 'persistent_calls.py', 'engine_classes.py'):
@@ -440,7 +493,7 @@ def stage_open_base(
     _check_safe_destination(base, required_markers=('base-manifest.json', 'param.sfo'), repo=repo)
     radical_root = Path(radical_root).resolve()
     repo = Path(repo).resolve()
-    export_base, radical_livearea = _load_radical_web_builder(radical_root)
+    export_base, radical_livearea, export_builtin_cg, _cg_jobs = _load_radical_web_builder(radical_root)
 
     pin = load_aot_toolchain_pin(pin_path)
     tc_dir = Path(aot_toolchain_dir)
@@ -483,6 +536,7 @@ def stage_open_base(
         texture_pack_rel=TEXTURE_PACK_REL,
     )
     passes_doc = make_open_passes_doc(radical_sources, BUILD_NAME)
+    builtin_cg_doc = export_builtin_cg.extract_builtin_cg(radical_root)
     sources_gz = pack_t2d_aot_sources(repo, Path(signatures_path))
     unity_gz = pack_unity_6000_bundle(Path(unity_runtime_dir), expected_digests=unity_module_digests)
 
@@ -511,6 +565,7 @@ def stage_open_base(
         write_entry('game-pack.json', (repo / 'recovered' / 'game-pack.json').read_bytes())
         write_entry('scenes.json', scenes_p.read_bytes())
         write_entry('passes.json', (json.dumps(passes_doc, indent=2) + '\n').encode('utf-8'))
+        write_entry('builtin-cg.json', (json.dumps(builtin_cg_doc, separators=(',', ':')) + '\n').encode('utf-8'))
 
         # Type-tree schemas
         schemas_p = Path(schemas_dir)
@@ -690,6 +745,24 @@ def validate_base_dir(base_dir, radical_root=None):
         got_sha = _sha256_file(p)
         if got_sha != want_sha:
             raise ValueError(f'{p}: sha256 {got_sha} != manifest {want_sha}')
+
+    # Validate builtin-cg.json (using Radical's cg_jobs parser when available)
+    builtin_cg_path = base / 'builtin-cg.json'
+    if radical_root is not None:
+        _eb, _la, _ebc, rad_cg_jobs = _load_radical_web_builder(radical_root)
+        try:
+            builtin_cg_cat = rad_cg_jobs.load_builtin_cg(builtin_cg_path)
+            if not builtin_cg_cat.programs:
+                raise ValueError('builtin-cg.json declares zero programs')
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, rad_cg_jobs.CgJobsError) as exc:
+            raise ValueError(f'{builtin_cg_path}: invalid builtin-cg.json ({exc})') from None
+    else:
+        try:
+            bcg_doc = json.loads(builtin_cg_path.read_text(encoding='utf-8'))
+            if not isinstance(bcg_doc, dict) or bcg_doc.get('format') != 1 or not bcg_doc.get('programs'):
+                raise ValueError('expected format 1 with non-empty programs list')
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(f'{builtin_cg_path}: invalid builtin-cg.json ({exc})') from None
 
     # Validate cg/*.cg files match cg/cg-programs.txt strictly (and run Radical's parser when available)
     cg_manifest_path = base / 'cg' / 'cg-programs.txt'

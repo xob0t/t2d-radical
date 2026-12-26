@@ -42,6 +42,11 @@ class Options(unittest.TestCase):
         self.refused(["--run", "--no-stage"], "--run takes no stages")
         self.refused(["--run", "--no-livearea"], "--run takes no stages")
         self.refused(["--run", "--no-trophies"], "--run takes no stages")
+        self.refused(["--run", "--precompile-shaders"], "--run takes no stages")
+        self.refused(["--run", "--first-launch-shaders"], "--run takes no stages")
+        self.refused(["--run", "--vita-shader-cache", "C:/cache"], "--run takes no stages")
+        self.refused(["--run", "--no-shaders"], "--run takes no stages")
+        self.refused(["--run", "--release"], "--run takes no stages")
         self.refused(["--run", "--", "--vita-jobs", "4"], "--run takes no stages")
 
     def test_run_options_need_run(self):
@@ -109,8 +114,10 @@ class PackCommand(unittest.TestCase):
         self.assertEqual(len(build_calls), 2)
         self.assertIn("recover", build_calls[0])
         self.assertNotIn("vpk", build_calls[0])
+        self.assertIn("--precompile-shaders", build_calls[0])
         self.assertIn("--rewind-output", build_calls[0])
         self.assertIn("vpk", build_calls[1])
+        self.assertNotIn("--precompile-shaders", build_calls[1])
         self.assertNotIn("--rewind-output", build_calls[1])
         self.assertIn("--vita-livearea", build_calls[1])
         self.assertEqual(build_calls[1][build_calls[1].index("--vita-livearea") + 1], str(vita_build.LIVEAREA_DIR))
@@ -199,6 +206,100 @@ class PackCommand(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--arch") + 1], "armv7")
         self.assertEqual(cmd[cmd.index("--backend") + 1], "dn2cpp")
         self.assertEqual(cmd[-3:], ["vpk", "--vita-jobs", "4"])
+
+
+class ShaderModesAndRelease(unittest.TestCase):
+    def _ns(self, **kw):
+        defaults = dict(
+            game=None, stages=[], no_stage=True, no_texture_pack=True,
+            no_livearea=True, no_trophies=True, backend="dn2cpp",
+            precompile_shaders=False, first_launch_shaders=False,
+            vita_shader_cache=None, no_shaders=False, release=False,
+        )
+        defaults.update(kw)
+        return vita_build.argparse.Namespace(**defaults)
+
+    def test_shader_mode_resolution_and_conflicts(self):
+        self.assertEqual(vita_build.shader_mode(self._ns(), []), "precompile")
+        self.assertEqual(vita_build.shader_mode(self._ns(precompile_shaders=True), []), "precompile")
+        self.assertEqual(vita_build.shader_mode(self._ns(first_launch_shaders=True), []), "first-launch")
+        self.assertEqual(vita_build.shader_mode(self._ns(vita_shader_cache="C:/sc"), []), "cache")
+        self.assertEqual(vita_build.shader_mode(self._ns(no_shaders=True), []), "on-demand")
+        self.assertEqual(vita_build.shader_mode(self._ns(release=True, no_livearea=False, no_trophies=False), []),
+                         "first-launch")
+
+        # Conflicting shader flags
+        with self.assertRaisesRegex(ValueError, "Choose at most one"):
+            vita_build.shader_mode(self._ns(precompile_shaders=True, first_launch_shaders=True), [])
+        with self.assertRaisesRegex(ValueError, "Choose at most one"):
+            vita_build.shader_mode(self._ns(no_shaders=True), ["--precompile-shaders"])
+
+        # Release refusals
+        with self.assertRaisesRegex(ValueError, "Precompiled shaders are for local builds only"):
+            vita_build.shader_mode(self._ns(release=True, precompile_shaders=True, no_livearea=False, no_trophies=False), [])
+        with self.assertRaisesRegex(ValueError, "Precompiled shaders are for local builds only"):
+            vita_build.shader_mode(self._ns(release=True, vita_shader_cache="C:/sc", no_livearea=False, no_trophies=False), [])
+        with self.assertRaisesRegex(ValueError, "Release builds need cg-jobs.bin"):
+            vita_build.shader_mode(self._ns(release=True, no_shaders=True, no_livearea=False, no_trophies=False), [])
+        with self.assertRaisesRegex(ValueError, "LiveArea"):
+            vita_build.shader_mode(self._ns(release=True, no_livearea=True, no_trophies=False), [])
+        with self.assertRaisesRegex(ValueError, "trophies"):
+            vita_build.shader_mode(self._ns(release=True, no_livearea=False, no_trophies=True), [])
+        with self.assertRaisesRegex(ValueError, "vita-test-controls"):
+            vita_build.shader_mode(self._ns(release=True, no_livearea=False, no_trophies=False), ["--vita-test-controls"])
+
+    def test_build_shader_flag_forwarding(self):
+        cases = [
+            (self._ns(stages=["package"]), ["--precompile-shaders"], ["--first-launch-shaders", "--vita-shader-cache"]),
+            (self._ns(stages=["package"], first_launch_shaders=True), ["--first-launch-shaders"], ["--precompile-shaders"]),
+            (self._ns(stages=["package"], vita_shader_cache="C:/sc"), ["--vita-shader-cache", "C:/sc"], ["--precompile-shaders"]),
+            (self._ns(stages=["package"], no_shaders=True), [], ["--precompile-shaders", "--first-launch-shaders", "--no-shaders"]),
+            (self._ns(stages=["vpk"]), [], ["--precompile-shaders", "--first-launch-shaders"]),
+        ]
+        for a, must_have, must_not in cases:
+            with self.subTest(stages=a.stages, first=a.first_launch_shaders, cache=a.vita_shader_cache, none=a.no_shaders):
+                calls = []
+                with mock.patch.object(vita_build.locate, "radical", return_value=Path("C:/rad")), \
+                        mock.patch.object(vita_build.subprocess, "run",
+                                          side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+                    vita_build.build(a, [])
+                self.assertEqual(len(calls), 1)
+                for tok in must_have:
+                    self.assertIn(tok, calls[0])
+                for tok in must_not:
+                    self.assertNotIn(tok, calls[0])
+
+    def test_verify_release_vpk(self):
+        import tempfile, zipfile
+        with tempfile.TemporaryDirectory() as td:
+            vpk = Path(td) / "t2d.vpk"
+
+            def write_vpk(entries):
+                with zipfile.ZipFile(vpk, "w") as zf:
+                    for name, data in entries.items():
+                        zf.writestr(name, data)
+
+            good = {
+                "cg-jobs.bin": b"RCGJ\x01\x00\x00\x00\x00\x00\x00\x00",
+                f"sce_sys/trophy/{vita_build.TROPHY_COMM_ID}/TROPHY.TRP": b"\xdc\xa2\x4d\x00" + b"\x00" * 60,
+                "radical-game.txt": b"title_id TNFR00001\nplatform WindowsPlayer\n",
+            }
+            write_vpk(good)
+            self.assertEqual(vita_build.verify_release_vpk(vpk), 12)
+
+            bad_cases = [
+                ({**good, "shader-cache.bin": b"GXP"}, "Precompiled shaders"),
+                ({k: v for k, v in good.items() if k != "cg-jobs.bin"}, "needs cg-jobs.bin"),
+                ({**good, "cg-jobs.bin": b"NOPE1234"}, "unexpected header"),
+                ({k: v for k, v in good.items() if not k.endswith("TROPHY.TRP")}, "TROPHY.TRP"),
+                ({**good, "radical-game.txt": b"shader_cache app0:shader-cache.bin\n"}, "shader_cache"),
+                ({**good, "radical-game.txt": b"test_controls 1\n"}, "test_controls"),
+            ]
+            for entries, err in bad_cases:
+                with self.subTest(err=err):
+                    write_vpk(entries)
+                    with self.assertRaisesRegex(ValueError, err):
+                        vita_build.verify_release_vpk(vpk)
 
 
 class Pack(unittest.TestCase):

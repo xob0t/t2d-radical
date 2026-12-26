@@ -80,7 +80,7 @@ jobs:
         run: dotnet workload install wasm-tools --skip-manifest-update || dotnet workload install wasm-tools
 
       - name: Install Python test dependencies
-        run: python -m pip install --upgrade pip -r t2d-radical/tools/atlas-repack/requirements.txt dnfile UnityPy cryptography
+        run: python -m pip install --upgrade pip -r t2d-radical/tools/atlas-repack/requirements.txt dnfile UnityPy tpk-ar cryptography
 
       - name: Run Radical web-builder tests
         working-directory: radical
