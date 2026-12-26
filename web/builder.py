@@ -63,6 +63,34 @@ def _known_builds(game_pack_path):
     return dict(port_mod.KNOWN_BUILDS)
 
 
+def scan_data(data_dir):
+    """Scans the user's game data folder for UnityEvent persistent calls and native engine classes.
+
+    Returns {"persistent_calls": bytes, "engine_classes": bytes, "targets": int, "classes": int}.
+    Lazy-imports Radical's pure-Python persistent_calls and engine_classes modules.
+    """
+    import tempfile
+    import engine_classes as engine_classes_mod
+    import persistent_calls as persistent_calls_mod
+
+    data = Path(data_dir)
+    if not data.is_dir():
+        raise FileNotFoundError(f'Missing game data folder: {data}')
+    targets, _unresolved = persistent_calls_mod.scan(data)
+    names, _unreadable = engine_classes_mod.scan(data)
+    with tempfile.TemporaryDirectory() as td:
+        pc_path = Path(td) / 'persistent-calls.tsv'
+        ec_path = Path(td) / 'engine-classes.txt'
+        persistent_calls_mod.write_tsv(targets, pc_path)
+        engine_classes_mod.write_list(names, ec_path)
+        return {
+            'persistent_calls': pc_path.read_bytes(),
+            'engine_classes': ec_path.read_bytes(),
+            'targets': len(targets),
+            'classes': len(names),
+        }
+
+
 def inspect(binary_path, metadata_path, game_pack_path=None):
     """Checks GameAssembly.dll and global-metadata.dat by SHA-256 against game-pack.json.
 

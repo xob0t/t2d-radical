@@ -13,7 +13,9 @@ const GENERATED_FILES = [
   'pic0.png',
   'TROPHY.TRP',
 ];
-const VERIFIED_BASE_FILES = ['frametable.json.gz', 'scenes.json', 'passes.json'];
+// Open-source metadata verified against base-manifest.json (frametable.json is computed client-side
+// by T2dAotWasm directly from the user's recovered Assembly-CSharp.dll).
+const VERIFIED_BASE_FILES = ['scenes.json', 'passes.json'];
 const STEAM_APP_ID = 1718460;
 const STEAM_STORE_CDNS = [
   `https://cdn.akamai.steamstatic.com/steam/apps/${STEAM_APP_ID}/`,
@@ -23,7 +25,7 @@ const STEAM_STORE_ART = [
   ['hero_2x.jpg', 'library_hero_2x.jpg'],
   ['logo_2x.png', 'logo_2x.png'],
 ];
-const MISSING_HINT = 'Run python -I scripts/vita/stage_web.py first.';
+const MISSING_HINT = 'Run python -I scripts/vita/stage_web.py --stage-open-base first.';
 
 const pythonReady = createPyodideRunner({
   loadPyodide,
@@ -38,11 +40,14 @@ const pythonReady = createPyodideRunner({
     '../tools/texture-pack/manifest.py',
     '../tools/web-builder/livearea.py',
     '../tools/web-builder/trp.py',
+    '../tools/recovered/unityfs.py',
+    '../tools/recovered/persistent_calls.py',
+    '../tools/recovered/engine_classes.py',
   ],
   baseFiles: {
     'game-pack.json': '../recovered/game-pack.json',
   },
-  dirs: ['/py', '/base', '/base/store', OUT_DIR],
+  dirs: ['/py', '/base', '/base/store', '/gamedata', OUT_DIR],
   initCode: 'import sys\nsys.path.insert(0, "/py")\nimport builder',
   missingHint: MISSING_HINT,
 });
@@ -113,6 +118,21 @@ async function fetchSteamStoreArt(py) {
 let verifiedBuild = null;
 let mountedPaths = null;
 
+function mountDataTree(py, dataFiles) {
+  // Mount top-level serialized files in /gamedata for persistent_calls + engine_classes scanning.
+  try {
+    py.FS.unmount('/gamedata');
+  } catch {
+    // ignore if not mounted
+  }
+  const topFiles = [];
+  for (const { relPath, file } of dataFiles) {
+    if (relPath.includes('/')) continue;
+    topFiles.push(file);
+  }
+  py.FS.mount(py.FS.filesystems.WORKERFS, { files: topFiles }, '/gamedata');
+}
+
 bindWorkerApi({
   async ping() {
     await pythonReady();
@@ -131,12 +151,42 @@ bindWorkerApi({
     return verdict;
   },
 
-  async build(expectedBase) {
+  async scanData(dataFiles) {
+    const py = await pythonReady();
+    mountDataTree(py, dataFiles);
+    try {
+      const res = py.globals.get('builder')
+        .scan_data('/gamedata')
+        .toJs({ dict_converter: Object.fromEntries });
+      const pc = new Uint8Array(res.persistent_calls);
+      const ec = new Uint8Array(res.engine_classes);
+      const pcBuf = pc.buffer.slice(pc.byteOffset, pc.byteOffset + pc.byteLength);
+      const ecBuf = ec.buffer.slice(ec.byteOffset, ec.byteOffset + ec.byteLength);
+      return {
+        persistentCalls: pcBuf,
+        engineClasses: ecBuf,
+        targets: res.targets,
+        classes: res.classes,
+        transfer: [pcBuf, ecBuf],
+      };
+    } finally {
+      try { py.FS.unmount('/gamedata'); } catch { /* ignore */ }
+    }
+  },
+
+  async build({ expectedBase, frametableJson }) {
     if (!verifiedBuild || !mountedPaths) {
       throw new Error('Select and verify the game folder first.');
     }
+    if (!frametableJson || frametableJson.byteLength === 0) {
+      throw new Error('Missing client-extracted frametable.json from browser AOT stage.');
+    }
     const py = await pythonReady();
-    // Always fetch and verify T2D metadata against the pinned base-manifest snapshot for this build.
+    // Write client-computed frametable.json (and remove any stale .gz copy)
+    try { py.FS.unlink('/base/frametable.json.gz'); } catch { /* ignore */ }
+    py.FS.writeFile('/base/frametable.json', new Uint8Array(frametableJson));
+
+    // Fetch and verify open-source T2D metadata (scenes.json, passes.json) against base-manifest.json
     await fetchVerifiedBaseFiles(py, expectedBase);
     await fetchSteamStoreArt(py);
     const summary = py.globals.get('builder')
@@ -172,7 +222,6 @@ bindWorkerApi({
       summary,
       artifacts,
       baseIdentity: {
-        vpkSha256: expectedBase.vpkSha256,
         radicalSources: expectedBase.radicalSources,
       },
       transfer,

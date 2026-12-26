@@ -1,25 +1,22 @@
-# Tests the T2D browser VPK builder against Radical's tools/web-builder and publishes the GitHub Pages site
-# (fetching and verifying the clean-room dn2cpp web/base/ bundle from GitHub Releases so zero binaries stay in git).
+# Tests the T2D browser VPK builder (zero-encryption, 100% open-source browser AOT) and publishes
+# the GitHub Pages site automatically from open-source inputs on push to main.
 name: Web builder
 
 on:
   push:
     branches: ['main']
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py', 'tools/atlas-repack/**',
-            'tools/t2d_livearea.py', 'tools/t2d_trophies.py',
+    paths: ['web/**', 'tools/web-aot/**', 'tools/unity_runtime.py', 'scripts/vita/stage_web.py',
+            'scripts/locate.py', 'tools/atlas-repack/**', 'tools/t2d_livearea.py', 'tools/t2d_trophies.py',
+            'recovered/cg/**', 'recovered/incontrol/**', 'recovered/passes/**', 'recovered/rules/**',
+            'recovered/game-pack.json', 'recovered/gate.txt',
             'recovered/tests/test_web_builder.py', '.github/workflows/web-builder.yml']
   pull_request:
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py', 'tools/atlas-repack/**',
-            'tools/t2d_livearea.py', 'tools/t2d_trophies.py',
+    paths: ['web/**', 'tools/web-aot/**', 'tools/unity_runtime.py', 'scripts/vita/stage_web.py',
+            'scripts/locate.py', 'tools/atlas-repack/**', 'tools/t2d_livearea.py', 'tools/t2d_trophies.py',
+            'recovered/cg/**', 'recovered/incontrol/**', 'recovered/passes/**', 'recovered/rules/**',
+            'recovered/game-pack.json', 'recovered/gate.txt',
             'recovered/tests/test_web_builder.py', '.github/workflows/web-builder.yml']
-  release:
-    types: [published]
   workflow_dispatch:
-    inputs:
-      base_release_tag:
-        description: 'Optional GitHub Release tag holding t2d-web-base.tar.gz (blank = the one web/base-release.txt names)'
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -32,14 +29,37 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: t2d-radical
-          # A published release deploys main's builder (its tag may name another commit, e.g. a PR branch head).
-          ref: ${{ github.event_name == 'release' && 'main' || '' }}
 
       - name: Checkout radical
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
           path: radical
+
+      - name: Checkout pinned dn2cpp + apply Radical patch
+        uses: actions/checkout@v4
+        with:
+          repository: takuma-komatsu/dn2cpp
+          ref: 8c1bb5ac8ea9f3ff2e1105a7b20361c97f513c78
+          path: dn2cpp
+
+      - name: Apply Radical dn2cpp patch
+        working-directory: dn2cpp
+        run: git apply ../radical/tools/dn2cpp-radical/dn2cpp-radical.patch
+
+      - name: Checkout pinned Rewind (MIT)
+        uses: actions/checkout@v4
+        with:
+          repository: xob0t/Rewind-IL2CPP-Decompiler
+          ref: 39afe895ec48dc68ee4119e7442b643dd8b5569f
+          path: rewind
+
+      - name: Checkout pinned t2d-no-fate-vita (MIT rules, signatures, scenes)
+        uses: actions/checkout@v4
+        with:
+          repository: xob0t/t2d-no-fate-vita
+          ref: c0f095b109b9dd622e358b1df69e3b93fff373fb
+          path: t2d-no-fate-vita
 
       - uses: actions/setup-python@v5
         with:
@@ -48,6 +68,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Setup .NET 11 Preview SDK + wasm-tools
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+          dotnet-quality: 'preview'
+
+      - name: Install wasm-tools workload
+        run: dotnet workload install wasm-tools --skip-manifest-update || dotnet workload install wasm-tools
 
       - name: Install Python test dependencies
         run: python -m pip install --upgrade pip -r t2d-radical/tools/atlas-repack/requirements.txt dnfile
@@ -58,83 +87,99 @@ jobs:
           python -I -B -m unittest discover -v -s tools/web-builder/tests
           node --check tools/web-builder/zip_stream.js
           node --check tools/web-builder/worker_helpers.js
+          node --check tools/web-builder/aot_tar.js
+          node --check tools/web-builder/aot_compile.js
+          node --check tools/web-builder/aot_pool.js
+          node --check tools/web-builder/aot_worker.js
 
       - name: Run T2D web-builder and atlas-repack tests
         working-directory: t2d-radical
         env:
           RADICAL_ROOT: ${{ github.workspace }}/radical
+          T2D_PORT: ${{ github.workspace }}/t2d-no-fate-vita
         run: |
           python -I -B -m unittest discover -v -s recovered/tests -p test_web_builder.py
           python -I -B -m unittest discover -s tools/atlas-repack/tests
           node --check web/app.js
           node --check web/worker.js
+          node --check web/aot_t2d_worker.js
+          node --check tools/web-aot/t2d_aot_wasm.mjs
+
+      - name: Publish T2dAotWasm (.NET 11 Browser WASM)
+        run: |
+          dotnet publish t2d-radical/tools/web-aot/T2dAotWasm.csproj \
+            -c Release \
+            -p:RadicalRoot="${{ github.workspace }}/radical" \
+            -p:Dn2CppRoot="${{ github.workspace }}/dn2cpp" \
+            -p:T2dPortRoot="${{ github.workspace }}/t2d-no-fate-vita" \
+            -p:RewindRoot="${{ github.workspace }}/rewind" \
+            -o "${{ github.workspace }}/t2d-aot-wasm-out"
 
       - name: Assemble clean static UI site
+        env:
+          RADICAL_ROOT: ${{ github.workspace }}/radical
         run: |
-          mkdir -p site/web site/recovered site/tools/atlas-repack site/tools/texture-pack site/tools/web-builder
-          cp -r t2d-radical/web/. site/web/
-          rm -rf site/web/base site/web/__pycache__
-          cp radical/tools/web-builder/zip_stream.js site/web/zip_stream.js
-          cp radical/tools/web-builder/worker_helpers.js site/web/worker_helpers.js
-          cp radical/tools/web-builder/livearea.py site/tools/web-builder/livearea.py
-          cp radical/tools/web-builder/trp.py site/tools/web-builder/trp.py
-          cp radical/tools/texture-pack/manifest.py site/tools/texture-pack/manifest.py
-          cp t2d-radical/recovered/game-pack.json site/recovered/game-pack.json
-          cp t2d-radical/tools/port.py site/tools/port.py
-          cp t2d-radical/tools/t2d_livearea.py t2d-radical/tools/t2d_trophies.py site/tools/
-          cp t2d-radical/tools/atlas-repack/packs.py t2d-radical/tools/atlas-repack/pack.py site/tools/atlas-repack/
-          printf '<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n' > site/index.html
-          touch site/.nojekyll
+          python -I t2d-radical/scripts/vita/stage_web.py \
+            --assemble-site "${{ github.workspace }}/site" \
+            --radical "${{ github.workspace }}/radical"
 
-      - name: Fetch and verify dn2cpp web/base/ from GitHub Release
+      - name: Cache Unity 6000.0.60f1 public engine modules
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: unity-6000-runtime
+          key: t2d-unity-6000.0.60f1-mono-14939a6b
+
+      - name: Fetch Unity 6000.0.60f1 engine modules
+        if: github.event_name != 'pull_request'
+        run: python -I t2d-radical/tools/unity_runtime.py "${{ github.workspace }}/unity-6000-runtime"
+
+      - name: Download pinned open-source AOT toolchain (xob0t/radical aot-toolchain-v1)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          INPUT_TAG: ${{ inputs.base_release_tag }}
         run: |
           set -euo pipefail
-          # The base this commit's web/ is written for: web/base-release.txt, changed in the same commit as a web/
-          # change that needs a new base (v0.3.0 and later carry cg/, which web/app.js requires). Not the newest release:
-          # a base published before its web/ change lands must not be deployed with the old web/. A release event
-          # redeploys the pinned base; the workflow_dispatch input overrides it.
-          TAG="$INPUT_TAG"
-          if [ -z "$TAG" ]; then
-            TAG=$(tr -d '[:space:]' < t2d-radical/web/base-release.txt)
-          fi
-          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::web/base-release.txt names '$TAG', not a vMAJOR.MINOR.PATCH release tag"
-            exit 1
-          fi
-          if [ "$EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "$TAG" ]; then
-            echo "::notice::Release $RELEASE_TAG published; deploying the pinned base $TAG (web/base-release.txt)."
-          fi
-          HAS_ASSET=$(gh api "repos/$REPO/releases/tags/$TAG" \
-            --jq '.draft == false and ([.assets[].name] | index("t2d-web-base.tar.gz") != null)' 2>/dev/null || echo false)
-          if [ "$HAS_ASSET" != "true" ]; then
-            echo "::error::Release $TAG (web/base-release.txt) isn't published with t2d-web-base.tar.gz; publish it, or pass base_release_tag."
-            exit 1
-          fi
-          echo "Downloading dn2cpp web-base bundle from release $TAG"
-          mkdir -p base-dl
-          gh release download "$TAG" --repo "$REPO" \
-            --pattern "t2d-web-base.tar.gz" \
-            --pattern "t2d-web-base.tar.gz.sha256" \
-            --dir base-dl
+          mkdir -p "${{ github.workspace }}/aot-tc"
+          gh release download aot-toolchain-v1 --repo xob0t/radical \
+            --pattern "llvm.wasm.gz" \
+            --pattern "vita-elf-create.wasm" \
+            --pattern "headers.tar.gz" \
+            --pattern "sdk-2d.tar.gz" \
+            --pattern "bcl-win-11.tar.gz" \
+            --dir "${{ github.workspace }}/aot-tc"
+
+      - name: Generate Unity type-tree schemas
+        if: github.event_name != 'pull_request'
+        working-directory: radical
+        run: python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1
+
+      - name: Stage and verify 100% open-source zero-encryption web/base/
+        if: github.event_name != 'pull_request'
+        env:
+          RADICAL_ROOT: ${{ github.workspace }}/radical
+          T2D_PORT: ${{ github.workspace }}/t2d-no-fate-vita
+        run: |
+          set -euo pipefail
           python -I t2d-radical/scripts/vita/stage_web.py \
-            --verify-bundle base-dl/t2d-web-base.tar.gz \
-            --sha256-file base-dl/t2d-web-base.tar.gz.sha256 \
-            --require-dn2cpp \
-            --extract-to site/web/base
+            --stage-open-base "${{ github.workspace }}/site/web/base" \
+            --radical "${{ github.workspace }}/radical" \
+            --vita-port "${{ github.workspace }}/t2d-no-fate-vita" \
+            --schemas "${{ github.workspace }}/radical/work/typetrees" \
+            --aot-toolchain-dir "${{ github.workspace }}/aot-tc" \
+            --t2d-aot-wasm-dir "${{ github.workspace }}/t2d-aot-wasm-out" \
+            --unity-runtime-dir "${{ github.workspace }}/unity-6000-runtime"
+          python -I t2d-radical/scripts/vita/stage_web.py \
+            --verify-base "${{ github.workspace }}/site/web/base" \
+            --radical "${{ github.workspace }}/radical"
 
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: site
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
     permissions:

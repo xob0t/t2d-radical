@@ -448,11 +448,10 @@ class WebBuilderTests(unittest.TestCase):
 
         base_dir = self.tmp / 'base'
         base_dir.mkdir()
-        with gzip.open(base_dir / 'frametable.json.gz', 'wb') as gz:
-            gz.write(json.dumps(table).encode('utf-8'))
+        (base_dir / 'frametable.json').write_text(json.dumps(table), encoding='utf-8')
         (base_dir / 'scenes.json').write_text(json.dumps(scenes_json), encoding='utf-8')
         (base_dir / 'passes.json').write_text(
-            json.dumps(stage_web.serialize_passes(build_name, passes, radical_sources='f' * 64)), encoding='utf-8'
+            json.dumps(stage_web.make_open_passes_doc('f' * 64, build_name)), encoding='utf-8'
         )
 
         # Mismatched expected_radical_sources must be rejected by builder.build().
@@ -519,374 +518,234 @@ class WebBuilderTests(unittest.TestCase):
         for code, _asset in t2d_trophies.LANG_ASSETS:
             self.assertIn(f'TROP_{code}.SFM', trp_entries)
 
-    def _make_fake_repo_and_vpk(self, build_name='Steam build 24040403', backend='il2cpp'):
-        fake_repo = self.tmp / f'repo-{backend}'
-        (fake_repo / 'work').mkdir(parents=True)
-        shutil.copytree(REPO / 'web', fake_repo / 'web', ignore=shutil.ignore_patterns('base', '__pycache__'))
-        shutil.copytree(REPO / 'tools', fake_repo / 'tools', ignore=shutil.ignore_patterns('__pycache__'))
-        pack_dir = fake_repo / 'recovered'
-        pack_dir.mkdir()
-        gp = {
-            'format': 1,
-            'name': 't2d',
-            'game': {
-                'binary': 'GameAssembly.dll',
-                'metadata': 'Terminator 2D NO FATE_Data/il2cpp_data/Metadata/global-metadata.dat',
-                'builds': [{'name': build_name, 'binary': 'a' * 64, 'metadata': 'b' * 64}],
-            },
-            'vita': {
-                'title_id': 'TNFR00001',
-                'title': 'Terminator 2D: NO FATE',
-                'short_title': 'T2D NO FATE',
-                'data': 'ux0:radical-data/t2d/Data',
-                'platform': 'WindowsPlayer',
-                'texture_pack': 'ux0:radical-data/t2d/texture-pack-f8/manifest.bin',
-                'cg_programs': 'cg/cg-programs.txt',
-            },
-            'assemblies': [{'name': 'Assembly-CSharp'}],
-        }
-        (pack_dir / 'game-pack.json').write_text(json.dumps(gp), encoding='utf-8')
-        shutil.copytree(REPO / 'recovered' / 'cg', pack_dir / 'cg')
-        loaded = _rp_mod.load(str(pack_dir))
+    def _make_open_base_fixture(self, root: Path) -> Path:
+        tc_dir = root / 'aot-tc'
+        tc_dir.mkdir(parents=True)
+        pin = stage_web.load_aot_toolchain_pin()
+        fake_pin = json.loads(json.dumps(pin))
+        for name, spec in fake_pin['artifacts'].items():
+            payload = f'synthetic-{name}'.encode('ascii')
+            (tc_dir / spec['asset']).write_bytes(payload)
+            spec['size'] = len(payload)
+            spec['sha256'] = _sha(payload)
+        fake_tc_json = root / 'aot-toolchain.json'
+        fake_tc_json.write_text(json.dumps(fake_pin) + '\n', encoding='utf-8')
 
-        rec_dir = fake_repo / 'work' / 'recovered' / 'rewind'
-        rec_dir.mkdir(parents=True)
-        rec_path = rec_dir / 'provenance.json'
-        rec_bytes = b'{"stage":"recover"}'
-        rec_path.write_bytes(rec_bytes)
-        rec_sha = _sha(rec_bytes)
+        wasm_fw = root / 't2d-aot-wasm' / 'wwwroot' / '_framework'
+        wasm_fw.mkdir(parents=True)
+        (wasm_fw / 'dotnet.js').write_bytes(b'export const dotnet = {};\n')
+        (wasm_fw / 'dotnet.native.wasm').write_bytes(b'\x00asm\x01\x00\x00\x00')
+        (wasm_fw / 'dotnet.native.wasm.br').write_bytes(b'skip-br')
+        (wasm_fw / 'dotnet.native.wasm.gz').write_bytes(b'skip-gz')
 
-        pkg_name = 'armv7-dn2cpp' if backend == 'dn2cpp' else 'armv7'
-        pkg_dir = fake_repo / 'work' / 'recovered-build' / pkg_name
-        vpk_dir = pkg_dir / 'vpk'
-        vpk_dir.mkdir(parents=True)
-        bi = {
-            'pack': loaded.name,
-            'pack_digest': loaded.digest,
-            'game_build': build_name,
-            'arch': 'armv7',
-            'config': 'Release',
-            'backend': backend,
-            'vita': {'title_id': 'TNFR00001', 'title': 'Terminator 2D: NO FATE', 'platform': 'WindowsPlayer'},
-            'provenance': {'recover': rec_sha},
-        }
-        bi_bytes = json.dumps(bi).encode('utf-8')
-        (pkg_dir / 'build-info.json').write_bytes(bi_bytes)
+        unity_rt = root / 'unity-6000' / 'Managed'
+        unity_rt.mkdir(parents=True)
+        for name in stage_web.unity_runtime.UNITY_6000_MODULES:
+            (unity_rt / name).write_bytes(f'u6-{name}'.encode('ascii'))
 
-        pkg_rec = {
-            'format': 1,
-            'stage': 'package',
-            'arch': 'armv7',
-            'config': 'Release',
-            'backend': backend,
-            'pack': {'name': loaded.name, 'digest': loaded.digest},
-            'outputs': {'build-info.json': _sha(bi_bytes)},
-            'cg_programs': _rp_mod.cg_programs_digest(pack_dir / 'cg' / 'cg-programs.txt'),
-        }
-        pkg_rec_bytes = json.dumps(pkg_rec).encode('utf-8')
-        (pkg_dir / 'provenance.json').write_bytes(pkg_rec_bytes)
+        schemas_dir = root / 'typetrees'
+        schemas_dir.mkdir()
+        for sv in stage_web.SCHEMAS:
+            (schemas_dir / f'{sv}.bin').write_bytes(f'RTTS-{sv}'.encode('ascii'))
 
-        vpk_path = vpk_dir / 'radical_vita_game.vpk'
-        with zipfile.ZipFile(vpk_path, 'w') as zf:
-            zf.writestr('eboot.bin', b'EBOOT')
-            zf.writestr('sce_sys/param.sfo', _make_sfo([('TITLE_ID', 'TNFR00001'), ('TITLE', 'T2D')]))
-            # Include LiveArea PNGs & TROPHY.TRP in source VPK to prove stage_web NEVER leaks them into web/base/.
-            zf.writestr('sce_sys/icon0.png', b'\x89PNG\r\n\x1a\nFAKE-ICON0')
-            zf.writestr('sce_sys/pic0.png', b'\x89PNG\r\n\x1a\nFAKE-PIC0')
-            zf.writestr('sce_sys/livearea/contents/bg0.png', b'\x89PNG\r\n\x1a\nFAKE-BG0')
-            zf.writestr('sce_sys/livearea/contents/startup.png', b'\x89PNG\r\n\x1a\nFAKE-STARTUP')
-            zf.writestr('sce_sys/trophy/TNFR00001_00/TROPHY.TRP', b'FAKE-TRP')
-            cg_manifest = pack_dir / 'cg' / 'cg-programs.txt'
-            zf.writestr('cg/cg-programs.txt', cg_manifest.read_bytes())
-            for name, f in _rp_mod.cg_program_files(cg_manifest, 'vita.cg_programs'):
-                zf.writestr(f'cg/{name}', f.read_bytes())
-            if backend == 'il2cpp':
-                zf.writestr('il2cpp_data/Metadata/global-metadata.dat', b'META')
-                zf.writestr('il2cpp_data/Resources/mscorlib.dll-resources.dat', b'RES')
-        vpk_rec = {
-            'format': 1,
-            'stage': 'vpk',
-            'arch': 'armv7',
-            'config': 'Release',
-            'backend': backend,
-            'pack': {'name': loaded.name, 'digest': loaded.digest},
-            'after': _sha(pkg_rec_bytes),
-            'toolchain': {'radical_sources': 'e' * 64},
-            'outputs': {'radical_vita_game.vpk': _sha(vpk_path.read_bytes())},
-            'vita_build': {'title_id': 'TNFR00001'},
-        }
-        (vpk_dir / 'provenance.json').write_text(json.dumps(vpk_rec), encoding='utf-8')
+        scenes = root / 'scenes.json'
+        scenes.write_text('{"scenes": [], "images": {}}\n', encoding='utf-8')
+        sig = root / 'unity-6000.0.60f1-windows-x64.sig'
+        sig.write_bytes(b'REWIND-SIG-SYNTHETIC')
 
-        schemas = self.tmp / f'typetrees-{backend}'
-        schemas.mkdir()
-        (schemas / '6000.0.60f1.bin').write_bytes(b'SCHEMA60')
-        (schemas / '6000.0.51f1.bin').write_bytes(b'SCHEMA51')
-        scenes = self.tmp / f'scenes-{backend}.json'
-        scenes.write_text('{"scenes": [], "images": {}}', encoding='utf-8')
-        return fake_repo, vpk_path, rec_path, schemas, scenes
-
-    def test_stage_site_safety_provenance_and_manifest(self):
-        build_name = 'Steam build 24040403'
-        fake_repo, vpk_path, rec_path, schemas, scenes = self._make_fake_repo_and_vpk(build_name)
-        passes = _pinned_passes(build_name)
-        rec_sha = _sha(rec_path.read_bytes())
-
-        orig_read = stage_web.frametable.read
-        stage_web.frametable.read = lambda _data, log=None: {
-            'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
-        }
-        try:
-            # 1. --out work must be refused WITHOUT deleting work/ (Codex finding #2).
-            with self.assertRaises(export_base.ExportError):
-                stage_web.stage_site(
-                    fake_repo / 'work', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
-                    RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
-                    recover_record_sha256=rec_sha,
-                )
-            self.assertTrue(vpk_path.is_file())
-
-            # 2. Missing recover_record_sha256 must be refused.
-            with self.assertRaises(export_base.ExportError):
-                stage_web.stage_site(
-                    fake_repo / 'work' / 'web-site', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
-                    RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
-                    recover_record_sha256=None,
-                )
-
-            # 3. Recover provenance mismatch must be refused even if rec_path on disk matches VPK (TOCTOU fix).
-            with self.assertRaises(export_base.ExportError):
-                stage_web.stage_site(
-                    fake_repo / 'work' / 'web-site', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
-                    RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
-                    recover_record_sha256='0' * 64,
-                )
-
-            # 4. Clean staging succeeds and populates every URL worker.js + app.js fetch.
-            site = fake_repo / 'work' / 'web-site'
-            info = stage_web.stage_site(
-                site, vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
-                RADICAL, version='test-1', repo=fake_repo, require_current_radical=False,
-                recover_record_sha256=rec_sha,
-            )
-        finally:
-            stage_web.frametable.read = orig_read
-
-        self.assertEqual(info['title_id'], 'TNFR00001')
-        self.assertEqual(info['passes'], len(passes))
-        must_exist = [
-            'index.html',
-            '.nojekyll',
-            'web/index.html',
-            'web/style.css',
-            'web/app.js',
-            'web/worker.js',
-            'web/worker_helpers.js',
-            'web/zip_stream.js',
-            'web/builder.py',
-            'web/favicon.svg',
-            'web/favicon-rec.svg',
-            'recovered/game-pack.json',
-            'tools/port.py',
-            'tools/t2d_livearea.py',
-            'tools/t2d_trophies.py',
-            'tools/atlas-repack/packs.py',
-            'tools/atlas-repack/pack.py',
-            'tools/texture-pack/manifest.py',
-            'tools/web-builder/livearea.py',
-            'tools/web-builder/trp.py',
-            'web/base/eboot.bin',
-            'web/base/param.sfo',
-            'web/base/template.xml',
-            'web/base/radical-game.txt',
-            'web/base/base-manifest.json',
-            'web/base/passes.json',
-            'web/base/il2cpp_data/Metadata/global-metadata.dat',
-            'web/base/il2cpp_data/Resources/mscorlib.dll-resources.dat',
-            'web/base/frametable.json.gz',
-            'web/base/scenes.json',
-            'web/base/typetrees/6000.0.60f1.bin',
-            'web/base/typetrees/6000.0.51f1.bin',
-            'web/base/version.txt',
-            'web/base/cg/cg-programs.txt',
-        ]
-        for rel in must_exist:
-            self.assertTrue((site / rel).is_file(), f'missing staged file: {rel}')
-
-        # Verify base-manifest.json covers every base file (including T2D metadata & template.xml) with accurate hashes.
-        manifest_doc = json.loads((site / 'web' / 'base' / 'base-manifest.json').read_text(encoding='utf-8'))
-        by_path = {e['path']: e for e in manifest_doc['files']}
-        for rel in (
-            'eboot.bin', 'param.sfo', 'template.xml', 'radical-game.txt',
-            'il2cpp_data/Metadata/global-metadata.dat', 'il2cpp_data/Resources/mscorlib.dll-resources.dat',
-            'typetrees/6000.0.60f1.bin', 'typetrees/6000.0.51f1.bin',
-            'frametable.json.gz', 'scenes.json', 'passes.json',
-        ):
-            self.assertIn(rel, by_path, f'base-manifest.json missing {rel}')
-            raw = (site / 'web' / 'base' / rel).read_bytes()
-            self.assertEqual(by_path[rel]['size'], len(raw), rel)
-            self.assertEqual(by_path[rel]['sha256'], _sha(raw), rel)
-
-        # CLI-only modules and dead duplicate site/livearea/ must NOT be shipped into the browser site.
-        for cli_only in ('tools/atlas-repack/il.py', 'tools/atlas-repack/frametable.py', 'livearea/template.xml'):
-            self.assertFalse((site / cli_only).exists(), f'should not be staged: {cli_only}')
-
-        # Game-derived LiveArea PNGs and TROPHY.TRP from the CLI VPK must NEVER leak into web/base/.
-        base_files = [p.relative_to(site / 'web' / 'base').as_posix() for p in (site / 'web' / 'base').rglob('*') if p.is_file()]
-        self.assertFalse(any(p.lower().endswith(('.png', '.trp')) for p in base_files), base_files)
-
-    def test_stage_site_dn2cpp_zero_unity(self):
-        build_name = 'Steam build 24040403'
-        fake_repo, vpk_path, rec_path, schemas, scenes = self._make_fake_repo_and_vpk(build_name, backend='dn2cpp')
-        passes = _pinned_passes(build_name)
-        rec_sha = _sha(rec_path.read_bytes())
-
-        orig_read = stage_web.frametable.read
-        stage_web.frametable.read = lambda _data, log=None: {
-            'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
-        }
-        try:
-            site = fake_repo / 'work' / 'web-site'
-            info = stage_web.stage_site(
-                site, vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
-                RADICAL, version='dn2cpp-1', repo=fake_repo, require_current_radical=False,
-                recover_record_sha256=rec_sha,
-            )
-        finally:
-            stage_web.frametable.read = orig_read
-
-        self.assertEqual(info['aot_backend'], 'dn2cpp')
-        self.assertFalse((site / 'web' / 'base' / 'il2cpp_data').exists())
-        manifest_doc = json.loads((site / 'web' / 'base' / 'base-manifest.json').read_text(encoding='utf-8'))
-        self.assertEqual(manifest_doc['aot_backend'], 'dn2cpp')
-        by_path = {e['path']: e for e in manifest_doc['files']}
-        self.assertFalse(any(p.startswith('il2cpp_data/') for p in by_path))
-        for rel in (
-            'eboot.bin', 'param.sfo', 'template.xml', 'radical-game.txt',
-            'typetrees/6000.0.60f1.bin', 'typetrees/6000.0.51f1.bin',
-            'frametable.json.gz', 'scenes.json', 'passes.json',
-        ):
-            self.assertIn(rel, by_path, f'base-manifest.json missing {rel}')
-
-    def test_pack_and_verify_base_bundle(self):
-        import io
-        import tarfile
-
-        build_name = 'Steam build 24040403'
-        fake_repo, vpk_path, rec_path, schemas, scenes = self._make_fake_repo_and_vpk(build_name, backend='dn2cpp')
-        passes = _pinned_passes(build_name)
-        rec_sha = _sha(rec_path.read_bytes())
-
-        orig_read = stage_web.frametable.read
-        stage_web.frametable.read = lambda _data, log=None: {
-            'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
-        }
-        try:
-            site = fake_repo / 'work' / 'web-site'
-            stage_web.stage_site(
-                site, vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
-                RADICAL, version='dn2cpp-bundle', repo=fake_repo, require_current_radical=False,
-                recover_record_sha256=rec_sha,
-            )
-        finally:
-            stage_web.frametable.read = orig_read
-
-        base_dir = site / 'web' / 'base'
-        bundle1 = fake_repo / 'work' / 'web-base' / 't2d-web-base.tar.gz'
-        bundle2 = fake_repo / 'work' / 'web-base' / 't2d-web-base-2.tar.gz'
-        b1 = stage_web.pack_base_bundle(base_dir, bundle1, require_dn2cpp=True)
-        b2 = stage_web.pack_base_bundle(base_dir, bundle2, require_dn2cpp=True)
-        # Packing must be deterministic (identical bytes and SHA-256) and leak zero LiveArea PNGs or TROPHY.TRP.
-        self.assertEqual(b1['sha256'], b2['sha256'])
-        self.assertEqual(bundle1.read_bytes(), bundle2.read_bytes())
-        with tarfile.open(bundle1, 'r:gz') as tf:
-            bundle_names = [m.name for m in tf.getmembers()]
-        self.assertFalse(any(n.lower().endswith(('.png', '.trp')) for n in bundle_names), bundle_names)
-
-        # Standalone CLI --verify-bundle succeeds without RADICAL_ROOT or game install.
-        extracted = self.tmp / 'extracted' / 'base'
-        proc = subprocess.run(
-            [
-                sys.executable, '-I', str(REPO / 'scripts' / 'vita' / 'stage_web.py'),
-                '--verify-bundle', str(bundle1),
-                '--sha256-file', str(b1['sha256_file']),
-                '--require-dn2cpp',
-                '--extract-to', str(extracted),
-            ],
-            capture_output=True,
-            text=True,
+        base_out = root / 'site' / 'web' / 'base'
+        stage_web.stage_open_base(
+            base_out,
+            radical_root=RADICAL,
+            aot_toolchain_dir=tc_dir,
+            t2d_aot_wasm_dir=root / 't2d-aot-wasm',
+            unity_runtime_dir=root / 'unity-6000',
+            schemas_dir=schemas_dir,
+            scenes_path=scenes,
+            signatures_path=sig,
+            version='v1.0.0-test',
+            pin_path=fake_tc_json,
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
-        self.assertTrue((extracted / 'base-manifest.json').is_file())
-        self.assertEqual((extracted / 'eboot.bin').read_bytes(), (base_dir / 'eboot.bin').read_bytes())
+        return base_out
 
-        # Wrong sidecar SHA-256 must be refused.
-        bad_sha = self.tmp / 'bad.sha256'
-        bad_sha.write_text('0' * 64 + '  t2d-web-base.tar.gz\n', encoding='utf-8')
-        with self.assertRaises(ValueError):
-            stage_web.verify_and_extract_base_bundle(bundle1, self.tmp / 'out-bad-sha', sha256_file=bad_sha)
+    def test_stage_open_base_assemble_site_and_js_validation(self):
+        site = self.tmp / 'site'
+        stage_web.assemble_site(site, radical_root=RADICAL)
+        for rel in (
+            'index.html', '.nojekyll', 'web/index.html', 'web/style.css', 'web/app.js',
+            'web/worker.js', 'web/aot_t2d_worker.js', 'web/t2d_aot_wasm.mjs',
+            'web/worker_helpers.js', 'web/zip_stream.js', 'web/aot_tar.js', 'web/aot_compile.js',
+            'web/aot_pool.js', 'web/aot_worker.js', 'web/wasi_vfs.js', 'web/relpack.js', 'web/fself.js',
+            'web/builder.py', 'recovered/game-pack.json', 'tools/port.py', 'tools/t2d_livearea.py',
+            'tools/t2d_trophies.py', 'tools/atlas-repack/packs.py', 'tools/atlas-repack/pack.py',
+            'tools/texture-pack/manifest.py', 'tools/web-builder/livearea.py', 'tools/web-builder/trp.py',
+            'tools/recovered/unityfs.py', 'tools/recovered/persistent_calls.py', 'tools/recovered/engine_classes.py',
+        ):
+            self.assertTrue((site / rel).is_file(), f'missing staged file: {rel}')
+        self.assertFalse((site / 'web' / 'base-release.txt').exists())
 
-        # Path traversal members (including "./../../..." dot-prefix traversal) must be refused.
-        for bad_member in ('../evil.txt', './../../eboot.bin', '/abs/eboot.bin'):
-            trav = self.tmp / f'trav-{abs(hash(bad_member))}.tar.gz'
-            with tarfile.open(trav, 'w:gz') as tf:
-                ti = tarfile.TarInfo(bad_member)
-                ti.size = 3
-                tf.addfile(ti, io.BytesIO(b'bad'))
-            with self.assertRaises(ValueError, msg=f'expected refusal for {bad_member!r}'):
-                stage_web.verify_and_extract_base_bundle(trav, self.tmp / 'out-trav', require_dn2cpp=True)
+        base = self._make_open_base_fixture(self.tmp)
+        manifest = stage_web.validate_base_dir(base, radical_root=RADICAL)
+        self.assertEqual(manifest['format'], 3)
+        self.assertEqual(manifest['aot_mode'], 'browser')
+        self.assertEqual(manifest['aot_backend'], 'dn2cpp')
+        self.assertEqual(manifest['title_id'], 'TNFR00001')
+        self.assertNotIn('encryption', manifest)
 
-        # Symlink member must be refused.
-        sym = self.tmp / 'symlink.tar.gz'
-        with tarfile.open(sym, 'w:gz') as tf:
-            ti = tarfile.TarInfo('eboot.bin')
-            ti.type = tarfile.SYMTYPE
-            ti.linkname = '/etc/passwd'
-            tf.addfile(ti)
-        with self.assertRaises(ValueError):
-            stage_web.verify_and_extract_base_bundle(sym, self.tmp / 'out-sym', require_dn2cpp=True)
+        paths = {e['path'] for e in manifest['files']}
+        self.assertNotIn('eboot.bin', paths)
+        self.assertNotIn('frametable.json.gz', paths)
+        self.assertFalse(any(p.endswith('.enc') for p in paths))
+        self.assertFalse(any(p.startswith('il2cpp_data/') for p in paths))
+        self.assertIn('aot/t2d-aot-wasm/_framework/dotnet.js', paths)
+        self.assertIn('aot/t2d-aot-wasm/_framework/dotnet.native.wasm', paths)
+        self.assertNotIn('aot/t2d-aot-wasm/_framework/dotnet.native.wasm.br', paths)
+        self.assertNotIn('aot/t2d-aot-wasm/_framework/dotnet.native.wasm.gz', paths)
+        self.assertEqual(export_base.read_sfo_title_id((base / 'param.sfo').read_bytes()), 'TNFR00001')
 
-        # Tampered file byte inside bundle must be refused against base-manifest.json.
-        tampered = self.tmp / 'tampered.tar.gz'
-        with tarfile.open(bundle1, 'r:gz') as src_tf, tarfile.open(tampered, 'w:gz') as dst_tf:
-            for m in src_tf.getmembers():
-                data = src_tf.extractfile(m).read()
-                if m.name == 'eboot.bin':
-                    data = data + b'X'
-                    m.size = len(data)
-                dst_tf.addfile(m, io.BytesIO(data))
-        with self.assertRaises(ValueError):
-            stage_web.verify_and_extract_base_bundle(tampered, self.tmp / 'out-tampered', require_dn2cpp=True)
+        # Deterministic AOT archives
+        sig = self.tmp / 'unity-6000.0.60f1-windows-x64.sig'
+        self.assertEqual(stage_web.pack_t2d_aot_sources(REPO, sig), stage_web.pack_t2d_aot_sources(REPO, sig))
+        self.assertEqual(stage_web.pack_unity_6000_bundle(self.tmp / 'unity-6000'), stage_web.pack_unity_6000_bundle(self.tmp / 'unity-6000'))
 
-        # Unexpected extra file (e.g. il2cpp_data/) in dn2cpp bundle must be refused.
-        extra_tar = self.tmp / 'extra.tar.gz'
-        with tarfile.open(bundle1, 'r:gz') as src_tf, tarfile.open(extra_tar, 'w:gz') as dst_tf:
-            for m in src_tf.getmembers():
-                dst_tf.addfile(m, io.BytesIO(src_tf.extractfile(m).read()))
-            ti = tarfile.TarInfo('il2cpp_data/Metadata/global-metadata.dat')
-            ti.size = 4
-            dst_tf.addfile(ti, io.BytesIO(b'META'))
-        with self.assertRaises(ValueError):
-            stage_web.verify_and_extract_base_bundle(extra_tar, self.tmp / 'out-extra', require_dn2cpp=True)
+        # Verify browser web/app.js readOpenBaseManifest + parseDeclaredCgPrograms + t2d_aot_wasm.mjs loader
+        node = shutil.which('node')
+        if node:
+            for js_file in (
+                REPO / 'web' / 'app.js',
+                REPO / 'web' / 'worker.js',
+                REPO / 'web' / 'aot_t2d_worker.js',
+                REPO / 'tools' / 'web-aot' / 't2d_aot_wasm.mjs',
+            ):
+                r = subprocess.run([node, '--check', str(js_file)], capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, 0, f'{js_file}: {r.stderr}')
 
-        # il2cpp bundle must be refused when require_dn2cpp=True.
-        fake_il2, vpk_il2, rec_il2, schemas_il2, scenes_il2 = self._make_fake_repo_and_vpk(build_name, backend='il2cpp')
-        orig_read = stage_web.frametable.read
-        stage_web.frametable.read = lambda _data, log=None: {
-            'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
-        }
-        try:
-            site_il2 = fake_il2 / 'work' / 'web-site'
-            stage_web.stage_site(
-                site_il2, vpk_il2, b'ASM', rec_il2, build_name, passes, scenes_il2, schemas_il2,
-                RADICAL, version='il2cpp-1', repo=fake_il2, require_current_radical=False,
-                recover_record_sha256=_sha(rec_il2.read_bytes()),
-            )
-        finally:
-            stage_web.frametable.read = orig_read
-        il2_bundle = fake_il2 / 'work' / 'web-base' / 't2d-web-base.tar.gz'
-        stage_web.pack_base_bundle(site_il2 / 'web' / 'base', il2_bundle, require_dn2cpp=False)
-        with self.assertRaises(ValueError):
-            stage_web.verify_and_extract_base_bundle(il2_bundle, self.tmp / 'out-il2-refused', require_dn2cpp=True)
+            app_url = (site / 'web' / 'app.js').as_uri()
+            loader_url = (site / 'web' / 't2d_aot_wasm.mjs').as_uri()
+            cg_text = (base / 'cg' / 'cg-programs.txt').read_text(encoding='utf-8')
+            script = f"""
+import assert from 'node:assert/strict';
+import {{ readOpenBaseManifest, parseDeclaredCgPrograms }} from {json.dumps(app_url)};
+import {{ loadT2dAotWasm }} from {json.dumps(loader_url)};
+
+const ok = readOpenBaseManifest({json.dumps(manifest)});
+assert.equal(ok.titleId, 'TNFR00001');
+assert.equal(ok.vpkEntries.some(([d]) => d === 'eboot.bin'), false);
+const declaredCg = parseDeclaredCgPrograms({json.dumps(cg_text)});
+assert.ok(declaredCg.has('cg/textured.vert.cg'));
+assert.ok(declaredCg.has('cg/normal.frag.cg'));
+
+// Reject forbidden game-derived files (eboot.bin, frametable.json.gz, .enc, il2cpp_data/)
+for (const bad of ['eboot.bin', 'frametable.json.gz', 'aot/eboot.bin', 'param.sfo.enc', 'il2cpp_data/Metadata/global-metadata.dat']) {{
+  const m = structuredClone({json.dumps(manifest)});
+  m.files.push({{ path: bad, size: 4, sha256: '9'.repeat(64) }});
+  assert.throws(() => readOpenBaseManifest(m), /forbidden game-derived/);
+}}
+
+// Reject unlisted paths
+for (const bad of ['aot/extra.bin', 'cg/extra.json', 'aot/t2d-aot-wasm/_framework/leak.json']) {{
+  const m = structuredClone({json.dumps(manifest)});
+  m.files.push({{ path: bad, size: 4, sha256: '9'.repeat(64) }});
+  assert.throws(() => readOpenBaseManifest(m), /unlisted path/);
+}}
+
+// Verified .NET 11 module loader contract (synchronous URL for dotnetjs, Response for dotnetwasm, reject unverified)
+const fakeDotnetJs = `
+const scriptUrl = import.meta.url;
+export const dotnet = {{
+  _loader: null,
+  withModuleConfig() {{ return this; }},
+  withResourceLoader(fn) {{ this._loader = fn; return this; }},
+  async create() {{
+    const baseDir = scriptUrl.slice(0, scriptUrl.lastIndexOf('/') + 1);
+    const rtUrl = this._loader('dotnetjs', 'dotnet.runtime.fake.js', new URL('dotnet.runtime.fake.js', baseDir).toString());
+    assert.equal(typeof rtUrl, 'string');
+    const rtMod = await import(rtUrl);
+    assert.equal(rtMod.tag, 'verified-t2d-rt');
+    const wasmResp = await this._loader('dotnetwasm', 'dotnet.native.wasm', new URL('dotnet.native.wasm', baseDir).toString());
+    assert.ok(wasmResp instanceof Response);
+    assert.throws(() => this._loader('dotnetjs', 'evil.js', 'https://example.invalid/_framework/evil.js'), /Unverified \\.NET JS module/);
+    return {{
+      Module: {{ FS: {{}} }},
+      async getAssemblyExports(name) {{
+        assert.equal(name, 'dn2cpp.dll');
+        return {{ T2dAotExports: {{ RunFullT2dManagedPipeline: () => 0 }} }};
+      }},
+    }};
+  }},
+}};
+`;
+const enc = new TextEncoder();
+const blobs = new Map([
+  ['dotnet.js', enc.encode(fakeDotnetJs)],
+  ['dotnet.runtime.fake.js', enc.encode("export const tag = 'verified-t2d-rt';\\n")],
+  ['dotnet.native.wasm', new Uint8Array([0, 97, 115, 109])],
+]);
+const loaded = await loadT2dAotWasm('https://verified-only.invalid/base/aot/t2d-aot-wasm/_framework/', {{
+  frameworkJsNames: ['dotnet.js', 'dotnet.runtime.fake.js'],
+  verifyResource: async (name) => {{
+    const b = blobs.get(name);
+    if (!b) throw new Error(`unexpected ${{name}}`);
+    return b;
+  }},
+}});
+assert.equal(typeof loaded.runPipeline, 'function');
+console.log('T2D_JS_OK');
+"""
+            r = subprocess.run([node, '--input-type=module', '-e', script], capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, f'stdout={r.stdout}\nstderr={r.stderr}')
+            self.assertEqual(r.stdout.strip(), 'T2D_JS_OK')
+
+    def test_validate_open_base_rejects_tamper_forbidden_and_undeclared_cg(self):
+        base = self._make_open_base_fixture(self.tmp)
+        stage_web.validate_base_dir(base, radical_root=RADICAL)
+
+        # Stray unmanifested file rejected
+        stray = base / 'stray.txt'
+        stray.write_bytes(b'oops')
+        with self.assertRaisesRegex(ValueError, 'unexpected files'):
+            stage_web.validate_base_dir(base, radical_root=RADICAL)
+        stray.unlink()
+
+        mpath = base / 'base-manifest.json'
+        orig = mpath.read_text(encoding='utf-8')
+
+        # Forbidden hosted eboot.bin / frametable.json.gz rejected
+        for bad_rel in ('eboot.bin', 'frametable.json.gz', 'aot/eboot.bin'):
+            m = json.loads(orig)
+            bp = base / bad_rel
+            bp.write_bytes(b'BAD')
+            m['files'].append({'path': bad_rel, 'size': 3, 'sha256': _sha(b'BAD')})
+            mpath.write_text(json.dumps(m), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'forbidden'):
+                stage_web.validate_base_dir(base, radical_root=RADICAL)
+            bp.unlink()
+
+        # Undeclared cg/unused-test.cg rejected
+        m = json.loads(orig)
+        ucg = base / 'cg' / 'unused-test.cg'
+        ucg.write_bytes(b'void main() {}')
+        m['files'].append({'path': 'cg/unused-test.cg', 'size': 14, 'sha256': _sha(b'void main() {}')})
+        mpath.write_text(json.dumps(m), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'shader files do not match cg-programs.txt'):
+            stage_web.validate_base_dir(base, radical_root=RADICAL)
+        ucg.unlink()
+
+        # Missing aot_toolchain.llvm_uncompressed rejected
+        m = json.loads(orig)
+        del m['aot_toolchain']
+        mpath.write_text(json.dumps(m), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'llvm_uncompressed'):
+            stage_web.validate_base_dir(base, radical_root=RADICAL)
+
+        # Tampered sha256 rejected
+        mpath.write_text(orig, encoding='utf-8')
+        sfo_p = base / 'param.sfo'
+        saved = sfo_p.read_bytes()
+        sfo_p.write_bytes(bytes([saved[0] ^ 0xFF]) + saved[1:])
+        with self.assertRaisesRegex(ValueError, 'sha256'):
+            stage_web.validate_base_dir(base, radical_root=RADICAL)
+        sfo_p.write_bytes(saved)
 
 
 if __name__ == '__main__':
