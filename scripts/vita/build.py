@@ -81,7 +81,6 @@ LIVEAREA_DIR = locate.WORK / "livearea"
 TROPHY_TRP = locate.WORK / "trophies" / "TROPHY.TRP"
 TROPHY_COMM_ID = "TNFR00001_00"
 OWNED = ("arch", "game", "backend", "no-livearea", "no-trophies", "export-trophies")  # this wrapper's options: never forwarded
-_RCGJ_MAGIC = b"RCGJ"
 _TRP_MAGIC = b"\xdc\xa2\x4d\x00"
 
 
@@ -168,6 +167,8 @@ def shader_mode(a, rest):
             "Choose at most one of --precompile-shaders, --first-launch-shaders, "
             "--vita-shader-cache, or --no-shaders."
         )
+    if chosen and a.stages and "package" not in a.stages:
+        raise ValueError("Shader options require the package stage. Use package vpk to change shaders.")
     if release:
         if has_precomp or has_cache:
             raise ValueError(
@@ -211,12 +212,18 @@ def verify_release_vpk(vpk_path):
             raise ValueError(f"Release VPK needs cg-jobs.bin. Rebuild with --first-launch-shaders ({vpk.name}).")
         jobs_name = lower["cg-jobs.bin"]
         jobs_info = zf.getinfo(jobs_name)
-        if jobs_info.file_size < len(_RCGJ_MAGIC):
-            raise ValueError(f"Release VPK has an empty or truncated cg-jobs.bin ({jobs_info.file_size} bytes).")
-        with zf.open(jobs_name, "r") as stream:
-            magic = stream.read(len(_RCGJ_MAGIC))
-        if magic != _RCGJ_MAGIC:
-            raise ValueError(f"Release VPK cg-jobs.bin has unexpected header {magic!r} (expected {_RCGJ_MAGIC!r}).")
+        web_builder = locate.radical(needs=("web_builder",), exe=False) / "tools" / "web-builder"
+        sys.path.insert(0, str(web_builder))
+        try:
+            import cg_jobs
+        finally:
+            sys.path.pop(0)
+        try:
+            jobs = cg_jobs.decode_cg_jobs(zf.read(jobs_name))
+        except cg_jobs.CgJobsError as exc:
+            raise ValueError(f"Invalid cg-jobs.bin: {exc}") from exc
+        if not jobs or any(not job.source for job in jobs):
+            raise ValueError("Release VPK needs nonempty shader jobs in cg-jobs.bin.")
         trophy_member = f"sce_sys/trophy/{TROPHY_COMM_ID}/TROPHY.TRP"
         if trophy_member not in names:
             raise ValueError(f"Release VPK is missing {trophy_member} ({vpk.name}).")

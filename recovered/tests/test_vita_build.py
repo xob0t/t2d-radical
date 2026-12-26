@@ -269,7 +269,14 @@ class ShaderModesAndRelease(unittest.TestCase):
                 for tok in must_not:
                     self.assertNotIn(tok, calls[0])
 
+    def test_explicit_modes_require_packaging(self):
+        for args in ({"precompile_shaders": True}, {"first_launch_shaders": True},
+                     {"vita_shader_cache": "cache"}, {"no_shaders": True}):
+            with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "package stage"):
+                vita_build.build(self._ns(stages=["vpk"], **args), [])
+
     def test_verify_release_vpk(self):
+        import struct
         import tempfile, zipfile
         with tempfile.TemporaryDirectory() as td:
             vpk = Path(td) / "t2d.vpk"
@@ -279,18 +286,21 @@ class ShaderModesAndRelease(unittest.TestCase):
                     for name, data in entries.items():
                         zf.writestr(name, data)
 
+            jobs = struct.pack("<4sIIQBI2sI4sI", b"RCGJ", 1, 1, 7, 0, 2, b"vs", 4, b"main", 0)
             good = {
-                "cg-jobs.bin": b"RCGJ\x01\x00\x00\x00\x00\x00\x00\x00",
+                "cg-jobs.bin": jobs,
                 f"sce_sys/trophy/{vita_build.TROPHY_COMM_ID}/TROPHY.TRP": b"\xdc\xa2\x4d\x00" + b"\x00" * 60,
                 "radical-game.txt": b"title_id TNFR00001\nplatform WindowsPlayer\n",
             }
             write_vpk(good)
-            self.assertEqual(vita_build.verify_release_vpk(vpk), 12)
+            self.assertEqual(vita_build.verify_release_vpk(vpk), len(jobs))
 
             bad_cases = [
                 ({**good, "shader-cache.bin": b"GXP"}, "Precompiled shaders"),
                 ({k: v for k, v in good.items() if k != "cg-jobs.bin"}, "needs cg-jobs.bin"),
-                ({**good, "cg-jobs.bin": b"NOPE1234"}, "unexpected header"),
+                ({**good, "cg-jobs.bin": b"NOPE1234"}, "Invalid cg-jobs"),
+                ({**good, "cg-jobs.bin": jobs[:-1]}, "Invalid cg-jobs"),
+                ({**good, "cg-jobs.bin": struct.pack("<4sII", b"RCGJ", 1, 0)}, "nonempty"),
                 ({k: v for k, v in good.items() if not k.endswith("TROPHY.TRP")}, "TROPHY.TRP"),
                 ({**good, "radical-game.txt": b"shader_cache app0:shader-cache.bin\n"}, "shader_cache"),
                 ({**good, "radical-game.txt": b"test_controls 1\n"}, "test_controls"),
