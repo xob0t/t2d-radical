@@ -63,16 +63,22 @@ public static partial class T2dAotExports
             || string.Equals(asmName, "__Generated", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static HashSet<string> ComputeNonBclClosure(string dir, params string[] roots)
+    private static bool TryComputeNonBclClosure(string dir, string[] roots, out HashSet<string> seen, out List<string> missing)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var missingSet = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var pending = new Stack<string>(roots);
         while (pending.Count > 0)
         {
             string name = pending.Pop();
-            if (seen.Contains(name)) continue;
+            if (seen.Contains(name) || missingSet.Contains(name)) continue;
+            if (IsDn2CppBcl(name)) continue;
             string file = Path.Combine(dir, name + ".dll");
-            if (!File.Exists(file)) continue;
+            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || !File.Exists(file))
+            {
+                missingSet.Add(name);
+                continue;
+            }
             seen.Add(name);
             using var mod = ModuleDefinition.ReadModule(file, new ReaderParameters { ReadingMode = ReadingMode.Deferred, InMemory = true });
             foreach (var r in mod.AssemblyReferences)
@@ -80,7 +86,8 @@ public static partial class T2dAotExports
                 if (!IsDn2CppBcl(r.Name)) pending.Push(r.Name);
             }
         }
-        return seen;
+        missing = missingSet.ToList();
+        return missing.Count == 0;
     }
 
     private static MethodInst? SharedBody(Il2CppModel model, ProgramAnalysis program, MethodDef method)
@@ -455,13 +462,16 @@ public static partial class T2dAotExports
         if (repRc != 0) return repRc;
 
         // 5. Closure + RadicalDn2Cpp -> cppOutDir
-        var closure = ComputeNonBclClosure(ilDir, "Assembly-CSharp", "InControl");
+        if (!TryComputeNonBclClosure(ilDir, new[] { "Assembly-CSharp", "InControl" }, out var closure, out var missingRefs))
+        {
+            Console.Error.WriteLine($"t2d-aot-wasm: missing non-BCL assembly references: {string.Join(", ", missingRefs)}");
+            return 47;
+        }
         var refs = new List<string>();
         foreach (string name in closure.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
         {
             if (string.Equals(name, "Assembly-CSharp", StringComparison.OrdinalIgnoreCase)) continue;
-            string p = Path.Combine(ilDir, name + ".dll");
-            if (File.Exists(p)) refs.Add(p);
+            refs.Add(Path.Combine(ilDir, name + ".dll"));
         }
         refs.Add(coreLibPath);
         refs.Add(runtimeShimPath);

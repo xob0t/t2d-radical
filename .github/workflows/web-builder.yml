@@ -30,10 +30,11 @@ jobs:
         with:
           path: t2d-radical
 
-      - name: Checkout radical
+      - name: Checkout radical (pinned)
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
+          ref: 61fbff2ff6a1d8347f2ac862266b7542255a7b4f
           path: radical
 
       - name: Checkout pinned dn2cpp + apply Radical patch
@@ -79,7 +80,7 @@ jobs:
         run: dotnet workload install wasm-tools --skip-manifest-update || dotnet workload install wasm-tools
 
       - name: Install Python test dependencies
-        run: python -m pip install --upgrade pip -r t2d-radical/tools/atlas-repack/requirements.txt dnfile
+        run: python -m pip install --upgrade pip -r t2d-radical/tools/atlas-repack/requirements.txt dnfile UnityPy cryptography
 
       - name: Run Radical web-builder tests
         working-directory: radical
@@ -124,18 +125,15 @@ jobs:
             --radical "${{ github.workspace }}/radical"
 
       - name: Cache Unity 6000.0.60f1 public engine modules
-        if: github.event_name != 'pull_request'
         uses: actions/cache@v4
         with:
           path: unity-6000-runtime
           key: t2d-unity-6000.0.60f1-mono-14939a6b
 
       - name: Fetch Unity 6000.0.60f1 engine modules
-        if: github.event_name != 'pull_request'
         run: python -I t2d-radical/tools/unity_runtime.py "${{ github.workspace }}/unity-6000-runtime"
 
       - name: Download pinned open-source AOT toolchain (xob0t/radical aot-toolchain-v1)
-        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -150,12 +148,10 @@ jobs:
             --dir "${{ github.workspace }}/aot-tc"
 
       - name: Generate Unity type-tree schemas
-        if: github.event_name != 'pull_request'
         working-directory: radical
         run: python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1
 
-      - name: Stage and verify 100% open-source zero-encryption web/base/
-        if: github.event_name != 'pull_request'
+      - name: Stage and verify zero-encryption web/base/
         env:
           RADICAL_ROOT: ${{ github.workspace }}/radical
           T2D_PORT: ${{ github.workspace }}/t2d-no-fate-vita

@@ -368,21 +368,43 @@ const FLAT_FW_RE = /^aot\/t2d-aot-wasm\/_framework\/[A-Za-z0-9_.-]+\.(?:js|wasm)
 
 export function parseDeclaredCgPrograms(text) {
   const declared = new Set();
+  const seenPrograms = new Set();
   let sawHeader = false;
-  for (const rawLine of String(text).split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
+  for (const rawLine of String(text || '').replace(/\r\n/g, '\n').split('\n')) {
+    if (!rawLine || rawLine.startsWith('#')) continue;
     if (!sawHeader) {
-      if (line !== 'radical-cg-programs 1') {
-        throw new Error(`Invalid cg/cg-programs.txt header: ${line}`);
+      if (rawLine !== 'radical-cg-programs 1') {
+        throw new Error(`Invalid cg/cg-programs.txt header: ${rawLine}`);
       }
       sawHeader = true;
       continue;
     }
-    const cols = line.split('\t');
-    if (cols.length !== 6 || cols[0] !== 'program') {
-      throw new Error(`Malformed cg/cg-programs.txt row: ${line}`);
+    const cols = rawLine.split('\t');
+    if ((cols.length !== 6 && cols.length !== 7) || cols[0] !== 'program') {
+      throw new Error(`Malformed cg/cg-programs.txt row: ${rawLine}`);
     }
+    const shader = cols[1];
+    const passStr = cols[2];
+    const kwsStr = cols[3];
+    if (!shader || shader.length > 256 || shader !== shader.trim()) {
+      throw new Error(`Invalid shader name in cg/cg-programs.txt: ${shader}`);
+    }
+    if (!/^(?:0|[1-9][0-9]{0,2})$/.test(passStr) || Number(passStr) > 255) {
+      throw new Error(`Invalid pass index in cg/cg-programs.txt: ${passStr}`);
+    }
+    let kwKey = '-';
+    if (kwsStr !== '-') {
+      const kws = kwsStr.split(',');
+      if (kws.some((k) => !k || k !== k.trim()) || new Set(kws).size !== kws.length) {
+        throw new Error(`Invalid keywords in cg/cg-programs.txt: ${kwsStr}`);
+      }
+      kwKey = [...kws].sort().join(',');
+    }
+    const progKey = `${shader}\0${Number(passStr)}\0${kwKey}`;
+    if (seenPrograms.has(progKey)) {
+      throw new Error(`Duplicate program declaration in cg/cg-programs.txt: ${shader} pass ${passStr}`);
+    }
+    seenPrograms.add(progKey);
     for (const fname of [cols[4], cols[5]]) {
       const rel = `cg/${fname}`;
       if (!FLAT_CG_RE.test(rel)) {
@@ -392,6 +414,7 @@ export function parseDeclaredCgPrograms(text) {
     }
   }
   if (!sawHeader) throw new Error('cg/cg-programs.txt is missing header "radical-cg-programs 1"');
+  if (seenPrograms.size === 0) throw new Error('cg/cg-programs.txt declares zero shader programs');
   return declared;
 }
 

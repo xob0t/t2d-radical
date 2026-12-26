@@ -540,8 +540,12 @@ class WebBuilderTests(unittest.TestCase):
 
         unity_rt = root / 'unity-6000' / 'Managed'
         unity_rt.mkdir(parents=True)
+        fake_unity_digests = {}
         for name in stage_web.unity_runtime.UNITY_6000_MODULES:
-            (unity_rt / name).write_bytes(f'u6-{name}'.encode('ascii'))
+            payload = f'u6-{name}'.encode('ascii')
+            (unity_rt / name).write_bytes(payload)
+            fake_unity_digests[name] = _sha(payload)
+        self._fake_unity_digests = fake_unity_digests
 
         schemas_dir = root / 'typetrees'
         schemas_dir.mkdir()
@@ -565,6 +569,7 @@ class WebBuilderTests(unittest.TestCase):
             signatures_path=sig,
             version='v1.0.0-test',
             pin_path=fake_tc_json,
+            unity_module_digests=fake_unity_digests,
         )
         return base_out
 
@@ -603,10 +608,32 @@ class WebBuilderTests(unittest.TestCase):
         self.assertNotIn('aot/t2d-aot-wasm/_framework/dotnet.native.wasm.gz', paths)
         self.assertEqual(export_base.read_sfo_title_id((base / 'param.sfo').read_bytes()), 'TNFR00001')
 
-        # Deterministic AOT archives
+        # Deterministic AOT archives + pinned SHA-256 rejection for tampered Unity modules
         sig = self.tmp / 'unity-6000.0.60f1-windows-x64.sig'
         self.assertEqual(stage_web.pack_t2d_aot_sources(REPO, sig), stage_web.pack_t2d_aot_sources(REPO, sig))
-        self.assertEqual(stage_web.pack_unity_6000_bundle(self.tmp / 'unity-6000'), stage_web.pack_unity_6000_bundle(self.tmp / 'unity-6000'))
+        self.assertEqual(
+            stage_web.pack_unity_6000_bundle(self.tmp / 'unity-6000', expected_digests=self._fake_unity_digests),
+            stage_web.pack_unity_6000_bundle(self.tmp / 'unity-6000', expected_digests=self._fake_unity_digests),
+        )
+        # Default pinned digests must reject synthetic/tampered Unity module files
+        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+            stage_web.pack_unity_6000_bundle(self.tmp / 'unity-6000')
+        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+            stage_web.unity_runtime.verify_modules(self.tmp / 'unity-6000' / 'Managed')
+
+        # Destination guardrails: tracked web/ directory and arbitrary non-empty dirs must be rejected
+        with self.assertRaisesRegex(ValueError, 'tracked repository path'):
+            stage_web.assemble_site(REPO / 'web', radical_root=RADICAL)
+        unrelated = self.tmp / 'unrelated-dir'
+        unrelated.mkdir()
+        (unrelated / 'index.html').write_text('do not delete', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'staging markers'):
+            stage_web.assemble_site(unrelated, radical_root=RADICAL)
+        self.assertEqual((unrelated / 'index.html').read_text(encoding='utf-8'), 'do not delete')
+        # Re-assembling an already-staged site (which has .radical-web-site + .nojekyll) succeeds
+        site2 = self.tmp / 'site-reassemble'
+        stage_web.assemble_site(site2, radical_root=RADICAL)
+        stage_web.assemble_site(site2, radical_root=RADICAL)
 
         # Verify browser web/app.js readOpenBaseManifest + parseDeclaredCgPrograms + t2d_aot_wasm.mjs loader
         node = shutil.which('node')
@@ -634,6 +661,10 @@ assert.equal(ok.vpkEntries.some(([d]) => d === 'eboot.bin'), false);
 const declaredCg = parseDeclaredCgPrograms({json.dumps(cg_text)});
 assert.ok(declaredCg.has('cg/textured.vert.cg'));
 assert.ok(declaredCg.has('cg/normal.frag.cg'));
+assert.throws(
+  () => parseDeclaredCgPrograms('radical-cg-programs 1\\nprogram\\tSprites/Default\\t0\\t-\\ttextured.vert.cg\\tnormal.frag.cg\\nprogram\\tSprites/Default\\t0\\t-\\ttextured.vert.cg\\tnormal.frag.cg\\n'),
+  /Duplicate program declaration/,
+);
 
 // Reject forbidden game-derived files (eboot.bin, frametable.json.gz, .enc, il2cpp_data/)
 for (const bad of ['eboot.bin', 'frametable.json.gz', 'aot/eboot.bin', 'param.sfo.enc', 'il2cpp_data/Metadata/global-metadata.dat']) {{
@@ -746,6 +777,23 @@ console.log('T2D_JS_OK');
         with self.assertRaisesRegex(ValueError, 'sha256'):
             stage_web.validate_base_dir(base, radical_root=RADICAL)
         sfo_p.write_bytes(saved)
+
+        # Duplicate program declaration in cg/cg-programs.txt rejected by both stage_web and Radical parser
+        cg_p = base / 'cg' / 'cg-programs.txt'
+        saved_cg = cg_p.read_bytes()
+        first_prog = next(l for l in saved_cg.decode('utf-8').splitlines() if l.startswith('program\t'))
+        dup_cg = saved_cg + (first_prog + '\n').encode('utf-8')
+        cg_p.write_bytes(dup_cg)
+        m = json.loads(orig)
+        for e in m['files']:
+            if e['path'] == 'cg/cg-programs.txt':
+                e['size'] = len(dup_cg)
+                e['sha256'] = _sha(dup_cg)
+        mpath.write_text(json.dumps(m), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'duplicate program'):
+            stage_web.validate_base_dir(base, radical_root=RADICAL)
+        cg_p.write_bytes(saved_cg)
+        mpath.write_text(orig, encoding='utf-8')
 
 
 if __name__ == '__main__':

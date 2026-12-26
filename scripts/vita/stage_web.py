@@ -162,23 +162,35 @@ def _is_link_or_reparse(path: Path) -> bool:
     return False
 
 
-def _check_safe_destination(dest: Path, *, allow_markers=()):
-    """Refuses protected roots, symlinks/reparse ancestors, or non-empty unrelated folders."""
+def _check_safe_destination(dest: Path, *, required_markers=(), repo=REPO):
+    """Refuses protected roots, tracked repo directories, symlinks/reparse ancestors, or unrelated folders."""
     cur = dest
     for anc in (cur, *cur.parents):
         if _is_link_or_reparse(anc):
             raise ValueError(f'refusing symlink or reparse point in destination path: {anc}')
     resolved = dest.resolve()
-    protected = {Path('.').resolve(), REPO.resolve(), Path.home().resolve(), Path(resolved.anchor).resolve()}
-    if resolved in protected:
-        raise ValueError(f'refusing protected directory: {resolved}')
+    repo_root = Path(repo).resolve()
+    work_root = (repo_root / 'work').resolve()
+    protected = {Path('.').resolve(), repo_root, Path.home().resolve(), Path(resolved.anchor).resolve()}
+    for p in protected:
+        if resolved == p or p.is_relative_to(resolved):
+            raise ValueError(f'refusing protected directory or ancestor: {resolved}')
+    # Never overwrite tracked directories inside the repository (e.g. web/, recovered/, tools/);
+    # only work/ subdirectories inside the repository are permitted as staging outputs.
+    if resolved.is_relative_to(repo_root) and not (resolved != work_root and resolved.is_relative_to(work_root)):
+        raise ValueError(f'refusing to overwrite tracked repository path: {resolved}')
     if resolved.exists():
         if not resolved.is_dir():
             raise ValueError(f'destination exists and is not a directory: {resolved}')
+        if (resolved / '.git').exists():
+            raise ValueError(f'refusing git repository directory: {resolved}')
         entries = list(resolved.iterdir())
-        if entries and allow_markers:
-            if not any((resolved / m).exists() for m in allow_markers):
-                raise ValueError(f'refusing non-empty directory without expected markers: {resolved}')
+        if entries:
+            if not required_markers or not all((resolved / m).is_file() for m in required_markers):
+                raise ValueError(
+                    f'refusing non-empty directory without expected staging markers '
+                    f'{list(required_markers)!r}: {resolved}'
+                )
 
 
 def _replace_dir_atomically(tmp_dir: Path, dst_dir: Path):
@@ -232,26 +244,46 @@ def load_aot_toolchain_pin(pin_path=None):
 
 def parse_cg_programs_manifest(text: str) -> set[str]:
     declared = set()
+    seen_programs = set()
     saw_header = False
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith('#'):
+    for lineno, raw in enumerate(text.replace('\r\n', '\n').split('\n'), 1):
+        if not raw or raw.startswith('#'):
             continue
+        if any(ord(c) < 32 and c != '\t' for c in raw):
+            raise ValueError(f'cg-programs.txt line {lineno}: control character')
         if not saw_header:
-            if line != 'radical-cg-programs 1':
-                raise ValueError(f'cg-programs.txt: unexpected header {line!r}')
+            if raw != 'radical-cg-programs 1':
+                raise ValueError(f'cg-programs.txt line {lineno}: unexpected header {raw!r}')
             saw_header = True
             continue
-        cols = line.split('\t')
-        if len(cols) != 6 or cols[0] != 'program':
-            raise ValueError(f'cg-programs.txt: malformed row {line!r}')
+        cols = raw.split('\t')
+        if len(cols) not in (6, 7) or cols[0] != 'program':
+            raise ValueError(f'cg-programs.txt line {lineno}: malformed row {raw!r}')
+        shader, pass_str, kws_str = cols[1], cols[2], cols[3]
+        if not shader or len(shader) > 256 or shader != shader.strip(' '):
+            raise ValueError(f'cg-programs.txt line {lineno}: bad shader name {shader!r}')
+        if not re.fullmatch(r'0|[1-9][0-9]{0,2}', pass_str) or int(pass_str) > 255:
+            raise ValueError(f'cg-programs.txt line {lineno}: bad pass index {pass_str!r}')
+        if kws_str == '-':
+            kw_key = ()
+        else:
+            kws = kws_str.split(',')
+            if any(not k or k != k.strip(' ') for k in kws) or len(set(kws)) != len(kws):
+                raise ValueError(f'cg-programs.txt line {lineno}: bad keywords {kws_str!r}')
+            kw_key = tuple(sorted(kws))
+        prog_key = (shader, int(pass_str), kw_key)
+        if prog_key in seen_programs:
+            raise ValueError(f'cg-programs.txt line {lineno}: duplicate program declaration for {shader!r} pass {pass_str}')
+        seen_programs.add(prog_key)
         for fname in (cols[4], cols[5]):
             rel = f'cg/{fname}'
             if not FLAT_CG_RE.fullmatch(rel):
-                raise ValueError(f'cg-programs.txt: unsafe shader filename {fname!r}')
+                raise ValueError(f'cg-programs.txt line {lineno}: unsafe shader filename {fname!r}')
             declared.add(rel)
     if not saw_header:
         raise ValueError('cg-programs.txt: missing "radical-cg-programs 1" header')
+    if not seen_programs:
+        raise ValueError('cg-programs.txt: declares zero shader programs')
     return declared
 
 
@@ -293,16 +325,15 @@ def pack_t2d_aot_sources(repo: Path, signatures_path: Path) -> bytes:
     return _make_deterministic_tar_gz(entries)
 
 
-def pack_unity_6000_bundle(unity_runtime_dir: Path) -> bytes:
-    """Packs the 9 official Unity 6000.0.60f1 engine modules into a deterministic tar.gz."""
+def pack_unity_6000_bundle(unity_runtime_dir: Path, *, expected_digests: dict[str, str] | None = None) -> bytes:
+    """Verifies and packs the 9 pinned Unity 6000.0.60f1 engine modules into a deterministic tar.gz."""
     managed = Path(unity_runtime_dir) / 'Managed'
     if not managed.is_dir():
         managed = Path(unity_runtime_dir)
+    unity_runtime.verify_modules(managed, expected_digests=expected_digests)
     entries = []
     for name in unity_runtime.UNITY_6000_MODULES:
         p = managed / name
-        if not p.is_file():
-            raise FileNotFoundError(f'Missing Unity 6000.0.60f1 module {p}')
         entries.append((f'unity-6000/{name}', p.read_bytes()))
     return _make_deterministic_tar_gz(entries)
 
@@ -334,10 +365,13 @@ def make_open_passes_doc(radical_sources: str, build_name: str = BUILD_NAME) -> 
     }
 
 
+SITE_MARKER = '.radical-web-site'
+
+
 def assemble_site(out_dir, radical_root, repo=REPO):
     """Stages the static browser UI + open-source JS/Python scripts (without web/base/)."""
     out = Path(out_dir)
-    _check_safe_destination(out, allow_markers=('index.html', '.nojekyll', 'web'))
+    _check_safe_destination(out, required_markers=(SITE_MARKER, '.nojekyll'), repo=repo)
     radical_root = Path(radical_root).resolve()
     repo = Path(repo).resolve()
 
@@ -377,6 +411,7 @@ def assemble_site(out_dir, radical_root, repo=REPO):
             '<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n', encoding='utf-8'
         )
         (tmp_dir / '.nojekyll').write_text('', encoding='utf-8')
+        (tmp_dir / SITE_MARKER).write_text('t2d-radical-web-site\n', encoding='utf-8')
         _replace_dir_atomically(tmp_dir, out)
         tmp_dir = None
     finally:
@@ -398,10 +433,11 @@ def stage_open_base(
     version=None,
     repo=REPO,
     pin_path=None,
+    unity_module_digests=None,
 ):
-    """Builds a 100% open-source, zero-encryption format-3 web/base/ directory."""
+    """Builds a zero-encryption format-3 web/base/ directory."""
     base = Path(base_dir)
-    _check_safe_destination(base, allow_markers=('base-manifest.json', 'param.sfo'))
+    _check_safe_destination(base, required_markers=('base-manifest.json', 'param.sfo'), repo=repo)
     radical_root = Path(radical_root).resolve()
     repo = Path(repo).resolve()
     export_base, radical_livearea = _load_radical_web_builder(radical_root)
@@ -448,7 +484,7 @@ def stage_open_base(
     )
     passes_doc = make_open_passes_doc(radical_sources, BUILD_NAME)
     sources_gz = pack_t2d_aot_sources(repo, Path(signatures_path))
-    unity_gz = pack_unity_6000_bundle(Path(unity_runtime_dir))
+    unity_gz = pack_unity_6000_bundle(Path(unity_runtime_dir), expected_digests=unity_module_digests)
 
     base.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = base.parent / f'.{base.name}.tmp-{secrets.token_hex(6)}'
@@ -655,8 +691,20 @@ def validate_base_dir(base_dir, radical_root=None):
         if got_sha != want_sha:
             raise ValueError(f'{p}: sha256 {got_sha} != manifest {want_sha}')
 
-    # Validate cg/*.cg files match cg/cg-programs.txt strictly
-    declared_cg = parse_cg_programs_manifest((base / 'cg' / 'cg-programs.txt').read_text(encoding='utf-8'))
+    # Validate cg/*.cg files match cg/cg-programs.txt strictly (and run Radical's parser when available)
+    cg_manifest_path = base / 'cg' / 'cg-programs.txt'
+    declared_cg = parse_cg_programs_manifest(cg_manifest_path.read_text(encoding='utf-8'))
+    if radical_root is not None:
+        import importlib.util
+        pack_py = Path(radical_root) / 'tools' / 'recovered' / 'pack.py'
+        if pack_py.is_file():
+            spec = importlib.util.spec_from_file_location('_radical_pack_cg_check', pack_py)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            try:
+                mod.cg_program_files(cg_manifest_path, where='base/cg/cg-programs.txt')
+            except mod.PackError as exc:
+                raise ValueError(str(exc)) from None
     manifest_cg = {p for p in by_path if FLAT_CG_RE.fullmatch(p)}
     if manifest_cg != declared_cg:
         raise ValueError(
@@ -703,8 +751,16 @@ def main():
     a = ap.parse_args()
 
     if a.verify_base:
+        rad = None
+        if a.radical:
+            rad = Path(a.radical).resolve()
+        else:
+            try:
+                rad = locate.radical(needs=('web_builder',), exe=False)
+            except SystemExit:
+                rad = None
         try:
-            manifest = validate_base_dir(a.verify_base)
+            manifest = validate_base_dir(a.verify_base, radical_root=rad)
         except (OSError, ValueError) as exc:
             sys.exit(f'invalid web base {a.verify_base}: {exc}')
         print(

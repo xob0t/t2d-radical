@@ -20,7 +20,7 @@ Build a ready-to-install PS Vita VPK from your own PC install of Terminator 2D: 
 4. **PS Vita requirements:** HENkaku or Ensō, VitaShell, and `libshacccg.suprx` (for first-launch shader compilation, cached afterwards). **No `kubridge` or `FdFix` required.** Saves live under `ux0:data/radical/`.
 5. **Native PS Vita Trophies (optional):** the VPK includes all 33 native trophies (1 Platinum, 5 Gold, 12 Silver, 15 Bronze) in 13 languages. On retail PS Vita hardware, install **NoTrpDrm** under `*main` in `ur0:tai/config.txt` to enable native trophy popups; without it the game still runs normally using its built-in achievement banners. See [docs/trophies.md](docs/trophies.md) for details and the full trophy list.
 
-The browser builder is **100% open-source with zero encryption and zero hosted game binaries** — neither `eboot.bin` nor `frametable.json.gz` is hosted on GitHub Pages or Releases. GitHub Actions automatically builds and deploys the open-source browser AOT toolchain (`xob0t/radical` `aot-toolchain-v1` + `T2dAotWasm`) on push to `main`.
+The browser builder uses **zero encrypted game assets and zero hosted game binaries** — neither `eboot.bin` nor `frametable.json.gz` is hosted on GitHub Pages or Releases. GitHub Actions automatically builds and deploys the open-source browser AOT toolchain (`xob0t/radical` `aot-toolchain-v1` + `T2dAotWasm`) alongside Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (fetched from Unity's CDN at deploy time with SHA-256 verification, never committed to git) on push to `main`.
 
 ## Performance
 
@@ -82,7 +82,7 @@ python -I scripts/vita/build.py --run --frames 2400 --seconds 300 --env RADICAL_
 python -I scripts/vita/stage_web.py --assemble-site work/web-site    # stage clean browser UI locally (see .github/workflows/web-builder.yml for --stage-open-base)
 ```
 
-GitHub Pages builds and deploys the open-source format-3 browser AOT site automatically on push to `main` (`.github/workflows/web-builder.yml`): it publishes `tools/web-aot/T2dAotWasm.csproj`, fetches Radical's pinned open-source `aot-toolchain-v1` release and Unity `6000.0.60f1` public engine modules, generates type-tree schemas, runs `--stage-open-base` + `--verify-base`, and publishes the site with zero hosted game files or encryption.
+GitHub Pages builds and deploys the zero-encryption format-3 browser AOT site automatically on push to `main` (`.github/workflows/web-builder.yml`): it publishes `tools/web-aot/T2dAotWasm.csproj`, fetches Radical's pinned open-source `aot-toolchain-v1` release and Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (SHA-256 verified, never committed to git), generates type-tree schemas, runs `--stage-open-base` + `--verify-base`, and publishes the site with zero hosted game files or encryption.
 
 ### PC (shipped and recovered builds)
 
