@@ -12,7 +12,7 @@
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { verifyArtifactBytes } from './aot_tar.js';
 import { compileTranslated, unpackToolArchive } from './browser_compile.js';
-import { loadT2dAotWasm } from './t2d_aot_wasm.mjs';
+import { loadT2dAotWasm } from './t2d_aot_wasm.mjs?v=8';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);
