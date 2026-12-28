@@ -86,6 +86,15 @@ python -I scripts/vita/stage_web.py --assemble-site work/web-site    # stage cle
 
 GitHub Pages builds and deploys the zero-encryption format-3 browser AOT site automatically on push to `main` (`.github/workflows/web-builder.yml`): it publishes `tools/web-aot/T2dAotWasm.csproj`, fetches Radical's pinned open-source `aot-toolchain-v1` release and Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (SHA-256 verified, never committed to git), generates type-tree schemas, runs `--stage-open-base` + `--verify-base`, and publishes the site with zero hosted game files or encryption.
 
+To check the entire browser build, stage the complete site locally using the workflow above, then run these commands from the port checkout.
+
+```sh
+python -m pip install playwright
+python -I scripts/vita/check_web.py --site work/web-site --channel msedge
+```
+
+Use `--channel chrome` for Chrome or omit the channel after installing Playwright's Chromium with `python -m playwright install chromium`. Pass `--game` to override the game pack's install path. The check serves the staged files on loopback, selects your installation in a headless browser, and saves through a temporary browser file handle. It checks ZIP integrity, the executable, game data, texture pack, LiveArea files, shader jobs and trophies. It removes the temporary VPK on exit. The check requires internet access for Pyodide and does not launch the game.
+
 ### PC (shipped and recovered builds)
 
 The shipped game under Radical (for an un-stubbed Steam binary, pass `--steam-appid 1718460` if needed):

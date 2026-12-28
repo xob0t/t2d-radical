@@ -579,6 +579,7 @@ class WebBuilderTests(unittest.TestCase):
         for rel in (
             'index.html', '.nojekyll', 'web/index.html', 'web/style.css', 'web/app.js',
             'web/worker.js', 'web/aot_t2d_worker.js', 'web/t2d_aot_wasm.mjs',
+            'web/py_runtime.js', 'web/browser_build.js', 'web/browser_compile.js', 'web/dotnet_aot.mjs',
             'web/worker_helpers.js', 'web/zip_stream.js', 'web/aot_tar.js', 'web/aot_compile.js',
             'web/aot_pool.js', 'web/aot_worker.js', 'web/wasi_vfs.js', 'web/relpack.js', 'web/fself.js',
             'web/builder.py', 'recovered/game-pack.json', 'tools/port.py', 'tools/t2d_livearea.py',
@@ -723,10 +724,10 @@ export const dotnet = {{
     assert.ok(wasmResp instanceof Response);
     assert.throws(() => this._loader('dotnetjs', 'evil.js', 'https://example.invalid/_framework/evil.js'), /Unverified \\.NET JS module/);
     return {{
-      Module: {{ FS: {{}} }},
+      Module: {{ FS: globalThis.fakeFs }},
       async getAssemblyExports(name) {{
         assert.equal(name, 'dn2cpp.dll');
-        return {{ T2dAotExports: {{ RunFullT2dManagedPipeline: () => 0 }} }};
+        return {{ T2dAotExports: {{ RunFullT2dManagedPipeline: globalThis.translate }} }};
       }},
     }};
   }},
@@ -738,6 +739,25 @@ const blobs = new Map([
   ['dotnet.runtime.fake.js', enc.encode("export const tag = 'verified-t2d-rt';\\n")],
   ['dotnet.native.wasm', new Uint8Array([0, 97, 115, 109])],
 ]);
+const files = new Map();
+globalThis.fakeFs = {{
+  mkdirTree() {{}},
+  writeFile: (name, bytes) => files.set(name, bytes),
+  readFile: name => files.get(name),
+  unlink: name => files.delete(name),
+  readdir: dir => [...files.keys()].filter(path => path.startsWith(dir + '/')).map(path => path.slice(dir.length + 1)),
+  stat: () => ({{ mode: 0 }}),
+  isDir: () => false,
+  rmdir() {{}},
+}};
+globalThis.translate = (binary, meta, sig, unity, bcl, src, gate, work, out, table, calls, classes) => {{
+  assert.deepEqual([binary, meta, sig, unity + '/u.dll', bcl + '/b.dll', src + '/a.cs', gate, calls, classes]
+    .map(path => files.get(path)[0]), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  files.set(out + '/generated.h', Uint8Array.of(10));
+  files.set(out + '/game.cpp', Uint8Array.of(11));
+  files.set(table, Uint8Array.of(12));
+  return 0;
+}};
 const loaded = await loadT2dAotWasm('https://verified-only.invalid/base/aot/t2d-aot-wasm/_framework/', {{
   frameworkJsNames: ['dotnet.js', 'dotnet.runtime.fake.js'],
   verifyResource: async (name) => {{
@@ -746,7 +766,13 @@ const loaded = await loadT2dAotWasm('https://verified-only.invalid/base/aot/t2d-
     return b;
   }},
 }});
-assert.equal(typeof loaded.runPipeline, 'function');
+const result = loaded.runPipeline({{
+  gameBinaryBytes: [1], metadataBytes: [2], signaturesBytes: [3],
+  unity6000Dlls: [['u.dll', [4]]], bclDlls: [['b.dll', [5]]], incontrolSources: [['a.cs', [6]]],
+  gateBytes: [7], persistentCallsBytes: Uint8Array.of(8), engineClassesBytes: Uint8Array.of(9),
+}});
+assert.deepEqual([result.generatedH[0], result.cppFiles.get('game.cpp')[0], result.frametableJson[0]], [10, 11, 12]);
+assert.equal(files.size, 0);
 console.log('T2D_JS_OK');
 """
             r = subprocess.run([node, '--input-type=module', '-e', script], capture_output=True, text=True, check=False)

@@ -23,13 +23,13 @@ import io
 import json
 import os
 import re
+import runpy
 import secrets
 import shutil
 import stat
 import subprocess
 import sys
 import tarfile
-import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -100,18 +100,10 @@ FORBIDDEN_BASENAMES = frozenset((
     'plan.json',
 ))
 
-PY_PACKAGES = ('UnityPy', 'tpk_ar')
 
-RADICAL_WEB_JS = (
-    'zip_stream.js',
-    'worker_helpers.js',
-    'aot_tar.js',
-    'aot_compile.js',
-    'aot_pool.js',
-    'aot_worker.js',
-    'wasi_vfs.js',
-    'relpack.js',
-    'fself.js',
+WEB_FILES = (
+    'index.html', 'favicon.svg', 'favicon-rec.svg', 'app.js', 'worker.js',
+    'aot_t2d_worker.js', 'builder.py', 'aot-toolchain.json',
 )
 
 
@@ -230,32 +222,6 @@ def _load_radical_web_builder(radical_root):
     import export_builtin_cg
     import livearea as radical_livearea
     return export_base, radical_livearea, export_builtin_cg, cg_jobs
-
-
-def python_bundle() -> tuple[bytes, dict]:
-    """Zips pure-Python packages Pyodide doesn't ship (`UnityPy` without native extensions, `tpk_ar`)."""
-    import importlib
-    import importlib.metadata as md
-
-    buf = io.BytesIO()
-    versions = {}
-    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for name in PY_PACKAGES:
-            mod = importlib.import_module(name)
-            root = Path(mod.__file__).parent
-            for f in sorted(root.rglob('*')):
-                if f.is_dir() or '__pycache__' in f.parts or f.suffix in ('.pyd', '.so', '.pyc', '.dll'):
-                    continue
-                info = zipfile.ZipInfo(f'{name}/{f.relative_to(root).as_posix()}', (1980, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                zf.writestr(info, f.read_bytes())
-            dist = md.distribution(name)
-            versions[name] = dist.version
-            for lic in [p for p in (dist.files or []) if 'LICENSE' in str(p).upper() or 'COPYING' in str(p).upper()]:
-                info = zipfile.ZipInfo(f'licenses/{name}/{Path(str(lic)).name}', (1980, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                zf.writestr(info, Path(dist.locate_file(lic)).read_bytes())
-    return buf.getvalue(), versions
 
 
 def load_aot_toolchain_pin(pin_path=None):
@@ -414,38 +380,12 @@ def assemble_site(out_dir, radical_root, repo=REPO):
     tmp_dir = out.parent / f'.{out.name}.tmp-{secrets.token_hex(6)}'
     try:
         tmp_dir.mkdir(parents=False, exist_ok=False)
-        web_dst = tmp_dir / 'web'
-        web_dst.mkdir(parents=True, exist_ok=True)
-        for item in sorted((repo / 'web').iterdir()):
-            if item.name in ('base', '__pycache__', 'base-release.txt'):
-                continue
-            if item.is_file():
-                _copy_file(item, web_dst / item.name)
-        _copy_file(repo / 'tools' / 'web-aot' / 't2d_aot_wasm.mjs', web_dst / 't2d_aot_wasm.mjs')
-
         wb_root = radical_root / 'tools' / 'web-builder'
-        for js in RADICAL_WEB_JS:
-            _copy_file(wb_root / js, web_dst / js)
+        stage_assets = runpy.run_path(str(wb_root / 'web_site.py'))['stage_assets']
+        stage_assets(tmp_dir, port=repo, files=WEB_FILES, py_runtime=True, aot_module='t2d_aot_wasm.mjs')
         _copy_file(wb_root / 'livearea.py', tmp_dir / 'tools' / 'web-builder' / 'livearea.py')
         _copy_file(wb_root / 'trp.py', tmp_dir / 'tools' / 'web-builder' / 'trp.py')
         _copy_file(wb_root / 'cg_jobs.py', tmp_dir / 'tools' / 'web-builder' / 'cg_jobs.py')
-
-        # Pure-Python UnityPy + tpk_ar bundle for client-side cg-jobs.bin generation in Pyodide
-        py_bundle_bytes, py_versions = python_bundle()
-        py_dir = web_dst / 'py'
-        py_dir.mkdir(parents=True, exist_ok=True)
-        (py_dir / 'packages.zip').write_bytes(py_bundle_bytes)
-        (py_dir / 'files.json').write_text(
-            json.dumps({
-                'files': [{
-                    'path': 'packages.zip',
-                    'size': len(py_bundle_bytes),
-                    'sha256': _sha256_bytes(py_bundle_bytes),
-                }],
-                'packages': py_versions,
-            }, indent=1) + '\n',
-            encoding='utf-8',
-        )
 
         # Radical pure-Python Unity asset scanners (persistent_calls + engine_classes)
         for name in ('unityfs.py', 'persistent_calls.py', 'engine_classes.py'):
@@ -460,10 +400,6 @@ def assemble_site(out_dir, radical_root, repo=REPO):
         _copy_file(radical_root / 'tools' / 'texture-pack' / 'manifest.py',
                    tmp_dir / 'tools' / 'texture-pack' / 'manifest.py')
 
-        (tmp_dir / 'index.html').write_text(
-            '<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n', encoding='utf-8'
-        )
-        (tmp_dir / '.nojekyll').write_text('', encoding='utf-8')
         (tmp_dir / SITE_MARKER).write_text('t2d-radical-web-site\n', encoding='utf-8')
         _replace_dir_atomically(tmp_dir, out)
         tmp_dir = None
@@ -843,7 +779,7 @@ def main():
         )
         return
 
-    radical = locate.radical(root=a.radical, needs=('pipeline', 'vita_target', 'texture_pack', 'web_builder'), exe=False)
+    radical = locate.radical(root=a.radical, needs=('pipeline', 'vita_target', 'texture_pack', 'web_builder', 'web_site'), exe=False)
 
     if a.assemble_site:
         assemble_site(a.assemble_site, radical_root=radical)

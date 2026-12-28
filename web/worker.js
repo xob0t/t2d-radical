@@ -2,6 +2,7 @@
 // Radical's tools/web-builder/worker_helpers.js (staged alongside this file).
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, createPyodideRunner, downloadBytes, mountFilesByRole } from './worker_helpers.js';
+import { checkedBytes, writeFsFile } from './py_runtime.js';
 
 const OUT_DIR = '/out';
 const GENERATED_FILES = [
@@ -63,13 +64,7 @@ async function pythonReady() {
     const listing = JSON.parse(new TextDecoder().decode(listingBytes));
     for (const f of listing.files || []) {
       const bytes = await downloadBytes(`py/${f.path}`, MISSING_HINT);
-      if (bytes.byteLength !== f.size) {
-        throw new Error(`py/${f.path} changed size (${bytes.byteLength} != ${f.size}); reload the page and retry.`);
-      }
-      const got = await sha256Hex(bytes);
-      if (got !== f.sha256) {
-        throw new Error(`py/${f.path} SHA-256 mismatch (${got.slice(0, 12)}... != ${f.sha256.slice(0, 12)}...); reload the page and retry.`);
-      }
+      await checkedBytes(bytes, f, `py/${f.path}`);
       if (f.path === 'packages.zip') {
         py.unpackArchive(bytes, 'zip', { extractDir: '/py' });
       }
@@ -80,11 +75,6 @@ async function pythonReady() {
   });
   await packagesLoadedPromise;
   return py;
-}
-
-async function sha256Hex(bytes) {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 async function fetchVerifiedBaseFiles(py, expectedBase) {
@@ -105,17 +95,8 @@ async function fetchVerifiedBaseFiles(py, expectedBase) {
       throw new Error(`base-manifest.json is missing ${rel}; re-stage the site.`);
     }
     const bytes = await downloadBytes(`base/${rel}`, MISSING_HINT);
-    if (bytes.byteLength !== spec.size) {
-      throw new Error(`base/${rel} changed size (${bytes.byteLength} != ${spec.size}); reload the page and retry.`);
-    }
-    const got = await sha256Hex(bytes);
-    if (got !== spec.sha256) {
-      throw new Error(`base/${rel} SHA-256 changed (${got.slice(0, 12)}... != ${spec.sha256.slice(0, 12)}...); reload the page and retry.`);
-    }
-    const dst = `/base/${rel}`;
-    const slash = dst.lastIndexOf('/');
-    if (slash > 0) py.FS.mkdirTree(dst.slice(0, slash));
-    py.FS.writeFile(dst, bytes);
+    await checkedBytes(bytes, spec, `base/${rel}`);
+    writeFsFile(py, `/base/${rel}`, bytes);
   }
 }
 
