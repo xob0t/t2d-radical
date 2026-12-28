@@ -3,4 +3,6 @@ build/
 __pycache__/
 *.pyc
 web/base/
+tools/web-aot/bin/
+tools/web-aot/obj/
 AGENTS.local.md

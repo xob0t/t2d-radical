@@ -11,7 +11,7 @@
 
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { verifyArtifactBytes } from './aot_tar.js';
-import { browserWorkerCount, compileInBrowser, unpackLlvm, unpackToolArchive } from './browser_compile.js';
+import { compileTranslated, unpackToolArchive } from './browser_compile.js';
 import { loadT2dAotWasm } from './t2d_aot_wasm.mjs';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
@@ -29,18 +29,6 @@ const AOT_ARTIFACTS = [
   'aot/vita-elf-create.wasm',
 ];
 
-let cachedToolchain = null;
-let cachedToolchainKey = null;
-
-function toolchainCacheKey(baseFolder, filesMap, aotSpec) {
-  const parts = [baseFolder, aotSpec && aotSpec.llvm_uncompressed && aotSpec.llvm_uncompressed.sha256];
-  for (const rel of AOT_ARTIFACTS) {
-    const spec = filesMap && filesMap[rel];
-    parts.push(`${rel}:${spec ? spec.sha256 : ''}`);
-  }
-  return parts.join('|');
-}
-
 async function fetchVerified(baseFolder, filesMap, rel) {
   const spec = filesMap && filesMap[rel];
   if (!spec) throw new Error(`base-manifest.json is missing required AOT artifact ${rel}`);
@@ -49,13 +37,10 @@ async function fetchVerified(baseFolder, filesMap, rel) {
   return bytes;
 }
 
-async function ensureToolchain(baseFolder, filesMap, aotSpec) {
+async function loadToolchain(baseFolder, filesMap, aotSpec) {
   if (!aotSpec || !aotSpec.llvm_uncompressed || !aotSpec.llvm_uncompressed.sha256) {
     throw new Error('base-manifest.json is missing required aot_toolchain.llvm_uncompressed digest');
   }
-  const cacheKey = toolchainCacheKey(baseFolder, filesMap, aotSpec);
-  if (cachedToolchain && cachedToolchainKey === cacheKey) return cachedToolchain;
-
   progress(0.02, 'Downloading open-source AOT toolchain');
   log('Fetching open-source PS Vita AOT toolchain (LLVM, Engine SDK, .NET BCL, Unity 6000.0 modules)...');
 
@@ -70,24 +55,10 @@ async function ensureToolchain(baseFolder, filesMap, aotSpec) {
   ] = await Promise.all(AOT_ARTIFACTS.map((rel) => fetchVerified(baseFolder, filesMap, rel)));
 
   progress(0.08, 'Unpacking AOT toolchain');
-  const llvmBytes = await unpackLlvm(llvmGz, aotSpec.llvm_uncompressed);
-
-  const [
-    sourcesMap,
-    unityMap,
-    bclMap,
-    headersMap,
-    sdkMap,
-    llvmModule,
-    vitaElfCreateModule,
-  ] = await Promise.all([
+  const [sourcesMap, unityMap, bclMap] = await Promise.all([
     unpackToolArchive('sources', sourcesGz),
     unpackToolArchive('unity', unityGz),
     unpackToolArchive('bcl', bclGz),
-    unpackToolArchive('headers', headersGz),
-    unpackToolArchive('sdk', sdkGz),
-    WebAssembly.compile(llvmBytes),
-    WebAssembly.compile(vecWasm),
   ]);
 
   const signaturesBytes = sourcesMap.get('signatures/unity-6000.0.60f1-windows-x64.sig');
@@ -104,23 +75,18 @@ async function ensureToolchain(baseFolder, filesMap, aotSpec) {
     if (k.startsWith('unity-6000/')) unity6000Dlls.push([k.slice('unity-6000/'.length), v]);
   }
 
-  cachedToolchain = {
+  return {
     signaturesBytes,
     gateBytes,
     incontrolSources,
     unity6000Dlls,
     bclDlls: Array.from(bclMap.entries()),
-    headers: headersMap,
-    sdkFiles: sdkMap,
-    llvmModule,
-    vitaElfCreateModule,
+    compiler: { headersGz, sdkGz, llvmGz, vecWasm, llvmUncomp: aotSpec.llvm_uncompressed },
   };
-  cachedToolchainKey = cacheKey;
-  return cachedToolchain;
 }
 
 bindWorkerApi({
-  async buildEboot({
+  async buildManaged({
     baseFolder,
     filesMap,
     aotSpec = null,
@@ -129,8 +95,7 @@ bindWorkerApi({
     persistentCalls = null,
     engineClasses = null,
   }) {
-    const t0 = performance.now();
-    const tc = await ensureToolchain(baseFolder, filesMap, aotSpec);
+    const tc = await loadToolchain(baseFolder, filesMap, aotSpec);
 
     progress(0.10, 'Starting .NET WebAssembly AOT transpiler');
     const frameworkUrl = new URL(`${baseFolder}/aot/t2d-aot-wasm/_framework/`, self.location.href).href;
@@ -162,7 +127,7 @@ bindWorkerApi({
         else if (line.startsWith('[2/5]')) progress(0.32, 'Extracting sprite frame table');
         else if (line.startsWith('[3/5]')) progress(0.35, 'Compiling InControl replacement');
         else if (line.startsWith('[4/5]')) progress(0.38, 'Applying T2D IL repairs and Vita passes');
-        else if (line.startsWith('[5/5]')) progress(0.50, 'Transpiled managed IL to C++17');
+        else if (line.startsWith('[5/5]')) progress(0.42, 'Transpiled managed IL to C++17');
       },
       onStderr: (line) => {
         if (line && !line.includes('reflection target not recognized:') && !line.trimStart().startsWith('fix:')) {
@@ -184,43 +149,15 @@ bindWorkerApi({
     });
     log(`aot: emitted generated.h (${(generatedH.byteLength / 1048576).toFixed(1)} MiB) + ${cppFiles.size} C++ TUs + frametable.json (${(frametableJson.byteLength / 1024).toFixed(0)} KiB)`);
 
-    const workerCount = browserWorkerCount({ managedHeapLive: true });
-    log(`aot: compiling ${cppFiles.size} ARMv7-A C++ TUs with ${workerCount} worker(s)`);
-
-    const res = await compileInBrowser({
-      llvmModule: tc.llvmModule,
-      vitaElfCreateModule: tc.vitaElfCreateModule,
-      headers: tc.headers,
-      sdkFiles: tc.sdkFiles,
-      generatedH,
-      cppFiles,
-      workerCount,
-      extraCcFlags: [],
-      onProgress: ({ fraction, text }) => {
-        progress(0.52 + 0.48 * fraction, text);
-      },
-    });
-
-    const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
-    log(
-      `aot: built eboot.bin (${(res.ebootBytes.byteLength / 1048576).toFixed(2)} MiB) in ${elapsedSec} s `
-      + `(PCH ${(res.stats.pchMs / 1000).toFixed(1)} s, compile ${(res.stats.compileWallMs / 1000).toFixed(1)} s, `
-      + `link ${(res.stats.linkMs / 1000).toFixed(1)} s)`,
-    );
-
-    const ebootBuf = res.ebootBytes.buffer.slice(
-      res.ebootBytes.byteOffset,
-      res.ebootBytes.byteOffset + res.ebootBytes.byteLength,
-    );
-    const ftBuf = frametableJson.buffer.slice(
-      frametableJson.byteOffset,
-      frametableJson.byteOffset + frametableJson.byteLength,
-    );
+    const { headersGz, sdkGz, llvmGz, vecWasm } = tc.compiler;
     return {
-      eboot: ebootBuf,
-      frametableJson: ftBuf,
-      stats: res.stats,
-      transfer: [ebootBuf, ftBuf],
+      ...tc.compiler, generatedH, cppFiles, frametableJson: frametableJson.buffer,
+      transfer: [frametableJson, generatedH, ...cppFiles.values(), headersGz, sdkGz, llvmGz, vecWasm]
+        .map(bytes => bytes.buffer),
     };
+  },
+
+  buildEboot(sources) {
+    return compileTranslated(sources, { line: log, step: progress });
   },
 });

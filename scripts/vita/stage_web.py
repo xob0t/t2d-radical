@@ -382,7 +382,7 @@ def assemble_site(out_dir, radical_root, repo=REPO):
         tmp_dir.mkdir(parents=False, exist_ok=False)
         wb_root = radical_root / 'tools' / 'web-builder'
         stage_assets = runpy.run_path(str(wb_root / 'web_site.py'))['stage_assets']
-        stage_assets(tmp_dir, port=repo, files=WEB_FILES, aot_module='t2d_aot_wasm.mjs')
+        stage_assets(tmp_dir, port=repo, files=WEB_FILES, py_runtime=True, aot_module='t2d_aot_wasm.mjs')
         _copy_file(wb_root / 'livearea.py', tmp_dir / 'tools' / 'web-builder' / 'livearea.py')
         _copy_file(wb_root / 'trp.py', tmp_dir / 'tools' / 'web-builder' / 'trp.py')
         _copy_file(wb_root / 'cg_jobs.py', tmp_dir / 'tools' / 'web-builder' / 'cg_jobs.py')

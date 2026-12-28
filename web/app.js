@@ -3,7 +3,8 @@
 //   GameAssembly.dll + global-metadata.dat -> .NET 11 WASM (Rewind + Frametable + InControl + Repairs + dn2cpp)
 //   -> llvm.wasm + Prebuilt Engine SDK -> vita-elf-create.wasm -> relpack.js -> fself.js -> eboot.bin
 //   -> Pyodide RGBA 4444 texture pack + LiveArea + TROPHY.TRP -> ZipStreamWriter -> Terminator2D.vpk
-import { ZipStreamWriter } from './zip_stream.js';
+import { compileSources, inWorker, writePackage } from './browser_build.js';
+import { attachCoordinatorWorker, checkedBytes } from './py_runtime.js';
 
 const el = typeof document !== 'undefined'
   ? Object.fromEntries([...document.querySelectorAll('[id]')].map((node) => [node.id, node]))
@@ -161,92 +162,17 @@ function render() {
   el.log.textContent = ui.log.join('\n');
 }
 
-// --- Pyodide worker bridge ---------------------------------------------------------------------------------------
-
-let worker = null;
-const waiting = new Map();
-let lastId = 0;
-
-function onWorkerMessage({ data }) {
-  if (data.event === 'line') {
-    ui.log.push(data.text);
-  } else if (data.event === 'step') {
-    ui.step = [0.55 + 0.45 * data.fraction, data.text];
-  } else {
-    const entry = waiting.get(data.id);
-    waiting.delete(data.id);
-    if ('failure' in data) entry.reject(new Error(data.failure));
-    else entry.resolve(data.result);
-    return;
-  }
-  render();
-}
-
-function onWorkerCrash(event) {
-  const reason = `The builder worker stopped (${event.message || 'no details'}). Close other tabs and try again.`;
-  for (const { reject } of waiting.values()) reject(new Error(reason));
-  waiting.clear();
-  if (worker) worker.terminate();
-  worker = null;
-}
-
-function callPy(fn, args, transfer = []) {
-  if (!worker) {
-    worker = new Worker('worker.js?v=7', { type: 'module' });
-    worker.addEventListener('message', onWorkerMessage);
-    worker.addEventListener('error', onWorkerCrash);
-  }
-  const id = ++lastId;
-  return new Promise((resolve, reject) => {
-    waiting.set(id, { resolve, reject });
-    worker.postMessage({ id, fn, args }, transfer);
-  });
-}
-
-// --- AOT worker bridge (always terminated after every build so MEMFS / static state never leaks) -----------------
-
-let aotWorker = null;
-const aotWaiting = new Map();
-let aotLastId = 0;
-
-function terminateAotWorker(reason = null) {
-  if (aotWorker) {
-    try { aotWorker.terminate(); } catch { /* ignore */ }
-    aotWorker = null;
-  }
-  if (reason && aotWaiting.size > 0) {
-    for (const { reject } of aotWaiting.values()) reject(new Error(reason));
-    aotWaiting.clear();
-  }
-}
-
-function onAotMessage({ data }) {
-  if (data.event === 'line') {
-    ui.log.push(data.text);
-  } else if (data.event === 'step') {
-    ui.step = [0.02 + 0.53 * data.fraction, data.text];
-  } else {
-    const entry = aotWaiting.get(data.id);
-    aotWaiting.delete(data.id);
-    if ('failure' in data) entry.reject(new Error(data.failure));
-    else entry.resolve(data.result);
-    return;
-  }
-  render();
-}
-
-function callAot(fn, payload, transfer = []) {
-  terminateAotWorker('Replaced by a new AOT build');
-  aotWorker = new Worker('aot_t2d_worker.js?v=7', { type: 'module' });
-  aotWorker.addEventListener('message', onAotMessage);
-  aotWorker.addEventListener('error', (event) => {
-    terminateAotWorker(`The AOT compiler worker stopped (${event.message || 'no details'}). Close other tabs and try again.`);
-  });
-  const id = ++aotLastId;
-  return new Promise((resolve, reject) => {
-    aotWaiting.set(id, { resolve, reject });
-    aotWorker.postMessage({ id, fn, args: [payload] }, transfer);
-  });
+function progressEvents(start, span) {
+  return {
+    onLine(text) {
+      ui.log.push(text);
+      render();
+    },
+    onStep(fraction, text) {
+      ui.step = [start + span * fraction, text];
+      render();
+    },
+  };
 }
 
 // --- folder scanning ---------------------------------------------------------------------------------------------
@@ -359,11 +285,6 @@ async function walkDroppedDir(dirEntry, prefix, out) {
       out.push({ relPath, file: await entryToFile(child) });
     }
   }
-}
-
-async function sha256Hex(bytes) {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -549,9 +470,11 @@ async function startFromEntries(rootName, fileEntries) {
   ui.note = ['', 'Verifying Steam build SHA-256...'];
   render();
 
+  let py;
   let verdict;
   try {
-    verdict = await callPy('check', [{
+    py = attachCoordinatorWorker(new Worker('worker.js?v=8', { type: 'module' }), progressEvents(0.55, 0.45));
+    verdict = await py.call('check', [{
       binary: scanned.binary,
       metadata: scanned.metadata,
       resourcesAssets: scanned.resourcesAssets,
@@ -560,6 +483,7 @@ async function startFromEntries(rootName, fileEntries) {
     verdict = { ok: false, error: e.message };
   }
   if (!verdict.ok) {
+    py?.terminate();
     Object.assign(ui, { state: 'rejected', note: ['err', verdict.error] });
     render();
     return;
@@ -580,40 +504,31 @@ async function startFromEntries(rootName, fileEntries) {
 
   try {
     // 1. Scan persistent-calls.tsv + engine-classes.txt from user's _Data/
-    const scanRes = await callPy('scanData', [scanned.dataFiles]);
+    const scanRes = await py.call('scanData', [scanned.dataFiles]);
     ui.log.push(`Scanned data: ${scanRes.targets} persistent calls, ${scanRes.classes} native engine classes`);
 
-    // 2. Compile eboot.bin + extract frametable.json in the browser AOT worker (terminated in finally)
-    const [binBuf, metaBuf] = await Promise.all([
-      scanned.binary.arrayBuffer(),
-      scanned.metadata.arrayBuffer(),
-    ]);
-    let aotRes;
-    try {
-      aotRes = await callAot(
-        'buildEboot',
-        {
-          baseFolder: 'base',
-          filesMap: pinnedBase.files,
-          aotSpec: pinnedBase.aotToolchain,
-          gameBinary: binBuf,
-          metadata: metaBuf,
-          persistentCalls: scanRes.persistentCalls,
-          engineClasses: scanRes.engineClasses,
-        },
-        [binBuf, metaBuf, scanRes.persistentCalls, scanRes.engineClasses],
-      );
-    } finally {
-      terminateAotWorker();
-    }
-
-    ui.ebootBytes = new Uint8Array(aotRes.eboot);
+    // 2. Release Rewind and .NET before Clang starts. Keep the frame table
+    // on the page until the data worker needs it for the texture pack.
+    const script = 'aot_t2d_worker.js?v=8';
+    const events = progressEvents(0.02, 0.53);
+    const { frametableJson, ...sources } = await inWorker(script, events, async client => {
+      const [gameBinary, metadata] = await Promise.all([
+        scanned.binary.arrayBuffer(), scanned.metadata.arrayBuffer(),
+      ]);
+      const { persistentCalls, engineClasses } = scanRes;
+      return client.call('buildManaged', [{
+        baseFolder: 'base', filesMap: pinnedBase.files, aotSpec: pinnedBase.aotToolchain,
+        gameBinary, metadata, persistentCalls, engineClasses,
+      }], [gameBinary, metadata, persistentCalls, engineClasses]);
+    });
+    const { ebootBytes } = await compileSources(script, events, sources);
+    ui.ebootBytes = new Uint8Array(ebootBytes);
 
     // 3. Repack RGBA 4444 textures, draw LiveArea art, pack TROPHY.TRP, and build first-launch cg-jobs.bin
-    const { summary, artifacts, baseIdentity } = await callPy(
+    const { summary, artifacts, baseIdentity } = await py.call(
       'build',
-      [{ expectedBase: pinnedBase, frametableJson: aotRes.frametableJson, dataFiles: scanned.dataFiles }],
-      [aotRes.frametableJson],
+      [{ expectedBase: pinnedBase, frametableJson, dataFiles: scanned.dataFiles }],
+      [frametableJson],
     );
     if (!baseIdentity || baseIdentity.radicalSources !== pinnedBase.radicalSources) {
       throw new Error('Worker build identity does not match the pinned base manifest.');
@@ -642,6 +557,7 @@ async function startFromEntries(rootName, fileEntries) {
       note: ['err', `${e.message} Select the game folder again to retry.`],
     });
   } finally {
+    py.terminate();
     clearInterval(tick);
     render();
   }
@@ -654,14 +570,7 @@ async function fetchVerifiedBase(relPath, pinnedBase) {
   const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error(`Could not fetch ${url} (HTTP ${res.status}).`);
   const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength !== spec.size) {
-    throw new Error(`${url} changed on the server (${bytes.byteLength} != ${spec.size} bytes). Reload the page and rebuild.`);
-  }
-  const got = await sha256Hex(bytes);
-  if (got !== spec.sha256) {
-    throw new Error(`${url} SHA-256 mismatch (${got.slice(0, 12)}... != ${spec.sha256.slice(0, 12)}...). Reload the page and rebuild.`);
-  }
-  return bytes;
+  return checkedBytes(bytes, spec, url);
 }
 
 async function saveVpk() {
@@ -688,7 +597,6 @@ async function saveVpk() {
   const tick = setInterval(renderProgress, 250);
   render();
 
-  let writable = null;
   try {
     // Verify cg/ manifest files match cg/cg-programs.txt strictly before writing anything to the VPK.
     const cgManifestBytes = await fetchVerifiedBase('cg/cg-programs.txt', ui.baseManifest);
@@ -705,74 +613,47 @@ async function saveVpk() {
       }
     }
 
-    const seenPaths = new Set();
-    const reserve = (dst) => {
-      const k = dst.toLowerCase();
-      if (seenPaths.has(k)) throw new Error(`Duplicate VPK entry path: ${dst}`);
-      seenPaths.add(k);
-    };
-
-    writable = await fileHandle.createWritable();
-    const zip = new ZipStreamWriter(writable);
-
-    // 1. Browser-compiled eboot.bin
-    reserve('eboot.bin');
-    await zip.addBytes('eboot.bin', ui.ebootBytes);
-
-    // 2. Open-source base files, each size- and SHA-256-verified against the pinned baseManifest
     const baseEntries = ui.baseManifest.vpkEntries;
-    for (let i = 0; i < baseEntries.length; i++) {
-      const [dst, rel] = baseEntries[i];
-      reserve(dst);
-      ui.step = [0.02 + 0.08 * (i / baseEntries.length), `Adding ${dst}`];
-      render();
-      const bytes = rel === 'cg/cg-programs.txt' ? cgManifestBytes : await fetchVerifiedBase(rel, ui.baseManifest);
-      await zip.addBytes(dst, bytes);
-    }
-
-    // 3. Generated texture pack, LiveArea art, TROPHY.TRP
-    for (let i = 0; i < GENERATED_VPK_ENTRIES.length; i++) {
-      const [dst, key] = GENERATED_VPK_ENTRIES[i];
-      reserve(dst);
-      ui.step = [0.10 + 0.08 * (i / GENERATED_VPK_ENTRIES.length), `Adding ${dst}`];
-      render();
-      await zip.addBytes(dst, ui.artifacts[key]);
-    }
-
-    // 4. Game data files streamed directly from the user's disk in 4 MiB chunks
+    const entries = [
+      ['eboot.bin', ui.ebootBytes],
+      ...baseEntries.map(([dst, rel]) => [dst, () =>
+        rel === 'cg/cg-programs.txt' ? cgManifestBytes : fetchVerifiedBase(rel, ui.baseManifest)]),
+      ...GENERATED_VPK_ENTRIES.map(([dst, key]) => [dst, ui.artifacts[key]]),
+      ...ui.dataFiles.map(({ relPath, file }) => [`data/${relPath}`, file]),
+    ];
+    const metadataCount = 1 + baseEntries.length + GENERATED_VPK_ENTRIES.length;
     const totalDataBytes = ui.dataFiles.reduce((acc, f) => acc + f.file.size, 0);
     let processed = 0;
     let lastRender = 0;
-    for (const { relPath, file } of ui.dataFiles) {
-      const dst = `data/${relPath}`;
-      reserve(dst);
-      await zip.addBlob(dst, file, (_phase, n) => {
+    const totalSize = await writePackage(fileHandle, entries, {
+      onEntry(name, index) {
+        if (index >= metadataCount) return;
+        ui.step = [0.18 * index / metadataCount, `Adding ${name}`];
+        render();
+      },
+      onChunk(name, _phase, n) {
         processed += n;
         const now = performance.now();
         if (now - lastRender > 120) {
           lastRender = now;
           const frac = 0.18 + 0.80 * (processed / Math.max(1, totalDataBytes * 2));
-          ui.step = [frac, `Streaming ${relPath}`];
+          ui.step = [frac, `Streaming ${name}`];
           render();
         }
-      });
-    }
+      },
+      onFinish() {
+        ui.step = [0.99, 'Finalizing VPK'];
+        render();
+      },
+    });
 
-    ui.step = [0.99, 'Finalizing VPK'];
-    render();
-    const totalSize = await zip.finish();
-    writable = null;
-
-    ui.log.push(`Wrote ${fileHandle.name}: ${MB(totalSize)} (${zip.entries.length} entries)`);
+    ui.log.push(`Wrote ${fileHandle.name}: ${MB(totalSize)} (${entries.length} entries)`);
     Object.assign(ui, {
       state: 'saved',
       step: [1, 'Done'],
       note: ['ok', `${fileHandle.name} saved (${MB(totalSize)}). Copy it to ux0:VPK/ and install in VitaShell. Install libshacccg.suprx before playing. The first launch prepares shaders.`],
     });
   } catch (e) {
-    if (writable) {
-      try { await writable.abort(); } catch { /* ignore */ }
-    }
     Object.assign(ui, {
       state: 'ready',
       note: ['err', `Failed to write VPK: ${e.message}. Click Save again to retry.`],
