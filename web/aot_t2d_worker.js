@@ -10,9 +10,8 @@
 'use strict';
 
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
-import { gunzipBytes, unpackTarGz, verifyArtifactBytes } from './aot_tar.js';
-import { buildVitaEboot, recommendWorkerCount } from './aot_compile.js';
-import { createBrowserCompilePool } from './aot_pool.js';
+import { verifyArtifactBytes } from './aot_tar.js';
+import { browserWorkerCount, compileInBrowser, unpackLlvm, unpackToolArchive } from './browser_compile.js';
 import { loadT2dAotWasm } from './t2d_aot_wasm.mjs';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
@@ -71,8 +70,7 @@ async function ensureToolchain(baseFolder, filesMap, aotSpec) {
   ] = await Promise.all(AOT_ARTIFACTS.map((rel) => fetchVerified(baseFolder, filesMap, rel)));
 
   progress(0.08, 'Unpacking AOT toolchain');
-  const llvmBytes = await gunzipBytes(llvmGz, null, { maxBytes: 128 << 20 });
-  await verifyArtifactBytes(llvmBytes, aotSpec.llvm_uncompressed, 'aot/llvm.wasm');
+  const llvmBytes = await unpackLlvm(llvmGz, aotSpec.llvm_uncompressed);
 
   const [
     sourcesMap,
@@ -83,11 +81,11 @@ async function ensureToolchain(baseFolder, filesMap, aotSpec) {
     llvmModule,
     vitaElfCreateModule,
   ] = await Promise.all([
-    unpackTarGz(sourcesGz, { maxTotalBytes: 32 << 20, maxArchiveBytes: 40 << 20 }),
-    unpackTarGz(unityGz, { maxTotalBytes: 32 << 20, maxArchiveBytes: 40 << 20 }),
-    unpackTarGz(bclGz, { maxTotalBytes: 256 << 20, maxArchiveBytes: 280 << 20 }),
-    unpackTarGz(headersGz, { maxTotalBytes: 64 << 20, maxArchiveBytes: 80 << 20 }),
-    unpackTarGz(sdkGz, { maxTotalBytes: 256 << 20, maxArchiveBytes: 280 << 20 }),
+    unpackToolArchive('sources', sourcesGz),
+    unpackToolArchive('unity', unityGz),
+    unpackToolArchive('bcl', bclGz),
+    unpackToolArchive('headers', headersGz),
+    unpackToolArchive('sdk', sdkGz),
     WebAssembly.compile(llvmBytes),
     WebAssembly.compile(vecWasm),
   ]);
@@ -186,28 +184,18 @@ bindWorkerApi({
     });
     log(`aot: emitted generated.h (${(generatedH.byteLength / 1048576).toFixed(1)} MiB) + ${cppFiles.size} C++ TUs + frametable.json (${(frametableJson.byteLength / 1024).toFixed(0)} KiB)`);
 
-    // Cap workers to 4 when SharedArrayBuffer is unavailable (e.g. GitHub Pages without COOP/COEP)
-    // so multi-worker WASM Clang stays comfortably within ~1.5-2.0 GiB browser RAM.
-    const maxWorkers = globalThis.crossOriginIsolated === true ? 8 : 4;
-    const workerCount = recommendWorkerCount({ maxWorkers });
+    const workerCount = browserWorkerCount({ managedHeapLive: true });
     log(`aot: compiling ${cppFiles.size} ARMv7-A C++ TUs with ${workerCount} worker(s)`);
 
-    const compilePool = createBrowserCompilePool({
-      llvmModule: tc.llvmModule,
-      headers: tc.headers,
-      generatedH,
-      workerUrl: new URL('./aot_worker.js', import.meta.url),
-      workerCount,
-    });
-
-    const res = await buildVitaEboot({
+    const res = await compileInBrowser({
       llvmModule: tc.llvmModule,
       vitaElfCreateModule: tc.vitaElfCreateModule,
       headers: tc.headers,
       sdkFiles: tc.sdkFiles,
       generatedH,
       cppFiles,
-      compilePool,
+      workerCount,
+      extraCcFlags: [],
       onProgress: ({ fraction, text }) => {
         progress(0.52 + 0.48 * fraction, text);
       },

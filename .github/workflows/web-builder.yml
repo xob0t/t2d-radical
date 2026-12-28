@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
-          ref: 61fbff2ff6a1d8347f2ac862266b7542255a7b4f
+          ref: 6a098bf92bfc8df36fbc1aaed2292f97f6c62f3a
           path: radical
 
       - name: Checkout pinned dn2cpp + apply Radical patch
@@ -177,16 +177,7 @@ jobs:
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     needs: build
-    runs-on: ubuntu-latest
     permissions:
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}web/
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@6a098bf92bfc8df36fbc1aaed2292f97f6c62f3a
