@@ -491,6 +491,36 @@ class Guards(unittest.TestCase):
             port.inside_work(pack.WORK.parent / 'elsewhere')
         self.assertEqual(port.inside_work(pack.WORK / 'x'), (pack.WORK / 'x').resolve())
 
+    def test_shader_probe_requires_matching_offline_package(self):
+        import hashlib
+        path = fresh('probe-build')
+        dll = path / 'GameAssembly.dll'
+        dll.write_bytes(b'port')
+        info = path / 'build-info.json'
+        record = dict(pack='t2d', arch='x64', game_build='test', backend='dn2cpp')
+        record[dll.name] = hashlib.sha256(dll.read_bytes()).hexdigest()
+        args = ['--game-assembly', str(dll.resolve())]
+        with mock.patch.dict(os.environ, T2D_PROBE_BUILD=str(path)):
+            with self.assertRaises(programs.Mismatch):
+                programs.probe_assembly('test')
+            info.write_text(json.dumps(record))
+            self.assertEqual(programs.probe_assembly('test'), args)
+            with self.assertRaises(programs.Mismatch):
+                programs.probe_assembly('other')
+            del record['backend']
+            data = path / 'Data' / 'il2cpp_data'
+            meta = data / 'Metadata' / 'global-metadata.dat'
+            record[meta.name] = hashlib.sha256(b'meta').hexdigest()
+            info.write_text(json.dumps(record))
+            with self.assertRaises(programs.Mismatch):
+                programs.probe_assembly('test')
+            meta.parent.mkdir(parents=True)
+            meta.write_bytes(b'meta')
+            self.assertEqual(programs.probe_assembly('test'), args + ['--il2cpp-data', str(data.resolve())])
+            dll.write_bytes(b'changed')
+            with self.assertRaises(programs.Mismatch):
+                programs.probe_assembly('test')
+
     def test_programs_need_vita_target_8(self):
         """radical.exe --cg-programs is vita_target 8's: programs.read refuses an older Radical before running it, and
         pack.py asks locate for vita_target with texture_pack."""

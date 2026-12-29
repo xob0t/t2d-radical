@@ -25,6 +25,11 @@ python -I -B tools/atlas-repack/levels.py work/texture-pack/rgba4444/report.json
 python -I -B -m unittest discover -s tools/atlas-repack/tests
 ```
 
+The shader probe loads game code even in a one-frame run. Build the offline PC package first with
+`python -I recovered/build.py --arch x64 --backend dn2cpp`. The probe also accepts an existing
+recovered x64 IL2CPP package with its matching metadata. Set `T2D_PROBE_BUILD` to choose a specific
+package directory. A missing or mismatched package stops the probe before launch.
+
 `pack.py` needs the Python packages `numpy`, `Pillow`, `lz4` and `xxhash` (`python -m pip install -r tools/atlas-repack/requirements.txt`). `xxhash` (pinned to 3.6.0, which bundles xxHash 0.8.2) gives each source's XXH3-128, whose output is frozen since xxHash 0.8.0; `pack.py` checks the installed package against known digests before it writes one, and Radical's tests check its own build against the same ones. `lz4` is pinned to 4.4.5, which bundles the reference LZ4 library 1.9.4, whose block format Radical decodes. LZ4-HC's output can change between library versions, so for `--codec lz4`, `pack.py` refuses any other version (`LZ4_PACKAGE`, `LZ4_LIBRARY`) and records them among the pack's inputs, and a test pins the bytes of one block. So every build from the same inputs writes the same pages.
 
 1. **Finding Radical.** `--radical`, then `RADICAL_ROOT`, the variable every tool of this repo reads (`scripts/locate.py`), then a checkout named `radical` next to this one or in a `projects` folder above it (`tools/port.py`). `RADICAL`, which this tool once read instead, is a deprecated alias: taken with a warning when `RADICAL_ROOT` isn't set, and an error when the two name different checkouts. `scripts/vita/build.py` passes `--radical` with the checkout it took. Its `build/radical.exe` must be built, and its `work/typetrees` must hold the schemas (or pass `--schemas`).
