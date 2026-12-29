@@ -539,7 +539,7 @@ def _extract_game_bubble_sprites(
 
     import frametable
     import port as port_mod
-    import provenance
+    import t2d_provenance as provenance
 
     game_path = Path(game_dir) if game_dir else port_mod.DEFAULT_GAME
     try:

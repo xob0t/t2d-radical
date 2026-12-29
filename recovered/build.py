@@ -28,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import namedtuple
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -38,26 +39,10 @@ RESERVED = ("pack", "work")
 LIVEAREA_DIR = locate.WORK / "livearea"
 TROPHY_TRP = locate.WORK / "trophies" / "TROPHY.TRP"
 TROPHY_COMM_ID = "TNFR00001_00"
-KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
-PRE_VPK_STAGES = ("recover", "repair", "link", "il2cpp", "package")
-_INFO_FLAGS = frozenset({"-h", "--help", "--api-version"})
-_VALUE_OPTS = frozenset({
-    "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
-    "--rewind", "--signatures", "--engine", "--cecil", "--unity", "--rewind-output",
-    "--recovered", "--vita-host", "--vita-jobs", "--vita-heap-mb", "--vita-opt",
-    "--vita-gc-time-slice-ms", "--vita-livearea", "--vita-trophy", "--vita-shader-cache",
-})
 
 
 def _head(args):
     return args[:args.index("--")] if "--" in args else args
-
-
-def _is_armv7(args):
-    head = _head(args)
-    return "--arch=armv7" in head or any(
-        a == "--arch" and i + 1 < len(head) and head[i + 1] == "armv7" for i, a in enumerate(head)
-    )
 
 
 def _has_opt(args, name):
@@ -83,7 +68,8 @@ def _opt_value(args, name):
     flag = f"--{name}"
     prefix = f"--{name}="
     head = _head(args)
-    for i, a in enumerate(head):
+    for i in reversed(range(len(head))):
+        a = head[i]
         if a == flag and i + 1 < len(head):
             return head[i + 1]
         if a.startswith(prefix):
@@ -112,69 +98,16 @@ def _strip_opt(args, name):
     return out
 
 
-def _strip_stages(args):
-    out = []
-    after_dd = False
-    for i, a in enumerate(args):
-        if not after_dd and a == "--":
-            after_dd = True
-            out.append(a)
-            continue
-        if a in KNOWN_STAGES and (after_dd or i == 0 or args[i - 1] not in _VALUE_OPTS):
-            continue
-        out.append(a)
-    if out and out[-1] == "--":
-        out.pop()
-    return out
+BuildPlan = namedtuple("BuildPlan", "args plan livearea trophies")
 
 
-def _insert_before_dd(args, extra):
-    if "--" in args:
-        i = args.index("--")
-        return args[:i] + list(extra) + args[i:]
-    return list(args) + list(extra)
-
-
-def _stages_in(args):
-    stages = []
-    after_dd = False
-    for i, a in enumerate(args):
-        if not after_dd and a == "--":
-            after_dd = True
-            continue
-        if a in KNOWN_STAGES and (after_dd or i == 0 or args[i - 1] not in _VALUE_OPTS):
-            stages.append(a)
-    return stages
-
-
-def want_livearea(args):
-    """Whether this invocation should auto-generate and inject PS Vita LiveArea art."""
+def build_plan(args):
     head = _head(args)
-    if any(a in _INFO_FLAGS for a in head):
-        return False
-    if not _is_armv7(args):
-        return False
-    if _has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"):
-        return False
-    stages = _stages_in(args)
-    if "tools" in stages:
-        return False
-    return (not stages) or ("vpk" in stages)
-
-
-def want_trophies(args):
-    """Whether this invocation should auto-generate and inject PS Vita trophies (`TROPHY.TRP`)."""
-    head = _head(args)
-    if any(a in _INFO_FLAGS for a in head):
-        return False
-    if not _is_armv7(args):
-        return False
-    if _has_opt(args, "no-trophies") or _has_opt(args, "vita-trophy"):
-        return False
-    stages = _stages_in(args)
-    if "tools" in stages:
-        return False
-    return (not stages) or ("vpk" in stages)
+    forwarded = _strip_flag(_strip_flag(args, "no-livearea"), "no-trophies")
+    plan = locate.forwarded_stages(forwarded)
+    livearea = "vpk" in plan.stages and "--no-livearea" not in head and not _has_opt(plan.options, "vita-livearea")
+    trophies = "vpk" in plan.stages and "--no-trophies" not in head and not _has_opt(plan.options, "vita-trophy")
+    return BuildPlan(forwarded, plan, livearea, trophies)
 
 
 def export_livearea(radical_root, out_dir=None, *, game_dir=None, force=False):
@@ -238,6 +171,8 @@ def main(argv=None):
         sys.exit(f"{', '.join(bad)}: --pack and --work are set by this wrapper (recovered/, work/)")
     if "--export-trophies" in _head(args):
         rest = _strip_flag(args, "export-trophies")
+        if "--game" in rest and _opt_value(rest, "game") is None:
+            sys.exit("--export-trophies requires a value after --game")
         leftover = _strip_opt(rest, "game")
         if leftover:
             sys.exit(
@@ -249,42 +184,32 @@ def main(argv=None):
         trp_path = export_trophies(radical, game_dir=game_dir)
         print(f"exported PS Vita trophies: {trp_path}")
         return
-    do_livearea = want_livearea(args)
-    do_trophies = want_trophies(args)
-    args = _strip_flag(_strip_flag(args, "no-livearea"), "no-trophies")
+    args, plan, do_livearea, do_trophies = build_plan(args)
     # vita_target too: the game pack names vita.cg_programs (vita_target 8), which an older Radical's pack loader refuses
     # or, before pack.py knew the key, would not package.
     needs = ("pipeline", "vita_target", "web_builder") if (do_livearea or do_trophies) else ("pipeline", "vita_target")
     radical = locate.radical(needs=needs, exe=False)
+    if not plan.stages:
+        sys.exit(subprocess.run(command(radical, args)).returncode)
     env = dict(os.environ, T2D_PORT=str(locate.port()))
     record = locate.WORK / "recovered" / "sources.json"
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(locate.sources(), indent=2) + "\n", encoding="utf-8")
     if do_livearea or do_trophies:
-        stages = _stages_in(args)
-        pre_vpk = list(PRE_VPK_STAGES) if not stages else [s for s in stages if s != "vpk"]
+        game_dir = _opt_value(plan.options, "game")
+        pre_vpk = [s for s in plan.stages if s != "vpk"]
         if pre_vpk:
-            base_opts = _strip_stages(args)
-            pre_opts = _strip_opt(_strip_opt(base_opts, "vita-livearea"), "vita-trophy")
-            rc = subprocess.run(command(radical, _insert_before_dd(pre_opts, pre_vpk)), env=env).returncode
+            pre_opts = _strip_opt(_strip_opt(plan.options, "vita-livearea"), "vita-trophy")
+            rc = subprocess.run(command(radical, pre_opts + pre_vpk), env=env).returncode
             if rc != 0:
                 sys.exit(rc)
-            vpk_extra = []
-            if do_livearea:
-                la_dir = export_livearea(radical, game_dir=_opt_value(args, "game"))
-                vpk_extra += ["--vita-livearea", str(la_dir)]
-            if do_trophies:
-                trp_path = export_trophies(radical, game_dir=_opt_value(args, "game"))
-                vpk_extra += ["--vita-trophy", f"{TROPHY_COMM_ID}={trp_path}"]
-            vpk_opts = _strip_opt(base_opts, "rewind-output")
-            vpk_args = vpk_extra + _insert_before_dd(vpk_opts, ["vpk"])
-            sys.exit(subprocess.run(command(radical, vpk_args), env=env).returncode)
+            args = _strip_opt(plan.options, "rewind-output") + ["vpk"]
         vpk_extra = []
         if do_livearea:
-            la_dir = export_livearea(radical, game_dir=_opt_value(args, "game"))
+            la_dir = export_livearea(radical, game_dir=game_dir)
             vpk_extra += ["--vita-livearea", str(la_dir)]
         if do_trophies:
-            trp_path = export_trophies(radical, game_dir=_opt_value(args, "game"))
+            trp_path = export_trophies(radical, game_dir=game_dir)
             vpk_extra += ["--vita-trophy", f"{TROPHY_COMM_ID}={trp_path}"]
         args = vpk_extra + args
     sys.exit(subprocess.run(command(radical, args), env=env).returncode)

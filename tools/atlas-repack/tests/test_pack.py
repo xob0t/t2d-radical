@@ -33,7 +33,7 @@ import frametable  # noqa: E402
 import pack  # noqa: E402
 import port  # noqa: E402
 import programs  # noqa: E402
-import provenance  # noqa: E402
+import t2d_provenance as provenance  # noqa: E402
 
 OUT = pack.WORK / 'tests' / 'atlas-repack'
 S = 512  # synthetic pack side

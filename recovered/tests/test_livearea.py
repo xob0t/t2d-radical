@@ -396,17 +396,23 @@ class T2DWrapperLiveAreaTest(unittest.TestCase):
         self.res_assets, self.table, self.t800_sprite = _make_game_resources_fixture(self.tmp)
 
     def test_want_livearea_defaults_on_for_armv7_vpk(self):
-        self.assertTrue(build.want_livearea(["--arch", "armv7"]))
-        self.assertTrue(build.want_livearea(["--arch=armv7", "vpk"]))
-        self.assertTrue(build.want_livearea(["--arch", "armv7", "package", "vpk"]))
-        self.assertFalse(build.want_livearea(["--arch", "armv7", "link"]))
-        self.assertFalse(build.want_livearea(["--arch", "armv7", "tools", "vpk"]))
-        self.assertFalse(build.want_livearea(["--arch", "armv7", "--no-livearea", "vpk"]))
-        self.assertFalse(build.want_livearea(["--arch", "armv7", "--vita-livearea", "C:/custom", "vpk"]))
-        self.assertFalse(build.want_livearea(["--arch", "armv7", "--help"]))
-        self.assertFalse(build.want_livearea(["--arch", "armv7", "-h"]))
-        self.assertFalse(build.want_livearea(["--arch", "armv7", "--api-version"]))
-        self.assertFalse(build.want_livearea(["--arch", "x64"]))
+        self.assertTrue(build.build_plan(["--arch", "armv7"]).livearea)
+        self.assertTrue(build.build_plan(["--arch=armv7", "vpk"]).livearea)
+        self.assertTrue(build.build_plan(["--arch", "armv7", "package", "vpk"]).livearea)
+        self.assertFalse(build.build_plan(["--arch", "armv7", "link"]).livearea)
+        with self.assertRaisesRegex(SystemExit, "tools stage runs alone"):
+            build.build_plan(["--arch", "armv7", "tools", "vpk"])
+        for tail in (["--", "recover"], ["--schemas", "package", "recover"], ["--schemas", "vpk", "recover"],
+                     ["--arch=x64"], ["--help"]):
+            with self.subTest(tail=tail):
+                plan = build.build_plan(["--arch", "armv7", *tail])
+                self.assertFalse(plan.livearea or plan.trophies)
+        self.assertFalse(build.build_plan(["--arch", "armv7", "--no-livearea", "vpk"]).livearea)
+        self.assertFalse(build.build_plan(["--arch", "armv7", "--vita-livearea", "C:/custom", "vpk"]).livearea)
+        self.assertFalse(build.build_plan(["--arch", "armv7", "--help"]).livearea)
+        self.assertFalse(build.build_plan(["--arch", "armv7", "-h"]).livearea)
+        self.assertFalse(build.build_plan(["--arch", "armv7", "--api-version"]).livearea)
+        self.assertFalse(build.build_plan(["--arch", "x64"]).livearea)
 
     def test_informational_flags_skip_livearea_generation(self):
         for flag in ("--help", "-h", "--api-version"):

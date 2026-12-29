@@ -5,7 +5,7 @@ Covers:
   - `verify` and `dump` (including `--extract`) on synthetic 33-trophy / 13-language TRP archives,
   - `verify` error detection (wrong comm ID, missing SFM, bad PNG size, duplicate icons, missing signature header),
   - `verify_with_psp2pubcmd` handling (not installed, unsigned TROPCONF.SFM allowed, XML `&` note, hard error),
-  - `recovered/build.py` `want_trophies`, `--no-trophies`, `--vita-trophy`, `--export-trophies`,
+  - `recovered/build.py` `build_plan`, `--no-trophies`, `--vita-trophy`, `--export-trophies`,
   - zero double-generation when `scripts/vita/build.py` invokes `recovered/build.py`.
 
 Uses synthetic in-memory images, synthetic SerializedFile texture packs, and mocked subprocesses:
@@ -172,7 +172,7 @@ class T2DTrophiesPyodideAndCliTest(unittest.TestCase):
         """Module-level import of tools/t2d_trophies.py must not import CLI-only packages or locate/subprocess."""
         code = (
             "import sys\n"
-            "for blocked in ('dnfile', 'frametable', 'il', 'provenance', 'programs', 'locate', 'port', 'subprocess'):\n"
+            "for blocked in ('dnfile', 'frametable', 'il', 't2d_provenance', 'programs', 'locate', 'port', 'subprocess'):\n"
             "    sys.modules[blocked] = None\n"
             f"sys.path[:0] = {[str(REPO / 'tools'), str(RADICAL / 'tools' / 'web-builder')]!r}\n"
             "import t2d_trophies\n"
@@ -343,19 +343,20 @@ class RecoveredBuildTrophyWiringTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def test_want_trophies_truth_table(self):
-        self.assertTrue(rec_build.want_trophies(["--arch", "armv7"]))
-        self.assertTrue(rec_build.want_trophies(["--arch=armv7", "vpk"]))
-        self.assertTrue(rec_build.want_trophies(["--arch", "armv7", "package", "vpk"]))
-        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "link"]))
-        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "tools", "vpk"]))
-        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "--no-trophies", "vpk"]))
-        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "--vita-trophy", "TNFR00001_00=C:/t.trp", "vpk"]))
-        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "--vita-trophy=TNFR00001_00=C:/t.trp", "vpk"]))
-        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "--help"]))
-        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "-h"]))
-        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "--api-version"]))
-        self.assertFalse(rec_build.want_trophies(["--arch", "x64"]))
-        self.assertFalse(rec_build.want_trophies([]))
+        self.assertTrue(rec_build.build_plan(["--arch", "armv7"]).trophies)
+        self.assertTrue(rec_build.build_plan(["--arch=armv7", "vpk"]).trophies)
+        self.assertTrue(rec_build.build_plan(["--arch", "armv7", "package", "vpk"]).trophies)
+        self.assertFalse(rec_build.build_plan(["--arch", "armv7", "link"]).trophies)
+        with self.assertRaisesRegex(SystemExit, "tools stage runs alone"):
+            rec_build.build_plan(["--arch", "armv7", "tools", "vpk"])
+        self.assertFalse(rec_build.build_plan(["--arch", "armv7", "--no-trophies", "vpk"]).trophies)
+        self.assertFalse(rec_build.build_plan(["--arch", "armv7", "--vita-trophy", "TNFR00001_00=C:/t.trp", "vpk"]).trophies)
+        self.assertFalse(rec_build.build_plan(["--arch", "armv7", "--vita-trophy=TNFR00001_00=C:/t.trp", "vpk"]).trophies)
+        self.assertFalse(rec_build.build_plan(["--arch", "armv7", "--help"]).trophies)
+        self.assertFalse(rec_build.build_plan(["--arch", "armv7", "-h"]).trophies)
+        self.assertFalse(rec_build.build_plan(["--arch", "armv7", "--api-version"]).trophies)
+        self.assertFalse(rec_build.build_plan(["--arch", "x64"]).trophies)
+        self.assertFalse(rec_build.build_plan([]).trophies)
 
     def test_export_trophies_standalone_flag(self):
         trp_out = self.tmp / "TROPHY.TRP"
@@ -453,11 +454,11 @@ class RecoveredBuildTrophyWiringTest(unittest.TestCase):
                     idx = next(i for i, tok in enumerate(cmd) if str(tok).replace("\\", "/").endswith("recovered/build.py"))
                     rec_args = cmd[idx + 1 :]
                     self.assertFalse(
-                        rec_build.want_trophies(rec_args),
+                        rec_build.build_plan(rec_args).trophies,
                         f"recovered/build.py would double-generate trophies for {rec_args}",
                     )
                     self.assertFalse(
-                        rec_build.want_livearea(rec_args),
+                        rec_build.build_plan(rec_args).livearea,
                         f"recovered/build.py would double-generate LiveArea for {rec_args}",
                     )
 
@@ -468,8 +469,8 @@ class RecoveredBuildTrophyWiringTest(unittest.TestCase):
         self.assertIn("standalone", str(e.exception.code))
 
     def test_stages_after_double_dash_parsed_and_stripped(self):
-        self.assertFalse(rec_build.want_trophies(["--arch", "armv7", "--", "link"]))
-        self.assertTrue(rec_build.want_trophies(["--arch", "armv7", "--", "vpk"]))
+        self.assertFalse(rec_build.build_plan(["--arch", "armv7", "--", "link"]).trophies)
+        self.assertTrue(rec_build.build_plan(["--arch", "armv7", "--", "vpk"]).trophies)
         calls = []
         trp_out = self.tmp / "TROPHY.TRP"
         with mock.patch.object(rec_build.locate, "WORK", self.tmp), \
@@ -480,9 +481,14 @@ class RecoveredBuildTrophyWiringTest(unittest.TestCase):
                 mock.patch.object(rec_build.subprocess, "run",
                                   side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
             with self.assertRaises(SystemExit) as e:
-                rec_build.main(["--arch", "armv7", "--no-livearea", "--", "recover", "vpk"])
+                rec_build.main(["--arch", "armv7", "--no-livearea", "--schemas", "package",
+                                "--preserve-list", "link", "--", "recover", "vpk"])
         self.assertEqual(e.exception.code, 0)
         self.assertEqual(len(calls), 2)
+        for cmd in calls:
+            self.assertEqual(cmd[cmd.index("--schemas") + 1], "package")
+            self.assertEqual(cmd[cmd.index("--preserve-list") + 1], "link")
+            self.assertNotIn("--", cmd)
         self.assertEqual(calls[0].count("recover"), 1)
         self.assertNotIn("vpk", calls[0])
         self.assertEqual(calls[1].count("vpk"), 1)

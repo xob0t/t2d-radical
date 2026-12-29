@@ -21,7 +21,7 @@ Usage: python -I -B tools/atlas-repack/frametable.py --out work/<file>.json [--g
            [--asm <recover stage>/assemblies/Assembly-CSharp.dll]
 
 The default --asm is this repo's work/recovered/rewind/assemblies/Assembly-CSharp.dll, from
-`python -I recovered/build.py recover`. pack.py reads the table the same way (provenance.py).
+`python -I recovered/build.py recover`. pack.py reads the table the same way (t2d_provenance.py).
 """
 
 import argparse
@@ -165,7 +165,7 @@ def read(asm, log=print):
 
 def main():
     import port
-    import provenance
+    import t2d_provenance as provenance
 
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install (read only, after the build identity check)')

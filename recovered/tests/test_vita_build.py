@@ -28,6 +28,11 @@ vita_build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(vita_build)
 
 
+def setUpModule():
+    # Resolve Radical before the build tests intercept subprocess.run (including git).
+    vita_build.locate.radical(exe=False)
+
+
 class Options(unittest.TestCase):
     def refused(self, argv, text):
         with mock.patch.object(vita_build, "build") as b, mock.patch.object(vita_build, "run") as r:
@@ -56,9 +61,31 @@ class Options(unittest.TestCase):
         self.refused(["--input", "x.txt"], "are for --run")
         self.refused(["--clear-saves"], "are for --run")
 
+    def test_parser_isolated_from_atlas_imports(self):
+        locate = vita_build.locate
+        self.addCleanup(locate._pipeline.cache_clear)
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [str(REPO / "tools/atlas-repack"), *sys.path]):
+            for atlas_first in (True, False):
+                locate._pipeline.cache_clear()
+                for name in ("pack", "build", "provenance"):
+                    sys.modules.pop(name, None)
+                if atlas_first:
+                    import pack
+                    sys.modules["build"] = vita_build
+                    sys.modules["provenance"] = object()
+                before = {name: sys.modules.get(name) for name in ("pack", "build", "provenance")}
+                paths = sys.path[:]
+                plan = locate.forwarded_stages(["--arch=armv7", "--schemas", "package", "recover"])
+                self.assertEqual(plan.stages, ["recover"])
+                self.assertEqual(sys.path, paths)
+                for name, module in before.items():
+                    self.assertIs(sys.modules.get(name), module)
+                import pack
+                self.assertEqual(Path(pack.__file__).resolve(), REPO / "tools/atlas-repack/pack.py")
+
     def test_owned_options_not_forwarded(self):
         for rest in (["--arch", "x64"], ["--arch=x64"], ["--ar", "x64"], ["--game", "C:/other"], ["--game=C:/other"],
-                     ["--gam", "x"], ["--vita-jobs", "4", "--arch", "x86"]):
+                     ["--gam", "x"], ["--pack", "x"], ["--wo=x"], ["--vita-jobs", "4", "--arch", "x86"]):
             with self.subTest(rest=rest):
                 self.refused(["vpk", "--", *rest], "are this wrapper's")
         # Options that only start with the same letters are passed on.
@@ -190,6 +217,42 @@ class PackCommand(unittest.TestCase):
         self.assertEqual(calls[0].count("--vita-livearea"), 1)
         self.assertEqual(calls[0][calls[0].index("--vita-livearea") + 1], "C:/custom-la")
         self.assertIn("--vita-trophy", calls[0])
+
+    def test_forwarded_stages_and_help(self):
+        for argv in (["--no-stage", "--", "recover"], ["--no-stage", "--", "--schemas", "package", "recover"],
+                     ["--", "--help"], ["--", "--api-version"]):
+            with self.subTest(argv=argv), mock.patch.object(vita_build.locate, "radical") as loc, \
+                    mock.patch.object(vita_build, "generate_vita_assets") as gen, \
+                    mock.patch.object(vita_build.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+                if argv[-1] == "recover":
+                    vita_build.main(argv)
+                    self.assertFalse(loc.call_args.kwargs["exe"])
+                else:
+                    with self.assertRaises(SystemExit) as result:
+                        vita_build.main(argv)
+                    self.assertEqual(result.exception.code, 0)
+                    loc.assert_not_called()
+                gen.assert_not_called()
+                run.assert_called_once()
+                cmd = run.call_args.args[0]
+                self.assertNotIn("--precompile-shaders", cmd)
+                self.assertEqual(cmd[-1], argv[-1])
+
+    def test_split_preserves_forwarded_option_values(self):
+        with mock.patch.object(vita_build.locate, "radical"), \
+                mock.patch.object(vita_build, "generate_vita_assets", return_value=(None, vita_build.TROPHY_TRP)), \
+                mock.patch.object(vita_build.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            vita_build.main(["--no-stage", "--", "--schemas", "package", "--vita-livearea", "link",
+                             "--", "recover", "vpk"])
+        pre, vpk = [call.args[0] for call in run.call_args_list]
+        for cmd in (pre, vpk):
+            self.assertEqual(cmd[cmd.index("--schemas") + 1], "package")
+            self.assertNotIn("--precompile-shaders", cmd)
+            self.assertNotIn("--", cmd)
+        self.assertEqual(pre[-1], "recover")
+        self.assertNotIn("--vita-livearea", pre)
+        self.assertEqual(vpk[-1], "vpk")
+        self.assertEqual(vpk[vpk.index("--vita-livearea") + 1], "link")
 
     def test_build_always_forwards_dn2cpp(self):
         a = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True, no_texture_pack=False,

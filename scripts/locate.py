@@ -26,6 +26,7 @@ checkout no longer has. Every failure is port_locate.LocateError, a SystemExit w
 import importlib.util
 import os
 import sys
+from functools import cache
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -84,6 +85,34 @@ git_revision, exe_status, radical_api = port_locate.git_revision, port_locate.ex
 def check_api(root, needs):
     """Radical's api.json at root, after checking each API in needs is this repo's version (API)."""
     return port_locate.check_api(root, needs, API)
+
+
+@cache
+def _pipeline(root):
+    # As in Radical's tools/coverage/common.py, keep build.py's bare sibling imports
+    # local to the load. In particular, the atlas tool also imports its own pack.py.
+    spec = importlib.util.spec_from_file_location("recovered_build", root / "tools/recovered/build.py")
+    build = importlib.util.module_from_spec(spec)
+    paths = sys.path[:]
+    missing = object()
+    previous = {name: sys.modules.pop(name, missing) for name in ("pack", "provenance")}
+    try:
+        spec.loader.exec_module(build)
+    finally:
+        sys.path[:] = paths
+        for name, module in previous.items():
+            if module is missing:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+    if not hasattr(build, "forwarded_stages"):
+        sys.exit("Update Radical or set RADICAL_ROOT to a checkout with build.forwarded_stages")
+    return build
+
+
+def forwarded_stages(args):
+    root = LOCATOR.radical(needs=("pipeline", "vita_target"), exe=False)
+    return _pipeline(root).forwarded_stages(args)
 
 
 def port():
