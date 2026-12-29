@@ -174,16 +174,13 @@ class Locate(unittest.TestCase):
         with mock.patch.dict(os.environ, dict(env, T2D_VITA_PORT=str(b)), clear=True), mock.patch("sys.stderr"):
             self.assertEqual(locate.port_env(), (str(b), "T2D_VITA_PORT"))
 
-    def test_pages_deploys_the_pinned_web_base(self):
-        """web/app.js requires the base's cg/ (v0.3.0 on): the Pages workflow deploys the base release
-        web/base-release.txt names, not the newest release, so an older or not-yet-matching base isn't deployed."""
-        tag = (REPO / "web" / "base-release.txt").read_text(encoding="utf-8").strip()
-        self.assertRegex(tag, r"^v[0-9]+\.[0-9]+\.[0-9]+$")
-        self.assertGreaterEqual(tuple(int(x) for x in tag[1:].split(".")), (0, 3, 0))
+    def test_pages_uses_pinned_aot_toolchain(self):
+        """The Pages job must fetch the same toolchain release the browser builder verifies."""
+        pin = json.loads((REPO / "web" / "aot-toolchain.json").read_text(encoding="utf-8"))
         workflow = (REPO / ".github" / "workflows" / "web-builder.yml").read_text(encoding="utf-8")
-        self.assertIn("web/base-release.txt", workflow)
-        self.assertNotIn("[0].tag_name", workflow)
-        self.assertIn("cg/cg-programs.txt", (REPO / "web" / "app.js").read_text(encoding="utf-8"))
+        downloads = [line.split()[:6] for line in workflow.splitlines()
+                     if line.strip().startswith("gh release download ")]
+        self.assertIn(["gh", "release", "download", pin["tag"], "--repo", pin["repo"]], downloads)
 
     def test_stale_exe(self):
         root = self.fake_radical("stale", dict(locate.API))
