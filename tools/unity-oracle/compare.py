@@ -30,8 +30,15 @@ def compare(unity, candidate):
             or "ORACLE complete 3099" not in log or "Exception:" in log):
         raise ValueError("expected a complete English Unity 6000.0.60f1 replay")
     run = candidate / "work/run"
-    if "Application.systemLanguage = English" not in (run / "radical.log").read_text(encoding="utf-8", errors="replace"):
+    radical = (run / "radical.log").read_text(encoding="utf-8", errors="replace")
+    if "Application.systemLanguage = English" not in radical:
         raise ValueError("expected an English gate run")
+    if any(line.startswith(("E ", "F ")) for line in radical.splitlines()):
+        raise ValueError("Radical logged an error or fatal failure")
+    report = (run / "icall-report.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+    if ("Frames completed: 3100" not in report or
+            any(line.startswith(("Application.Quit(", "FAIL ")) for line in report)):
+        raise ValueError("expected a complete Radical run with no quit or failed probes")
     with (run / "frames.tsv").open() as f:
         steps = [(r["frame"], r["fixed_steps"]) for r in csv.DictReader(f, delimiter="\t")]
     if steps != [(r["frame"], r["fixed"]) for r in rows]:

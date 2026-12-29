@@ -9,13 +9,12 @@ import shutil
 import subprocess
 import sys
 import time
-import uuid
 
 HERE = Path(__file__).resolve().parent
 
 
 def key_frames(script):
-    events = []
+    events = set()
     held = {}
     for line in script.splitlines():
         line = line.partition("#")[0].strip()
@@ -36,14 +35,17 @@ def key_frames(script):
             raise ValueError(line)
         if not 0 <= start < stop <= 3100:
             raise ValueError(line)
-        events.extend((i, key) for i in range(start, stop))
+        for i in range(start, stop):
+            if (i, key) in events:
+                raise ValueError(f"overlapping {key} at frame {i}")
+            events.add((i, key))
     if held:
         raise ValueError("unreleased input")
     return sorted(events)
 
 
 def identity(source):
-    new = ("Sandbox" + uuid.uuid4().hex)[:22]
+    new = "T2DOracleLevel1Sandbox"
     for old, replacement in [(b"Bitmap Bureau", b"OracleSandbox"), (b"Terminator 2D: NO FATE", new.encode())]:
         if source.count(old) != 1 or len(old) != len(replacement):
             raise ValueError("unexpected PlayerSettings")
@@ -51,18 +53,46 @@ def identity(source):
     return source, "OracleSandbox\n" + new
 
 
+def output_path(path, port):
+    root = path.resolve()
+    if not any((checkout / "work").resolve() in root.parents for checkout in (HERE.parents[1], port)):
+        raise ValueError("--out must be strictly below work/ in the tool or --port checkout")
+    return root
+
+
+def verify_build(game, work):
+    install = Path(game["install"])
+    hashes = {key: hashlib.sha256((install / game[key]).read_bytes()).hexdigest()
+              for key in ("binary", "metadata")}
+    if not any(all(build[k] == v for k, v in hashes.items()) for build in game["builds"]):
+        raise ValueError("installed binary and metadata do not match a pinned game build")
+    recovered = json.loads((work / "rewind/provenance.json").read_text(encoding="utf-8"))
+    if any(recovered["game"][k] != v for k, v in hashes.items()):
+        raise ValueError("Rewind workspace is for a different game build")
+
+
+def child_env(root):
+    env = {k: v for k, v in os.environ.items() if not k.lower().startswith("steam")}
+    env["TEMP"] = env["TMP"] = str(root / "temp")
+    return env
+
+
 def stage(port, unity, root):
+    work = port / "work/recovered"
+    pack = json.loads((port / "recovered/game-pack.json").read_text(encoding="utf-8"))
+    verify_build(pack["game"], work)
     root.mkdir(parents=True)
     (root / "saves").mkdir()
     (root / "temp").mkdir()
-    os.environ["TEMP"] = os.environ["TMP"] = str(root / "temp")
+    def build(argv, cwd, log):
+        subprocess.run(argv, cwd=cwd, check=True, env=child_env(root), stdout=log, stderr=subprocess.STDOUT,
+                       creationflags=subprocess.CREATE_NO_WINDOW | subprocess.IDLE_PRIORITY_CLASS)
+
     data = root / "Oracle_Data"
     managed = data / "Managed"
     managed.mkdir(parents=True)
-    work = port / "work/recovered"
-    pack = json.loads((port / "recovered/game-pack.json").read_text())
     source = (Path(pack["game"]["install"]) / pack["game"]["metadata"]).parents[2]
-    route = json.loads((port / "gate.json").read_text())["routes"]["level1"]
+    route = json.loads((port / "gate.json").read_text(encoding="utf-8"))["routes"]["level1"]
     if route["frames"] != 3100:
         raise ValueError("unexpected route length")
     (root / "input.sha256").write_text(hashlib.sha256((port / route["input"]).read_bytes()).hexdigest())
@@ -86,32 +116,29 @@ def stage(port, unity, root):
     (data / "globalgamemanagers").write_bytes(settings)
     (data / "app.info").write_bytes(app.encode())
     (data / "boot.config").write_text("job-worker-count=2\ngfx-enable-gfx-jobs=0\n")
-    names = json.loads((source / "ScriptingAssemblies.json").read_text())["names"]
+    names = json.loads((source / "ScriptingAssemblies.json").read_text(encoding="utf-8"))["names"]
     names = [n for n in names if n.startswith("UnityEngine") and (managed / n).is_file()]
     scripts = dict(names=names + ["Assembly-CSharp.dll", "InControl.dll", "Replay.dll"],
                    types=[2] * len(names) + [16] * 3)
     (data / "ScriptingAssemblies.json").write_text(json.dumps(scripts))
     repair = work / "bin/RecoveredRepairs/RecoveredRepairs.exe"
     with (root / "repair.log").open("wb") as log:
-        subprocess.run([repair, "apply", "Assembly-CSharp", work / "rewind/assemblies/Assembly-CSharp.dll",
-                        root / "Assembly-CSharp.dll", port / "recovered/gate.txt", "--rules", "*",
-                        "--rules-except", "InControl_", "--pass", "Platform", "--forbid", "Steamworks",
-                        "--forbid-native", "steam_api"], cwd=root, stdout=log, stderr=subprocess.STDOUT, check=True)
+        build([repair, "apply", "Assembly-CSharp", work / "rewind/assemblies/Assembly-CSharp.dll",
+               root / "Assembly-CSharp.dll", port / "recovered/gate.txt", "--rules", "*",
+               "--rules-except", "InControl_", "--pass", "Platform", "--forbid", "Steamworks",
+               "--forbid-native", "steam_api"], root, log)
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     shutil.copyfile(mono / "gac/Mono.Cecil/0.11.1.0__0738eb9f132ed756/Mono.Cecil.dll", root / "Mono.Cecil.dll")
-    subprocess.run([csc, "/nologo", "/r:Mono.Cecil.dll", HERE / "Stage.cs"], cwd=root, check=True)
-    compile_replay(csc, data)
-    subprocess.run([unity / "MonoBleedingEdge/bin/mono.exe", root / "Stage.exe", root / "Assembly-CSharp.dll", work / "x64-release/input/InControl.dll"],
-                   cwd=data, check=True)
-    for tmp in managed.glob("*.dll.tmp"):
-        tmp.replace(tmp.with_suffix(""))
-
-
-def compile_replay(csc, data):
     refs = ["mscorlib", "System", "System.Core", "netstandard", "UnityEngine.CoreModule",
             "UnityEngine.AudioModule", "UnityEngine.ImageConversionModule", "UnityEngine.InputLegacyModule"]
-    subprocess.run([csc, "/nologo", "/noconfig", "/nostdlib", "/target:library", "/out:Managed/Replay.dll",
-                    *["/r:Managed/" + lib + ".dll" for lib in refs], HERE / "Replay.cs"], cwd=data, check=True)
+    with (root / "stage.log").open("wb") as log:
+        build([csc, "/nologo", "/r:Mono.Cecil.dll", HERE / "Stage.cs"], root, log)
+        build([csc, "/nologo", "/noconfig", "/nostdlib", "/target:library", "/out:Managed/Replay.dll",
+               *["/r:Managed/" + lib + ".dll" for lib in refs], HERE / "Replay.cs"], data, log)
+        build([unity / "MonoBleedingEdge/bin/mono.exe", root / "Stage.exe", root / "Assembly-CSharp.dll",
+               work / "x64-release/input/InControl.dll"], data, log)
+    for tmp in managed.glob("*.dll.tmp"):
+        tmp.replace(tmp.with_suffix(""))
 
 
 def validate(root):
@@ -137,14 +164,14 @@ def run(root, radical):
     argv = [str(root / "Oracle.exe"), "-force-d3d11", "-screen-width", "1920",
                     "-screen-height", "1080", "-screen-fullscreen", "0", "-noaudio", "-logFile",
                     str(root / "unity.log"), "-job-worker-count", "2", "-silent-crashes", "-disable-crash-handler"]
-    env = {k: v for k, v in os.environ.items() if not k.lower().startswith("steam")}
+    env = child_env(root)
     env["ORACLE_RUN"] = str(root)
     with HiddenProcess(argv, str(root), env=env, idle=True) as proc:
         start = time.monotonic()
         while True:
             code = proc.wait(0.5)
             log = root / "unity.log"
-            text = log.read_text(errors="replace") if log.exists() else ""
+            text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
             if "Exception:" in text or "InvalidProgramException" in text:
                 raise RuntimeError("managed failure, see unity.log")
             if code is not None:
@@ -162,8 +189,10 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--radical", type=Path, required=True)
     args = parser.parse_args()
-    if not args.out.resolve().is_relative_to((HERE.parents[1] / "work").resolve()):
-        parser.error("--out must be under this checkout's work directory")
-    stage(args.port.resolve(), args.unity.resolve(), args.out.resolve())
-    run(args.out.resolve(), args.radical.resolve())
-    validate(args.out.resolve())
+    try:
+        out = output_path(args.out, args.port)
+    except ValueError as exc:
+        parser.error(str(exc))
+    stage(args.port.resolve(), args.unity.resolve(), out)
+    run(out, args.radical.resolve())
+    validate(out)

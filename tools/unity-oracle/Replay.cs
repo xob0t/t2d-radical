@@ -15,6 +15,7 @@ public sealed class Replay : MonoBehaviour
     static string Root { get { return Path.GetDirectoryName(Application.dataPath); } }
     // Hold the locale fixed to match the English Radical gate. Keep the host value in the log.
     public static SystemLanguage Language() { return SystemLanguage.English; }
+    public static void IgnoreFlag(bool value) { }
     public static void Resolution(int w, int h, bool fullscreen) { }
     public static string Saves() { return Path.Combine(Root, "saves"); }
     public static string[] Pads() { return new string[0]; }
@@ -25,8 +26,13 @@ public sealed class Replay : MonoBehaviour
     }
     public static void Init()
     {
-        if (Environment.GetEnvironmentVariable("ORACLE_RUN") != Path.GetFullPath(Root) || Application.companyName != "OracleSandbox")
+        if (!string.Equals(Environment.GetEnvironmentVariable("ORACLE_RUN"), Path.GetFullPath(Root),
+                           StringComparison.OrdinalIgnoreCase) ||
+            Application.companyName != "OracleSandbox" || Application.productName != "T2DOracleLevel1Sandbox")
             throw new InvalidOperationException("requires sandboxed player");
+        // This namespace belongs exclusively to the serial level1 oracle.
+        PlayerPrefs.DeleteAll();
+        PlayerPrefs.Save();
         Debug.Log("ORACLE language host=" + Application.systemLanguage + " replay=" + Language());
         Application.runInBackground = true;
         Time.captureFramerate = 60;

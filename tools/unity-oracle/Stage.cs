@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Mono.Cecil;
@@ -6,6 +7,32 @@ using Mono.Cecil.Cil;
 
 class Stage
 {
+    // Each replacement must have exactly the static signature of the Unity call.
+    static readonly Dictionary<string, string> Hooks = new Dictionary<string, string>
+    {
+        { "UnityEngine.Application.get_systemLanguage", "Language" },
+        { "UnityEngine.Application.get_persistentDataPath", "Saves" },
+        { "UnityEngine.Input.GetKey", "Key" },
+        { "UnityEngine.Input.GetJoystickNames", "Pads" },
+        { "UnityEngine.Cursor.set_visible", "IgnoreFlag" },
+        { "UnityEngine.Screen.set_fullScreen", "IgnoreFlag" },
+        { "UnityEngine.Screen.SetResolution", "Resolution" }
+    };
+
+    static void InstallInit(ModuleDefinition module, MethodReference init)
+    {
+        var awake = module.GetType("com.twissgreen.unity.UnityMain").Methods.Single(m => m.Name == "Awake");
+        var code = awake.Body.Instructions;
+        // Keep the original frame-rate setup before Replay.Init. Do not let a branch skip the hook.
+        if (awake.IsStatic || awake.HasParameters || awake.ReturnType.MetadataType != MetadataType.Void ||
+            awake.Body.HasExceptionHandlers || code.Last().OpCode != OpCodes.Ret ||
+            code.Take(code.Count - 1).Any(i => i.OpCode.FlowControl != FlowControl.Next &&
+                                                i.OpCode.FlowControl != FlowControl.Call))
+            throw new Exception("expected straight-line UnityMain.Awake() with one return");
+        var il = awake.Body.GetILProcessor();
+        il.InsertBefore(code.Last(), il.Create(OpCodes.Call, init));
+    }
+
     // Recovered native register merges can assign an integer to an unused reference
     // local. Mono rejects the method before executing it. Keep evaluation of the
     // assigned value and discard it only if the local is never read or addressed.
@@ -35,7 +62,9 @@ class Stage
         var helper = ModuleDefinition.ReadModule("Managed/Replay.dll").GetType("Replay");
         var resolver = new DefaultAssemblyResolver();
         resolver.AddSearchDirectory(Path.GetFullPath("Managed"));
-        var touched = new System.Collections.Generic.HashSet<ModuleDefinition>();
+        var touched = new HashSet<ModuleDefinition>();
+        var missing = new HashSet<string>(Hooks.Keys);
+        bool initialized = false;
         foreach (string input in args)
         {
             var module = ModuleDefinition.ReadModule(input, new ReaderParameters { AssemblyResolver = resolver });
@@ -45,7 +74,10 @@ class Stage
             {
                 string scope = member.DeclaringType.Scope.Name;
                 if (!scope.StartsWith("UnityEngine.") && scope != "mscorlib" && scope != "System") continue;
-                var target = member.Resolve();
+                IMemberDefinition target;
+                try { target = member.Resolve(); }
+                catch (Exception ex) { throw new Exception("Cannot resolve " + member.FullName + " in " + scope, ex); }
+                if (target == null) throw new Exception("Cannot resolve " + member.FullName + " in " + scope);
                 var type = target.DeclaringType;
                 if (type.Module.Name != scope + ".dll") throw new Exception(member.FullName);
                 if (member.Name == "MemberwiseClone") continue;
@@ -62,9 +94,8 @@ class Stage
             Func<string, MethodReference> replay = name => module.ImportReference(helper.Methods.Single(m => m.Name == name));
             if (module.Name == "Assembly-CSharp.dll")
             {
-                var awake = module.GetType("com.twissgreen.unity.UnityMain").Methods.Single(m => m.Name == "Awake");
-                var il = awake.Body.GetILProcessor();
-                il.InsertBefore(awake.Body.Instructions.Last(), il.Create(OpCodes.Call, replay("Init")));
+                InstallInit(module, replay("Init"));
+                initialized = true;
             }
             foreach (var method in module.GetTypes().SelectMany(t => t.Methods))
             {
@@ -86,26 +117,29 @@ class Stage
                 {
                     var call = ins.Operand as MethodReference;
                     if (call == null) continue;
-                    switch (call.DeclaringType.FullName + "." + call.Name)
-                    {
-                        case "UnityEngine.Application.get_systemLanguage": ins.Operand = replay("Language"); break;
-                        case "UnityEngine.Application.get_persistentDataPath": ins.Operand = replay("Saves"); break;
-                        case "UnityEngine.Input.GetKey": ins.Operand = replay("Key"); break;
-                        case "UnityEngine.Input.GetJoystickNames": ins.Operand = replay("Pads"); break;
-                        case "UnityEngine.Cursor.set_visible":
-                        case "UnityEngine.Screen.set_fullScreen": ins.OpCode = OpCodes.Pop; ins.Operand = null; break;
-                        case "UnityEngine.Screen.SetResolution": ins.Operand = replay("Resolution"); break;
-                    }
+                    string key = call.DeclaringType.FullName + "." + call.Name;
+                    string name;
+                    if (!Hooks.TryGetValue(key, out name)) continue;
+                    var replacement = replay(name);
+                    if (ins.OpCode != OpCodes.Call || call.HasThis || replacement.HasThis ||
+                        call.HasGenericParameters || call.IsGenericInstance ||
+                        call.ReturnType.FullName != replacement.ReturnType.FullName ||
+                        !call.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(
+                            replacement.Parameters.Select(p => p.ParameterType.FullName)))
+                        throw new Exception("Unexpected replay call in " + method.FullName + ": " + ins);
+                    ins.Operand = replacement;
+                    missing.Remove(key);
                 }
             }
             module.Write(Path.Combine("Managed", Path.GetFileName(input)));
         }
+        if (!initialized || missing.Count != 0)
+            throw new Exception("Missing replay hooks: " + (initialized ? "" : "UnityMain.Awake ") + string.Join(", ", missing));
         foreach (var module in touched)
         {
             string output = Path.Combine("Managed", module.Name);
             module.Write(output + ".tmp");
             module.Dispose();
-
         }
     }
 }
