@@ -27,7 +27,6 @@ import runpy
 import secrets
 import shutil
 import stat
-import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -105,21 +104,6 @@ WEB_FILES = (
     'index.html', 'favicon.svg', 'favicon-rec.svg', 'app.js', 'worker.js',
     'aot_t2d_worker.js', 'builder.py', 'aot-toolchain.json',
 )
-
-
-def git_version(repo=REPO):
-    try:
-        r = subprocess.run(
-            ['git', '-C', str(repo), 'describe', '--tags', '--always', '--dirty'],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip()
-    except OSError:
-        pass
-    return 'dev'
 
 
 def _copy_file(src, dst):
@@ -443,7 +427,7 @@ def stage_open_base(
     if not scenes_p.is_file():
         raise FileNotFoundError(f'Missing scenes.json: {scenes_p}')
 
-    ver = version if version is not None else git_version(repo)
+    ver = version if version is not None else export_base.port_version(repo)
     radical_sources = export_base._radical_sources_digest(radical_root)
 
     gp_doc = json.loads((repo / 'recovered' / 'game-pack.json').read_text(encoding='utf-8'))
@@ -465,6 +449,7 @@ def stage_open_base(
         TITLE_ID,
         short_title=SHORT_TITLE,
         extended_memory=True,
+        app_ver=export_base.app_version(ver),
     )
     radical_game_txt = export_base.make_packaged_game_txt(
         gp_ns,
@@ -754,7 +739,7 @@ def main():
     ap.add_argument('--aot-toolchain-dir', help='directory containing pinned aot-toolchain-v1 assets')
     ap.add_argument('--t2d-aot-wasm-dir', help='published T2dAotWasm directory containing wwwroot/_framework')
     ap.add_argument('--unity-runtime-dir', help='directory containing Unity 6000.0.60f1 Managed/*.dll')
-    ap.add_argument('--version', help='override version string written to version.txt')
+    ap.add_argument('--version', help='override the release tag for version.txt and Vita APP_VER')
     ap.add_argument('--out', default=str(DEFAULT_OUT), help='site directory for --serve (default work/web-site)')
     ap.add_argument('--serve', nargs='?', const=8080, type=int, metavar='PORT', help='serve site locally')
     a = ap.parse_args()
