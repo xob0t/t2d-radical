@@ -7,7 +7,9 @@ RADICAL_TEST_CALLS_ALLOW. Every case gets coverage/test-calls-allow.txt (T2D's t
 signatures) unless it is about the allowlist: with none, with one that leaves a called method out,
 with a malformed entry or with a missing file, the allowed calls are refused too.
 
+  python -I recovered/build.py
   python -I coverage/harness_cases.py [--game <T2D folder>] [--exe <radical>/build/radical.exe]
+      [--game-assembly <dll> --il2cpp-data <dir>]
 
 The sandbox check itself (paths outside <work>/sandbox, '..' escapes, a sandbox outside --work) is
 covered by `radical.exe --probe testcalls`: a real run always puts its sandbox inside --work, so it
@@ -56,7 +58,7 @@ def main():
     ap.add_argument("--exe", type=Path, default=common.EXE)
     ap.add_argument("--schemas", type=Path, default=common.SCHEMAS)
     ap.add_argument("--out", type=Path, default=common.WORK / "coverage" / "harness-cases")
-    args = ap.parse_args()
+    args = port.parse_coverage_args(ap)
     out = common.fresh_dir(args.out)
     ok = True
     for name, (text, allow) in CASES.items():
@@ -67,7 +69,8 @@ def main():
         if allow is not None:
             extra["RADICAL_TEST_CALLS_ALLOW"] = allow
         rc = common.run_radical(args.exe.resolve(), args.game, work, args.schemas.resolve(), 40,
-                                common.child_env(**extra), steam_appid=port.STEAM_APP_ID)
+                                common.child_env(**extra), game_assembly=args.game_assembly,
+                                il2cpp_data=args.il2cpp_data)
         log = (work / "run" / "radical.log").read_text(errors="replace") if (work / "run" / "radical.log").exists() else ""
         why = next((ln[2:].strip() for ln in log.splitlines() if ln.startswith("E test-calls")), "")
         saved = any((work / "sandbox").rglob("Terminator_SaveStats.dat"))

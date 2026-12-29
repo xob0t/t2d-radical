@@ -6,7 +6,7 @@ Measured on 2026-11-29 from Radical's main at e5ffd81; the Steam removal (below)
 
 ## Steam
 
-The recovered builds don't use Steam. On every target, PC and the Vita, the repair stage's platform pass (below) takes every Steamworks call out of the game's code. The game then starts without Steam and never loads `steam_api64.dll`, and Steamworks.dll isn't built. The shipped `GameAssembly.dll` still calls the real Steam (pass `--steam-appid 1718460` to `radical.exe` if needed), and serves only as the reference.
+The recovered builds don't use Steam. On every target, PC and the Vita, the repair stage's platform pass (below) takes every Steamworks call out of the game's code. The game then starts without Steam and never loads `steam_api64.dll`, and Steamworks.dll isn't built. The shipped `GameAssembly.dll` can relaunch Steam. Use the recovered build for unattended runs.
 
 Radical is store-agnostic and does not check `steam_api64.dll` or any store API. Before reading the game, Radical's `build.py` recover stage runs the build identity check:
 - `GameAssembly.dll` and `global-metadata.dat` must match one of the pack's `game.builds` by SHA-256 (currently Steam build 24040403; additional store builds such as GOG can be listed in `game.builds`).
@@ -63,8 +63,6 @@ python -I -m unittest discover -s recovered/tests                   # the platfo
 RADICAL_WINDOW=hidden RADICAL_AUDIO=null RADICAL_FIXED_DT=1 <radical>/build/radical.exe --game "<T2D folder>" --frames 600 \
     --schemas <radical>/work/typetrees --work work/runs/title \
     --game-assembly work/recovered-build/x64/GameAssembly.dll --il2cpp-data work/recovered-build/x64/Data/il2cpp_data
-python -I <radical>/tools/recovered/compare.py run --work work --game "<T2D folder>" --name level1 --frames 3100 \
-    --input-script scripts/input/t2d-level1-pause.txt
 ```
 
 T2D's settings for il2cpp are Radical's defaults: null and bounds checks on, incremental GC at 3 ms; `--config Master` is ReleasePlus, T2D's. The game itself was built with MSVC 14.50, which the port has in `tools/external/msvc-14.50`; for behaviour the installed 14.44 is close enough. The port's `build_sigtest.py` `replay_msvc.py` can relink with 14.50 if a byte-level match is ever needed. The linked set holds 41 assemblies: the set the game ships minus `UnityEngine.dll`, `__Generated.dll` and `Steamworks.dll`. `--rewind-output` takes only an earlier recover stage's output with its provenance record (Radical's `docs/recovered.md`), after the ownership check on the install, and copies only Assembly-CSharp, InControl and the assemblies they reference, 15 of Rewind's 44. The port's own `work/recover/assemblies` has no such record, so it is refused: nothing in it says which build it came from. Rewind takes about 30 s here, so a fresh recover is the way.
