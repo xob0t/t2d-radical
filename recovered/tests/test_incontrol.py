@@ -310,7 +310,7 @@ class SavedBindings(unittest.TestCase):
         cls.dir = fresh("incontrol")
         p.root = cls.dir  # build_replacement logs to <root>/InControl-build.log
         cls.dll = cls.dir / "InControl.dll"
-        build.build_replacement(p, pk.assembly("InControl"), cls.dll)
+        build.build_replacement(p, pk.assembly("InControl"), cls.dll, selected={"InControl"}, produced={})
         (cls.dir / "CoreStub.cs").write_text(UNITY_CORE_STUB, encoding="utf-8")
         (cls.dir / "InputStub.cs").write_text(UNITY_INPUT_STUB, encoding="utf-8")
         r = subprocess.run([str(CSC), "-nologo", "-target:library", f"-out:{cls.dir / 'UnityEngine.CoreModule.dll'}", str(cls.dir / "CoreStub.cs")], capture_output=True, text=True)
