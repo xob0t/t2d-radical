@@ -1,5 +1,5 @@
 # Tests the T2D browser VPK builder (zero-encryption, 100% open-source browser AOT) and publishes
-# the GitHub Pages site automatically from open-source inputs on push to main.
+# the GitHub Pages site from open-source inputs on main and published releases.
 name: Web builder
 
 on:
@@ -16,6 +16,8 @@ on:
             'recovered/cg/**', 'recovered/incontrol/**', 'recovered/passes/**', 'recovered/rules/**',
             'recovered/game-pack.json', 'recovered/gate.txt',
             'recovered/tests/test_web_builder.py', '.github/workflows/web-builder.yml']
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -29,12 +31,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: t2d-radical
+          fetch-depth: 0
 
       - name: Checkout radical (pinned)
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
-          ref: 91f2a517e882b804e90033528bc28cfb2fe7ca99
+          ref: b1c1615ecb08a8125391c02b0c9294ed1fb0b0e3
           path: radical
 
       - name: Checkout pinned dn2cpp + apply Radical patch
@@ -175,9 +178,12 @@ jobs:
           path: site
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'release' ||
+      github.event_name == 'workflow_dispatch'
     needs: build
     permissions:
       pages: write
       id-token: write
-    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@91f2a517e882b804e90033528bc28cfb2fe7ca99
+    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@b1c1615ecb08a8125391c02b0c9294ed1fb0b0e3
