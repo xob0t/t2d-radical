@@ -9,6 +9,7 @@ with a malformed entry or with a missing file, the allowed calls are refused too
 
   python -I recovered/build.py
   python -I coverage/harness_cases.py [--game <T2D folder>] [--exe <radical>/build/radical.exe]
+      [--game-assembly <dll> --il2cpp-data <dir>]
 
 The sandbox check itself (paths outside <work>/sandbox, '..' escapes, a sandbox outside --work) is
 covered by `radical.exe --probe testcalls`: a real run always puts its sandbox inside --work, so it

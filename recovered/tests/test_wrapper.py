@@ -270,10 +270,12 @@ class OfflineCoverage(unittest.TestCase):
     def package(self, work):
         package = work / "recovered-build" / "x64"
         data = package / "Data" / "il2cpp_data"
-        data.mkdir(parents=True)
+        (data / "Metadata").mkdir(parents=True)
+        (data / "Metadata" / "global-metadata.dat").touch()
+        (package / "radical-manifest.txt").touch()
         dll = package / "GameAssembly.dll"
         dll.touch()
-        return dll, data
+        return dll.resolve(), data.resolve()
 
     def test_offline_runs(self):
         for script, command in [("run_levels", ["make-save"]), ("save_test", [])]:
@@ -296,7 +298,9 @@ class OfflineCoverage(unittest.TestCase):
     def test_missing_or_partial_package_refused_before_reset(self):
         mod, seen = self.load_with_stub_common("coverage/run_levels.py", "t2d_cov_missing")
         root = fresh("missing")
-        for extra in [[], ["--game-assembly", "test.dll"], ["--il2cpp-data", "data"]]:
+        dll, data = self.package(root / "custom")
+        for extra in [[], ["--game-assembly", "test.dll"], ["--il2cpp-data", "data"],
+                      ["--game-assembly", str(dll), "--il2cpp-data", str(data.parent)]]:
             with self.subTest(extra=extra), mock.patch.object(mod.port, "WORK", root), \
                     mock.patch.object(sys, "argv", ["run_levels", "make-save", *extra]), \
                     mock.patch.object(mod.common, "fresh_dir") as reset, mock.patch("sys.stderr"), \

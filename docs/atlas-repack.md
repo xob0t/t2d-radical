@@ -108,12 +108,15 @@ Smaller pages fold more of a 4096 pack onto each torus, so frames of one scene s
 
 ## Pointing Radical at it
 
+Use the [offline x64 package](../README.md#pc-offline-build).
+
 ```
 RADICAL_WINDOW=hidden RADICAL_AUDIO=null <radical>/build/radical.exe --game "<T2D folder>" --frames N \
+    --game-assembly work/recovered-build/x64/GameAssembly.dll --il2cpp-data work/recovered-build/x64/Data/il2cpp_data \
     --texture-pack <this repo>/work/texture-pack/rgba4444/manifest.bin [--texture-budget <MiB>]
 ```
 
-`RADICAL_TEXTURE_PACK` and `RADICAL_TEXTURE_BUDGET` do the same, for tools that pass the environment on. Radical's draw check runs the whole pack: `radical.exe --game "<T2D>" --probe texture-pack --texture-pack <manifest>`. For Vita3K, `bash <radical>/tools/texture-pack/stage.sh <manifest>` copies what the engine probe's `texture-pack` step needs, and asks the probe for it. The game itself on the Vita gets the whole pack from `scripts/vita/stage_data.py`, which `scripts/vita/build.py` runs (docs/vita.md).
+`RADICAL_TEXTURE_PACK` and `RADICAL_TEXTURE_BUDGET` do the same, for tools that pass the environment on. Radical's draw check runs the whole pack: add `--probe texture-pack` to the command above. For Vita3K, `bash <radical>/tools/texture-pack/stage.sh <manifest>` copies what the engine probe's `texture-pack` step needs, and asks the probe for it. The game itself on the Vita gets the whole pack from `scripts/vita/stage_data.py`, which `scripts/vita/build.py` runs (docs/vita.md).
 
 ## Memory per level
 

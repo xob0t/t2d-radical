@@ -41,7 +41,7 @@ KNOWN_BUILDS = {
 def parse_coverage_args(parser):
     """PC coverage uses the offline build. Reject incomplete overrides before resetting any sandbox."""
     parser.add_argument('--game-assembly', type=Path, help='recovered DLL (default: work/recovered-build/x64/GameAssembly.dll)')
-    parser.add_argument('--il2cpp-data', type=Path, help='il2cpp_data folder built with --game-assembly')
+    parser.add_argument('--il2cpp-data', type=Path, help='matching data (default: work/recovered-build/x64/Data/il2cpp_data)')
     args = parser.parse_args()
     if (args.game_assembly is None) != (args.il2cpp_data is None):
         parser.error('--game-assembly and --il2cpp-data go together')
@@ -50,8 +50,10 @@ def parse_coverage_args(parser):
     package = WORK / 'recovered-build' / 'x64'
     args.game_assembly = (args.game_assembly or package / 'GameAssembly.dll').resolve()
     args.il2cpp_data = (args.il2cpp_data or package / 'Data' / 'il2cpp_data').resolve()
-    if not args.game_assembly.is_file() or not args.il2cpp_data.is_dir():
-        parser.error(f'expected {args.game_assembly} and {args.il2cpp_data}. Run python -I recovered/build.py first.')
+    for path in (args.game_assembly, args.game_assembly.parent / 'radical-manifest.txt',
+                 args.il2cpp_data / 'Metadata' / 'global-metadata.dat'):
+        if not path.is_file():
+            parser.error(f'missing {path}. Run python -I recovered/build.py first.')
     return args
 
 
