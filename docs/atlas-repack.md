@@ -10,7 +10,7 @@ The T2D Vita port (`t2d-no-fate-vita`, MIT) solved this by repacking every frame
 |---|---|
 | `tools/atlas-repack/pack.py` | The build step: frame table, packs, torus pages, pass declarations, page groups, manifest, read-back check. Adapted from the port's `tools/downgrade/atlas/repack.py`. |
 | `tools/atlas-repack/programs.py` | The shader passes T2D declares to Radical, and the check that the install's programs are the ones the declarations were written for. |
-| `tools/atlas-repack/provenance.py` | The frame table's input: the Rewind output Radical's recover stage wrote for the checked build, by its provenance record. |
+| `tools/atlas-repack/t2d_provenance.py` | The frame table's input: the Rewind output Radical's recover stage wrote for the checked build, by its provenance record. |
 | `tools/atlas-repack/frametable.py`, `il.py`, `packs.py` | The port's frame-table reader (the IL of Rewind's `Assembly-CSharp.dll`) and its pack reader (`resources.assets`), copied with credit. |
 | `tools/atlas-repack/levels.py` | Texture memory per level, from a run's `report.json`. |
 | `tools/atlas-repack/tests/test_pack.py` | Encodings, torus placement and borders, the manifest round trip, the check, the provenance binding and the guards, on synthetic packs. |

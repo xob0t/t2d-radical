@@ -263,7 +263,7 @@ class WebBuilderTests(unittest.TestCase):
         """Reproduces Pyodide's package environment (no dnfile, no frametable/il/provenance/programs)."""
         code = (
             'import sys\n'
-            'for blocked in ("dnfile", "frametable", "il", "provenance", "programs"):\n'
+            'for blocked in ("dnfile", "frametable", "il", "t2d_provenance", "programs"):\n'
             '    sys.modules[blocked] = None\n'
             f'sys.path[:0] = {[str(REPO / "web"), str(REPO / "tools"), str(REPO / "tools" / "atlas-repack"), str(RADICAL / "tools" / "texture-pack"), str(RADICAL / "tools" / "web-builder")]!r}\n'
             'import builder, t2d_livearea, t2d_trophies, trp\n'

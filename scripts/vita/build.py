@@ -74,13 +74,12 @@ import locate  # noqa: E402
 
 # The Vita's AOT backend: dn2cpp, its only one since Radical's vita_target 9 (libil2cpp's Vita track is retired).
 BACKEND = "dn2cpp"
-RECOVERED_PRE_VPK_STAGES = ("recover", "repair", "link", "il2cpp", "package")  # "il2cpp" runs dn2cpp under dn2cpp
 VPK = locate.WORK / "recovered-build" / "armv7-dn2cpp" / "vpk" / "radical_vita_game.vpk"
 TEXTURE_PACK = locate.WORK / "texture-pack" / "rgba4444" / "manifest.bin"  # tools/atlas-repack/pack.py's default
 LIVEAREA_DIR = locate.WORK / "livearea"
 TROPHY_TRP = locate.WORK / "trophies" / "TROPHY.TRP"
 TROPHY_COMM_ID = "TNFR00001_00"
-OWNED = ("arch", "game", "backend", "no-livearea", "no-trophies", "export-trophies")  # this wrapper's options: never forwarded
+OWNED = ("arch", "game", "backend", "pack", "work", "no-livearea", "no-trophies", "export-trophies")
 _TRP_MAGIC = b"\xdc\xa2\x4d\x00"
 
 
@@ -147,7 +146,7 @@ def _strip_flag(args, name):
     return out
 
 
-def shader_mode(a, rest):
+def shader_mode(a, rest, *, package_running=True):
     """Resolves the Vita shader preparation mode for `a` and `rest`.
 
     Returns one of:
@@ -167,7 +166,7 @@ def shader_mode(a, rest):
             "Choose at most one of --precompile-shaders, --first-launch-shaders, "
             "--vita-shader-cache, or --no-shaders."
         )
-    if chosen and a.stages and "package" not in a.stages:
+    if chosen and not package_running:
         raise ValueError("Shader options require the package stage. Use package vpk to change shaders.")
     if release:
         if has_precomp or has_cache:
@@ -271,7 +270,7 @@ def generate_vita_assets(radical, game_dir, *, want_livearea=True, want_trophies
     import frametable
     import packs as packs_mod
     import port as port_mod
-    import provenance
+    import t2d_provenance as provenance
     import t2d_livearea
     import t2d_trophies
 
@@ -313,13 +312,19 @@ def generate_vita_assets(radical, game_dir, *, want_livearea=True, want_trophies
 def build(a, rest):
     # Radical's armv7 target (its docs/vita-game.md), and a host that reads the pack's manifest format.
     # Only building the texture pack invokes PC radical.exe (--probe programs); Vita-only builds don't need it.
+    game = ["--game", a.game] if a.game else []
+    base_cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), *game]
+    forwarded = list(a.stages) + _strip_flag(rest, "no-shaders")
+    target = ["--arch", "armv7", "--backend", BACKEND]
+    plan = locate.forwarded_stages(target + forwarded)
+    package_running = "package" in plan.stages
+    vpk_running = "vpk" in plan.stages
+    if not plan.stages:
+        sys.exit(subprocess.run(base_cmd + target + forwarded).returncode)
     try:
-        mode = shader_mode(a, rest)
+        mode = shader_mode(a, rest, package_running=package_running)
     except ValueError as err:
         sys.exit(str(err))
-    rest = _strip_flag(rest, "no-shaders")
-    package_running = (not a.stages) or ("package" in a.stages)
-    vpk_running = (not a.stages) or ("vpk" in a.stages)
     want_livearea = vpk_running and not getattr(a, "no_livearea", False) and not _has_opt(rest, "vita-livearea")
     want_trophies = vpk_running and not getattr(a, "no_trophies", False) and not _has_opt(rest, "vita-trophy")
 
@@ -337,15 +342,12 @@ def build(a, rest):
         needs.append("web_builder")
     radical = locate.radical(needs=tuple(needs),
                              exe=not a.no_stage and not a.no_texture_pack)
-    game = ["--game", a.game] if a.game else []
-    base_cmd = [sys.executable, "-I", str(REPO / "recovered" / "build.py"), "--arch", "armv7", "--backend", BACKEND]
-    base_cmd += game
 
     if want_livearea or want_trophies:
-        pre_vpk = list(RECOVERED_PRE_VPK_STAGES) if not a.stages else [s for s in a.stages if s != "vpk"]
+        pre_vpk = [s for s in plan.stages if s != "vpk"]
         if pre_vpk:
-            pre_rest = _strip_opt(_strip_opt(rest, "vita-livearea"), "vita-trophy")
-            rc = subprocess.run(base_cmd + shader_opts + pre_vpk + pre_rest).returncode
+            pre_opts = _strip_opt(_strip_opt(plan.options, "vita-livearea"), "vita-trophy")
+            rc = subprocess.run(base_cmd + shader_opts + pre_opts + pre_vpk).returncode
             if rc != 0:
                 sys.exit(rc)
         livearea_dir, trophy_trp = generate_vita_assets(
@@ -360,12 +362,13 @@ def build(a, rest):
             vpk_extra += ["--vita-trophy", f"{TROPHY_COMM_ID}={trophy_trp}"]
         elif getattr(a, "no_trophies", False) and not _has_opt(rest, "vita-trophy"):
             vpk_extra += ["--no-trophies"]
-        vpk_rest = rest
+        vpk_args = target + forwarded
         if pre_vpk:
-            vpk_rest = _strip_opt(vpk_rest, "rewind-output")
+            vpk_rest = _strip_opt(plan.options, "rewind-output")
             vpk_rest = _strip_flag(_strip_flag(_strip_opt(vpk_rest, "vita-shader-cache"),
                                                "precompile-shaders"), "first-launch-shaders")
-        rc = subprocess.run(base_cmd + ["vpk"] + vpk_rest + vpk_extra).returncode
+            vpk_args = vpk_rest + ["vpk"]
+        rc = subprocess.run(base_cmd + vpk_extra + vpk_args).returncode
         if rc != 0:
             sys.exit(rc)
     else:
@@ -374,7 +377,7 @@ def build(a, rest):
             extra.append("--no-livearea")
         if getattr(a, "no_trophies", False) and not _has_opt(rest, "vita-trophy"):
             extra.append("--no-trophies")
-        cmd = base_cmd + extra + list(a.stages) + rest
+        cmd = base_cmd + target + extra + forwarded
         rc = subprocess.run(cmd).returncode
         if rc != 0:
             sys.exit(rc)
@@ -532,7 +535,7 @@ def main(argv=None):
                  "retired the libil2cpp Vita track)")
     bad = owned(rest)
     if bad:
-        sys.exit(f"{', '.join(bad)}: --arch, --game and --backend are this wrapper's (armv7; give them before --)")
+        sys.exit(f"{', '.join(bad)}: these are this wrapper's options or reserved by recovered/build.py")
     if a.run:
         if (a.stages or rest or a.no_stage or a.no_texture_pack or a.no_livearea or a.no_trophies
                 or a.precompile_shaders or a.first_launch_shaders or a.vita_shader_cache or a.no_shaders or a.release):

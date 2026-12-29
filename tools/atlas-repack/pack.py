@@ -42,7 +42,7 @@ docs/textures.md there). What changed for Radical:
     change neither the pages nor the container's layout (docs/vita.md, "Scene cuts").
   - The game's files are read only after the build identity check (tools/port.py: GameAssembly.dll and
     global-metadata.dat match a known build by SHA-256). The frame table is read only from the
-    Rewind output Radical's recover stage wrote for that build, by its provenance record (provenance.py).
+    Rewind output Radical's recover stage wrote for that build, by its provenance record (t2d_provenance.py).
 
 After writing, every rect and its border is read back through the manifest and the written pages (LZ4 pages
 decoded, to exactly the page's size), as a torus, and compared with its pack (rounded to 4 bits per channel for RGBA
@@ -745,7 +745,7 @@ def main():
     import frametable
     import packs as packs_mod
     import programs as programs_mod
-    import provenance
+    import t2d_provenance as provenance
 
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--game', default=str(port.DEFAULT_GAME), help='T2D install (read only, after the build identity check)')

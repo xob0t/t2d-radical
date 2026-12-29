@@ -86,6 +86,14 @@ def check_api(root, needs):
     return port_locate.check_api(root, needs, API)
 
 
+def forwarded_stages(args):
+    radical_tools("recovered", exe=False, needs=("vita_target",))
+    import build
+    if not hasattr(build, "forwarded_stages"):
+        sys.exit("Update Radical or set RADICAL_ROOT to a checkout with build.forwarded_stages")
+    return build.forwarded_stages(args)
+
+
 def port():
     """The T2D Vita port's checkout (t2d-no-fate-vita)."""
     return LOCATOR.checkout(T2D_PORT.name)
