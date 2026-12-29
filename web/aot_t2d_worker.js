@@ -63,8 +63,9 @@ async function loadToolchain(baseFolder, filesMap, aotSpec) {
 
   const signaturesBytes = sourcesMap.get('signatures/unity-6000.0.60f1-windows-x64.sig');
   const gateBytes = sourcesMap.get('gate.txt');
-  if (!signaturesBytes || !gateBytes) {
-    throw new Error('aot/sources.tar.gz is missing signatures or gate.txt');
+  const stepsBytes = sourcesMap.get('steps.json');
+  if (!signaturesBytes || !gateBytes || !stepsBytes) {
+    throw new Error('aot/sources.tar.gz is missing signatures, steps.json or gate.txt');
   }
   const incontrolSources = [];
   for (const [k, v] of sourcesMap.entries()) {
@@ -77,6 +78,7 @@ async function loadToolchain(baseFolder, filesMap, aotSpec) {
 
   return {
     signaturesBytes,
+    stepsBytes,
     gateBytes,
     incontrolSources,
     unity6000Dlls,
@@ -144,6 +146,7 @@ bindWorkerApi({
       bclDlls: tc.bclDlls,
       incontrolSources: tc.incontrolSources,
       gateBytes: tc.gateBytes,
+      stepsBytes: tc.stepsBytes,
       persistentCallsBytes: persistentCalls ? new Uint8Array(persistentCalls) : null,
       engineClassesBytes: engineClasses ? new Uint8Array(engineClasses) : null,
     });

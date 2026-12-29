@@ -30,7 +30,6 @@ import stat
 import sys
 import tarfile
 from pathlib import Path
-from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
 
@@ -291,7 +290,7 @@ def _make_deterministic_tar_gz(entries: list[tuple[str, bytes]]) -> bytes:
     return buf.getvalue()
 
 
-def pack_t2d_aot_sources(repo: Path, signatures_path: Path) -> bytes:
+def pack_t2d_aot_sources(repo: Path, signatures_path: Path, steps) -> bytes:
     """Packs open-source T2D AOT inputs (Rewind signature library, InControl C# sources, gate.txt)."""
     sig = Path(signatures_path)
     if not sig.is_file():
@@ -301,6 +300,7 @@ def pack_t2d_aot_sources(repo: Path, signatures_path: Path) -> bytes:
     if not gate_path.is_file():
         raise FileNotFoundError(f'Missing gate.txt: {gate_path}')
     entries.append(('gate.txt', gate_path.read_bytes()))
+    entries.append(('steps.json', json.dumps(steps).encode()))
     ic_dir = Path(repo) / 'recovered' / 'incontrol'
     ic_files = sorted(ic_dir.glob('*.cs'))
     if not ic_files:
@@ -403,6 +403,7 @@ def stage_open_base(
     schemas_dir,
     scenes_path,
     signatures_path,
+    vita_port_dir,
     version=None,
     repo=REPO,
     pin_path=None,
@@ -430,20 +431,7 @@ def stage_open_base(
     ver = version if version is not None else export_base.port_version(repo)
     radical_sources = export_base._radical_sources_digest(radical_root)
 
-    gp_doc = json.loads((repo / 'recovered' / 'game-pack.json').read_text(encoding='utf-8'))
-    vita_cfg = gp_doc['vita']
-    gp_ns = SimpleNamespace(
-        name=gp_doc['name'],
-        vita=SimpleNamespace(
-            title_id=vita_cfg['title_id'],
-            title=vita_cfg['title'],
-            short_title=vita_cfg.get('short_title'),
-            platform=vita_cfg['platform'],
-            cg_programs=vita_cfg.get('cg_programs'),
-            env=vita_cfg.get('env'),
-        ),
-    )
-
+    game_pack = export_base.pack_mod.load(repo / 'recovered', env=dict(os.environ, T2D_PORT=str(vita_port_dir)))
     param_sfo = export_base.make_param_sfo(
         TITLE,
         TITLE_ID,
@@ -452,13 +440,13 @@ def stage_open_base(
         app_ver=export_base.app_version(ver),
     )
     radical_game_txt = export_base.make_packaged_game_txt(
-        gp_ns,
+        game_pack,
         layout='app0',
         texture_pack_rel=TEXTURE_PACK_REL,
     )
     passes_doc = make_open_passes_doc(radical_sources, BUILD_NAME)
     builtin_cg_doc = export_builtin_cg.extract_builtin_cg(radical_root)
-    sources_gz = pack_t2d_aot_sources(repo, Path(signatures_path))
+    sources_gz = pack_t2d_aot_sources(repo, Path(signatures_path), export_base.il2cpp_steps(game_pack))
     unity_gz = pack_unity_6000_bundle(Path(unity_runtime_dir), expected_digests=unity_module_digests)
 
     base.parent.mkdir(parents=True, exist_ok=True)
@@ -793,6 +781,7 @@ def main():
             schemas_dir=schemas,
             scenes_path=scenes,
             signatures_path=sigs,
+            vita_port_dir=vita_port_dir,
             version=a.version,
         )
         print(
