@@ -51,6 +51,7 @@ The audio fixes shipped in v0.4.0. Earlier builds could stutter in busy scenes. 
 [Radical](https://github.com/xob0t/radical) is the generic Unity-compatible engine: it loads a game's shipped Unity data and runs its code without knowing anything about a specific game. This repo holds everything specific to T2D:
 
 - `web/`, `tools/web-aot/`, and `scripts/vita/stage_web.py`: the [browser VPK builder](https://xob0t.github.io/t2d-radical/) (`.NET 11` Browser WASM + `llvm.wasm` browser AOT + Pyodide Web Worker + streaming ZIP over the File System Access API), plus the open-source staging tool (`--assemble-site` / `--stage-open-base` / `--verify-base`) run by GitHub Pages CI.
+- [`gate.json`](gate.json) defines T2D's Level 1 route and runtime settings for Radical's regression gate. Pass `--games t2d` to Radical's `tools/gate/gate.py` to use the manifest from the selected port commit.
 - `recovered/`: T2D's game pack for Radical's recovered-IL pipeline (`game-pack.json`):
   - the repair rules (`rules/`) and compile gate (`gate.txt`) for T2D's Rewind-recovered IL;
   - the IL passes (`passes/`): `Platform.cs` (strips Steamworks and adapts PC-only menu toggles on Vita), `ScenePreload.cs` (names scene texture groups ahead of cuts), `AtlasFastLoad.cs` (adopts atlas `TextAsset`s via `Radical.TexturePack.LoadImage`), and `SpriteBatch.cs` (routes sprite draws through `Radical.QuadBatch`);
