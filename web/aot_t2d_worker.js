@@ -11,8 +11,8 @@
 
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { verifyArtifactBytes } from './aot_tar.js';
-import { compileTranslated, unpackToolArchive } from './browser_compile.js';
-import { loadT2dAotWasm } from './t2d_aot_wasm.mjs?v=8';
+import { compileTranslated, unpackToolArchive } from './browser_compile.js?v=9';
+import { loadT2dAotWasm } from './t2d_aot_wasm.mjs?v=9';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -122,7 +122,7 @@ bindWorkerApi({
       verifyResource: verifyFrameworkResource,
       frameworkJsNames,
       onStdout: (line) => {
-        if (line && (line.startsWith('[') || line.startsWith('pass ') || line.startsWith('dn2cpp: ') || line.startsWith('InControl:'))) {
+        if (line && (line.startsWith('[') || line.startsWith('ERROR') || line.startsWith('pass ') || line.startsWith('dn2cpp: ') || line.startsWith('InControl:'))) {
           log(`aot: ${line}`);
         }
         if (line.startsWith('[1/5]')) progress(0.14, 'Decompiling GameAssembly.dll (Rewind)');

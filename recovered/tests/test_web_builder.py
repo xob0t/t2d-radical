@@ -597,6 +597,12 @@ class WebBuilderTests(unittest.TestCase):
             self.assertTrue((site / rel).is_file(), f'missing staged file: {rel}')
         self.assertFalse((site / 'web' / 'base-release.txt').exists())
 
+        # A cached v8 worker cannot provide steps.json to the new managed entry point.
+        for parent, child in (('index.html', 'app.js'), ('app.js', 'worker.js'),
+                              ('app.js', 'aot_t2d_worker.js'), ('aot_t2d_worker.js', 't2d_aot_wasm.mjs'),
+                              ('aot_t2d_worker.js', 'browser_compile.js')):
+            self.assertIn(child + '?v=9', (site / 'web' / parent).read_text(encoding='utf-8'))
+
         # Verify web/py/packages.zip and files.json contain pure-Python UnityPy & tpk_ar without native binaries.
         py_files_doc = json.loads((site / 'web' / 'py' / 'files.json').read_text(encoding='utf-8'))
         self.assertEqual([e['path'] for e in py_files_doc['files']], ['packages.zip'])
