@@ -138,30 +138,30 @@ class Manifest(unittest.TestCase):
         (self.src / "a.bin").write_bytes(b"alpha")
         (self.src / "sub" / "b.bin").write_bytes(b"beta")
         self.files = [(self.src / "a.bin", "a.bin"), (self.src / "sub" / "b.bin", "sub/b.bin")]
-        self.m = stage.manifest(self.files)
+        self.m = stage.staging.manifest(self.files)
 
     def copy(self):
         d = fresh("copy")
         for f, name in self.files:
             (d / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(f, d / name)
-        (d / stage.MANIFEST).write_text(json.dumps(self.m), encoding="utf-8")
+        (d / stage.staging.MANIFEST).write_text(json.dumps(self.m), encoding="utf-8")
         return d
 
     def verify(self, d):
-        return subprocess.run([sys.executable, "-I", "-c", stage.VERIFY, str(d)], capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-I", "-c", stage.staging.VERIFY, str(d)], capture_output=True, text=True)
 
     def test_manifest(self):
         self.assertEqual([e["name"] for e in self.m["files"]], ["a.bin", "sub/b.bin"])
         self.assertEqual(self.m["files"][0]["size"], 5)
-        other = stage.manifest([(self.src / "a.bin", "a.bin")])
+        other = stage.staging.manifest([(self.src / "a.bin", "a.bin")])
         self.assertNotEqual(other["digest"], self.m["digest"])
 
     def test_verify_exact_copy(self):
         d = self.copy()
         r = self.verify(d)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual((d / stage.RECORD).read_text().strip(), self.m["digest"])
+        self.assertEqual((d / stage.staging.RECORD).read_text().strip(), self.m["digest"])
 
     def test_verify_refuses(self):
         for change in ("missing", "extra", "changed", "same-size"):
@@ -177,7 +177,7 @@ class Manifest(unittest.TestCase):
                     (d / "a.bin").write_bytes(b"alphA")
                 r = self.verify(d)
                 self.assertEqual(r.returncode, 1, change)
-                self.assertFalse((d / stage.RECORD).exists())
+                self.assertFalse((d / stage.staging.RECORD).exists())
 
 
 class Publish(unittest.TestCase):
@@ -801,7 +801,7 @@ class FakeConsole:
 
     def remove(self, p):
         if p not in self.files:
-            raise stage.ftplib.error_perm("550 no such file")
+            raise stage.staging.ftplib.error_perm("550 no such file")
         del self.files[p]
 
     def rmdir(self, p):
@@ -859,7 +859,7 @@ class ConsoleCase(unittest.TestCase):
     DEST = "ux0:radical-data/t2d/Data"
 
     def setUp(self):
-        p = mock.patch.object(stage.time, "sleep", lambda s: None)  # device.quit_all waits for perf
+        p = mock.patch.object(stage.staging.time, "sleep", lambda s: None)  # device.quit_all waits for perf
         p.start()
         self.addCleanup(p.stop)
         self.src = fresh("console-src")
@@ -867,7 +867,7 @@ class ConsoleCase(unittest.TestCase):
         (self.src / "a.bin").write_bytes(b"alpha" * 100)
         (self.src / "sub" / "b.bin").write_bytes(b"beta" * 100)
         self.files = [(self.src / "a.bin", "a.bin"), (self.src / "sub" / "b.bin", "sub/b.bin")]
-        self.digest = stage.manifest(self.files)["digest"]
+        self.digest = stage.staging.manifest(self.files)["digest"]
 
     def versions(self, c):
         return {k.split("/")[2] for k in c.files if k.split("/")[2].startswith("Data.v-")}
@@ -885,7 +885,7 @@ class Console(ConsoleCase):
         c = FakeConsole()
         stage.console_send(c, self.files, self.REMOTE, False)
         self.assertEqual(c.files[f"{self.DEST}/a.bin"], b"alpha" * 100)
-        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (self.digest + "\n").encode())
+        self.assertEqual(c.files[f"{self.DEST}/{stage.staging.RECORD}"], (self.digest + "\n").encode())
         owner = json.loads(c.files[f"{self.DEST}/{stage.console_device().OWNER_FILE}"])
         self.assertEqual(owner, {"owner": stage.CONSOLE_OWNER, "digest": self.digest})
         self.assertFalse([k for k in c.files if ".tmp-console" in k])
@@ -949,7 +949,7 @@ class ConsolePublishing(ConsoleCase):
     def staged_twice(self, c):
         stage.console_send(c, self.files, self.REMOTE, False)
         (self.src / "a.bin").write_bytes(b"ALPHA" * 100)
-        new = stage.manifest(self.files)["digest"]
+        new = stage.staging.manifest(self.files)["digest"]
         return new, f"{self.DEST}.v-{new[:16]}.tmp-console", f"{self.DEST}.v-{self.digest[:16]}"
 
     def test_lost_rename_replies(self):
@@ -961,7 +961,7 @@ class ConsolePublishing(ConsoleCase):
                     new, tmp, aside = self.staged_twice(c)
                     c.fail_rename = {(self.DEST, aside) if which == "aside" else (tmp, self.DEST): how}
                     stage.console_send(c, self.files, self.REMOTE, False)
-                    self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (new + "\n").encode())
+                    self.assertEqual(c.files[f"{self.DEST}/{stage.staging.RECORD}"], (new + "\n").encode())
                     self.assertEqual(c.files[f"{aside}/a.bin"], b"alpha" * 100)
                     self.assertFalse(c.exists(tmp))
 
@@ -978,7 +978,7 @@ class ConsolePublishing(ConsoleCase):
         self.assertTrue([k for k in c.files if k.startswith(device.JOURNAL + "/")])  # ... but the intent says why
         self.assertIs(device.settle_intent, real)
         device.reconcile(c)  # what main() and every console run do first
-        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (new + "\n").encode())
+        self.assertEqual(c.files[f"{self.DEST}/{stage.staging.RECORD}"], (new + "\n").encode())
         self.assertFalse([k for k in c.files if k.startswith(device.JOURNAL + "/")])
 
     def test_running_app_blocks_publishing(self):
@@ -988,12 +988,12 @@ class ConsolePublishing(ConsoleCase):
         with self.assertRaises(SystemExit) as e:
             stage.console_send(c, self.files, self.REMOTE, False)
         self.assertIn("TNFR00001", str(e.exception))
-        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (self.digest + "\n").encode())
+        self.assertEqual(c.files[f"{self.DEST}/{stage.staging.RECORD}"], (self.digest + "\n").encode())
         self.assertTrue(c.exists(tmp))  # verified and kept: the next staging publishes it
         c.app = "none"
         c.puts.clear()
         stage.console_send(c, self.files, self.REMOTE, False)
-        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (new + "\n").encode())
+        self.assertEqual(c.files[f"{self.DEST}/{stage.staging.RECORD}"], (new + "\n").encode())
         self.assertEqual(c.puts, [])  # resumed: nothing sent again
 
     def test_run_marker_must_settle(self):
@@ -1006,11 +1006,11 @@ class ConsolePublishing(ConsoleCase):
         c.cmd = lambda chain, timeout=10: "app: TNFR00001 T2D\n" if chain == "perf" else real(chain, timeout)
         with self.assertRaises(SystemExit):
             stage.console_send(c, self.files, self.REMOTE, False)
-        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (self.digest + "\n").encode())
+        self.assertEqual(c.files[f"{self.DEST}/{stage.staging.RECORD}"], (self.digest + "\n").encode())
         c.cmd, c.stuck = real, False
         stage.console_send(c, self.files, self.REMOTE, False)
         self.assertNotIn(f"{device.RUNS}/TNFR00001", c.files)
-        self.assertEqual(c.files[f"{self.DEST}/{stage.RECORD}"], (new + "\n").encode())
+        self.assertEqual(c.files[f"{self.DEST}/{stage.staging.RECORD}"], (new + "\n").encode())
 
     def test_keep_prunes_only_this_stagers(self):
         c = FakeConsole()
@@ -1018,7 +1018,7 @@ class ConsolePublishing(ConsoleCase):
         foreign = f"{self.DEST}.v-{'f' * 16}"
         c.files[f"{foreign}/x.bin"] = b"someone else's"
         unmarked = f"{self.DEST}.v-{'e' * 16}"  # staged before stager markers: its record, no marker
-        c.files[f"{unmarked}/{stage.RECORD}"] = ("e" * 64 + "\n").encode()
+        c.files[f"{unmarked}/{stage.staging.RECORD}"] = ("e" * 64 + "\n").encode()
         stage.console_send(c, self.files, self.REMOTE, False, keep=1)
         (self.src / "a.bin").write_bytes(b"ALPHA" * 100)
         stage.console_send(c, self.files, self.REMOTE, False, keep=1)
@@ -1164,7 +1164,7 @@ class ConsoleCommandLine(unittest.TestCase):
             (schemas / f"{v}.bin").write_bytes(make_valid_schema(v))
         with mock.patch.object(stage.subprocess, "run", side_effect=AssertionError("wrapper ran")), \
                 mock.patch.object(device, "Console", side_effect=AssertionError("connected")), \
-                mock.patch.object(stage, "console_dry_run") as dry, \
+                mock.patch.object(stage, "console_send") as dry, \
                 mock.patch.object(stage.locate, "radical", return_value=stage.RADICAL), \
                 mock.patch.object(stage.build, "check_game", return_value=mock.Mock(build="b")), \
                 mock.patch.object(stage, "data_files", return_value=[]), \
@@ -1172,7 +1172,7 @@ class ConsoleCommandLine(unittest.TestCase):
                 mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "", "RADICAL_LOCKS": ""}):
             stage.main(self.args("--dry-run", "--no-texture-pack", "--game", "C:/game/x", "--schemas", str(schemas)))
         self.assertEqual(dry.call_count, 2)  # data and schemas, listed locally
-        self.assertTrue(all(call.args[2] for call in dry.call_args_list))  # dry_run
+        self.assertTrue(all(call.args[0] is None and call.args[3] for call in dry.call_args_list))  # dry_run
 
     def test_probe_only_with_a_console_dry_run(self):
         for argv in (["--probe"], self.args("--probe")):

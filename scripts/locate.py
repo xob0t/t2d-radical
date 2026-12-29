@@ -49,7 +49,7 @@ WORK = REPO / "work"
 # 6 adds an optional encrypted base (base_crypto.py/.js, xob0t/radical#566), which T2D's site doesn't use yet.
 # port_helpers 1: tools/port_locate.py (this file's work), Radical's repair engine for a pack that names none
 # (game-pack.json's toolchain has no engine) and PlatformStubs (xob0t/radical#103).
-API = {"pipeline": 4, "run_harness": 3, "vita_target": 10, "texture_pack": 8, "web_builder": 6, "web_site": 1, "port_helpers": 1}
+API = {"pipeline": 4, "run_harness": 3, "vita_target": 10, "vita_staging": 1, "texture_pack": 8, "web_builder": 6, "web_site": 1, "port_helpers": 1}
 
 
 def _radical_root():
