@@ -1,0 +1,17 @@
+{
+  "game_install": {"pack": "recovered/game-pack.json"},
+  "runtime": {
+    "kind": "prebuilt",
+    "game_assembly": "work/recovered-build/x64",
+    "il2cpp_data": "work/recovered-build/x64/Data/il2cpp_data"
+  },
+  "vita": {"build": ["{python}", "-I", "recovered/build.py", "--arch", "armv7", "--backend", "dn2cpp",
+                     "recover", "repair", "link", "il2cpp"]},
+  "env": {"RADICAL_FIXED_DT": "1"},
+  "traces": [],
+  "colab": false,
+  "routes": {
+    "level1": {"tier": "smoke fast full", "input": "scripts/input/t2d-level1-pause.txt", "frames": 3100,
+               "shots": [300, 950, 1950, 2600, 2880, 3050]}
+  }
+}
