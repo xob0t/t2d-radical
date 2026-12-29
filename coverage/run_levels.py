@@ -22,8 +22,8 @@ folder under <out>/<NN-slug>/ with a fresh copy of the save's sandbox; the game 
   python -I coverage/run_levels.py --game "<T2D folder>" run [--levels 0,3,18] [--play-frames 7200]
   python -I coverage/run_levels.py summary          # table from the last runs' results
 
---game-assembly <dll> --il2cpp-data <dir> (with make-save and run) runs the build of the game's code from recovered
-IL (recovered/build.py, docs/recovered.md) instead of the game's own GameAssembly.dll.
+Build the offline package with python -I recovered/build.py before make-save or run. Use
+--game-assembly <dll> --il2cpp-data <dir> together to select another recovered build.
 
 Outputs (all under work/, never committed): <out>/<NN-slug>/run/{radical.log,icall-report.txt},
 <out>/<NN-slug>/render/shot-*.png, <out>/<NN-slug>/result.json and <out>/summary.md. --out must be
@@ -212,11 +212,8 @@ def level_script(pos, play_frames, achievements=False):
 
 def run_radical(args, work, frames, env):
     t0 = time.time()
-    # The un-stubbed shipped binary still calls real Steam; the recovered build stubs Steamworks out.
-    steam_appid = port.STEAM_APP_ID if args.game_assembly is None else None
     rc = common.run_radical(args.exe, args.game, work, args.schemas, frames, env,
-                            game_assembly=args.game_assembly, il2cpp_data=args.il2cpp_data,
-                            steam_appid=steam_appid)
+                            game_assembly=args.game_assembly, il2cpp_data=args.il2cpp_data)
     return rc, time.time() - t0
 
 
@@ -244,7 +241,7 @@ def run_level(args, pos):
         sys.exit("no save: run make-save first")
     d = common.fresh_dir(args.out / slug(pos))
     shutil.copytree(src, d / "sandbox")
-    text, start, end = level_script(pos, args.play_frames, achievements=args.game_assembly is not None)
+    text, start, end = level_script(pos, args.play_frames, achievements=True)
     (d / "input.txt").write_text(text)
     frames = end + 60
     if args.shot_every > 0:
@@ -466,14 +463,7 @@ def main():
     ap.add_argument("--keep-wav", action="store_true")
     ap.add_argument("--shot-every", type=int, default=0,
                     help="screenshot every N frames of play (default: the fixed list of 10)")
-    ap.add_argument("--game-assembly", type=Path, help="with --il2cpp-data: run this GameAssembly.dll (the recovered "
-                    "build, work/recovered-build/x64/GameAssembly.dll) instead of the game's own")
-    ap.add_argument("--il2cpp-data", type=Path, help="the il2cpp_data folder built with --game-assembly")
-    args = ap.parse_args()
-    if (args.game_assembly is None) != (args.il2cpp_data is None):
-        ap.error("--game-assembly and --il2cpp-data go together")
-    if args.game_assembly is not None:
-        args.game_assembly, args.il2cpp_data = args.game_assembly.resolve(), args.il2cpp_data.resolve()
+    args = port.parse_coverage_args(ap)
     args.out = common.output_dir(args.out)
     args.exe = args.exe.resolve()
     args.schemas = args.schemas.resolve()

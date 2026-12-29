@@ -30,14 +30,29 @@ PORT = Path(__file__).resolve().parents[1]
 WORK = PORT / 'work'
 DEFAULT_GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Terminator 2D NO FATE')
 GAME_DATA = 'Terminator 2D NO FATE_Data'
-# T2D's Steam App ID, passed via --steam-appid when running the un-stubbed shipped PC binary.
-STEAM_APP_ID = 1718460
 # Steam build 24040403 (depot 1718464, manifest 503866610356912072), Unity 6000.0.60f1: GameAssembly.dll and
 # global-metadata.dat. Additional store builds (e.g. GOG) can be listed here alongside their pack entries.
 KNOWN_BUILDS = {
     ('2d7f522d1035eb181dc4161b20b8ce5c822805f8217f0b6826e0802907892c8c',
      'fed567b826eff1310181c843ac25b449cc8119709329f5cedc177640521022be'): 'Steam build 24040403',
 }
+
+
+def parse_coverage_args(parser):
+    """PC coverage uses the offline build. Reject incomplete overrides before resetting any sandbox."""
+    parser.add_argument('--game-assembly', type=Path, help='recovered DLL (default: work/recovered-build/x64/GameAssembly.dll)')
+    parser.add_argument('--il2cpp-data', type=Path, help='il2cpp_data folder built with --game-assembly')
+    args = parser.parse_args()
+    if (args.game_assembly is None) != (args.il2cpp_data is None):
+        parser.error('--game-assembly and --il2cpp-data go together')
+    if getattr(args, 'command', None) == 'summary':
+        return args
+    package = WORK / 'recovered-build' / 'x64'
+    args.game_assembly = (args.game_assembly or package / 'GameAssembly.dll').resolve()
+    args.il2cpp_data = (args.il2cpp_data or package / 'Data' / 'il2cpp_data').resolve()
+    if not args.game_assembly.is_file() or not args.il2cpp_data.is_dir():
+        parser.error(f'expected {args.game_assembly} and {args.il2cpp_data}. Run python -I recovered/build.py first.')
+    return args
 
 
 class Refused(Exception):

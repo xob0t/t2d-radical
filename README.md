@@ -97,16 +97,10 @@ python -I scripts/vita/check_web.py --site work/web-site --channel msedge
 
 Use `--channel chrome` for Chrome or omit the channel after installing Playwright's Chromium with `python -m playwright install chromium`. Pass `--game` to override the game pack's install path. The check serves the staged files on loopback, selects your installation in a headless browser, and saves through a temporary browser file handle. It checks ZIP integrity, the executable, game data, texture pack, LiveArea files, shader jobs and trophies. It removes the temporary VPK on exit. The check requires internet access for Pyodide and does not launch the game.
 
-### PC (shipped and recovered builds)
+### PC (offline build)
 
-The shipped game under Radical (for an un-stubbed Steam binary, pass `--steam-appid 1718460` if needed):
-
-```sh
-RADICAL_WINDOW=hidden RADICAL_AUDIO=null ../radical/build/radical.exe --frames 600 \
-    --game "<T2D folder>" --steam-appid 1718460
-```
-
-T2D's code built from recovered IL (~6 minutes), then run:
+Build the recovered x64 package first (about six minutes). Its platform pass disables Steam.
+Keep both package arguments on direct runs. Omitting them loads the shipped DLL, which can relaunch Steam.
 
 ```sh
 python -I recovered/build.py                      # into work/recovered-build/x64
@@ -116,7 +110,8 @@ RADICAL_WINDOW=hidden RADICAL_AUDIO=null RADICAL_FIXED_DT=1 RADICAL_INPUT_SCRIPT
     --game-assembly work/recovered-build/x64/GameAssembly.dll --il2cpp-data work/recovered-build/x64/Data/il2cpp_data
 ```
 
-Level coverage and save round-trip tests (add `--game-assembly ... --il2cpp-data ...` for the recovered build):
+Level coverage and save round-trip tests use that same offline package by default.
+Pass `--game-assembly` and `--il2cpp-data` together to select another recovered build.
 
 ```sh
 python -I coverage/run_levels.py make-save        # once: a sandbox save with every level unlocked

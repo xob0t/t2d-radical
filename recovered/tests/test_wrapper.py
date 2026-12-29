@@ -218,8 +218,8 @@ class Locate(unittest.TestCase):
         self.assertIn(f"pipeline API {locate.API['pipeline']}", r.stderr)
 
 
-class CoverageSteamAppId(unittest.TestCase):
-    """Shipped-binary coverage runs pass T2D's Steam App ID; recovered-build runs do not."""
+class OfflineCoverage(unittest.TestCase):
+    """Exercise PC coverage entry points without loading a game."""
 
     def load_with_stub_common(self, rel_path, mod_name):
         seen = []
@@ -229,6 +229,10 @@ class CoverageSteamAppId(unittest.TestCase):
             SCHEMAS = Path("schemas")
             WORK = locate.WORK
             MARKER = ".radical-coverage-output"
+
+            @staticmethod
+            def output_dir(p):
+                return p
 
             @staticmethod
             def set_work(_p):
@@ -263,38 +267,64 @@ class CoverageSteamAppId(unittest.TestCase):
             spec.loader.exec_module(mod)
         return mod, seen
 
-    def test_run_levels_steam_appid(self):
-        mod, seen = self.load_with_stub_common("coverage/run_levels.py", "t2d_cov_run_levels")
-        work = fresh("cov-run-levels")
-        shipped = mock.Mock(exe=Path("e"), game="g", schemas=Path("s"), game_assembly=None, il2cpp_data=None)
-        recovered = mock.Mock(exe=Path("e"), game="g", schemas=Path("s"),
-                              game_assembly=Path("GA.dll"), il2cpp_data=Path("data"))
-        mod.run_radical(shipped, work, 10, {})
-        mod.run_radical(recovered, work, 10, {})
-        self.assertEqual(seen[0]["steam_appid"], 1718460)
-        self.assertIsNone(seen[1]["steam_appid"])
+    def package(self, work):
+        package = work / "recovered-build" / "x64"
+        data = package / "Data" / "il2cpp_data"
+        data.mkdir(parents=True)
+        dll = package / "GameAssembly.dll"
+        dll.touch()
+        return dll, data
 
-    def test_save_test_steam_appid(self):
-        mod, seen = self.load_with_stub_common("coverage/save_test.py", "t2d_cov_save_test")
-        work = fresh("cov-save-test")
-        shipped = mock.Mock(exe=Path("e"), game="g", schemas=Path("s"), game_assembly=None, il2cpp_data=None)
-        recovered = mock.Mock(exe=Path("e"), game="g", schemas=Path("s"),
-                              game_assembly=Path("GA.dll"), il2cpp_data=Path("data"))
-        mod.run(shipped, work, "# script\n", [10], 20)
-        mod.run(recovered, work, "# script\n", [10], 20)
-        self.assertEqual(seen[0]["steam_appid"], 1718460)
-        self.assertIsNone(seen[1]["steam_appid"])
+    def test_offline_runs(self):
+        for script, command in [("run_levels", ["make-save"]), ("save_test", [])]:
+            mod, seen = self.load_with_stub_common(f"coverage/{script}.py", f"t2d_cov_{script}")
+            root = fresh("offline-" + script)
+            defaults = self.package(root)
+            custom = self.package(root / "other")
+            for pair, extra in [(defaults, []), (custom, ["--game-assembly", str(custom[0]),
+                                                         "--il2cpp-data", str(custom[1])])]:
+                argv = [script, *command, "--out", str(root / "output"), *extra]
+                with self.subTest(argv=argv), mock.patch.object(mod.port, "WORK", root), \
+                        mock.patch.object(locate, "radical"), mock.patch.object(sys, "argv", argv), \
+                        mock.patch("sys.stdout"):
+                    mod.main()  # The stub writes no save so the first run stops here.
+                    self.assertEqual(len(seen), 1)
+                    call = seen.pop()
+                    self.assertEqual((call["game_assembly"], call["il2cpp_data"]), pair)
+                    self.assertIsNone(call["steam_appid"])
 
-    def test_harness_cases_steam_appid(self):
+    def test_missing_or_partial_package_refused_before_reset(self):
+        mod, seen = self.load_with_stub_common("coverage/run_levels.py", "t2d_cov_missing")
+        root = fresh("missing")
+        for extra in [[], ["--game-assembly", "test.dll"], ["--il2cpp-data", "data"]]:
+            with self.subTest(extra=extra), mock.patch.object(mod.port, "WORK", root), \
+                    mock.patch.object(sys, "argv", ["run_levels", "make-save", *extra]), \
+                    mock.patch.object(mod.common, "fresh_dir") as reset, mock.patch("sys.stderr"), \
+                    self.assertRaises(SystemExit) as err:
+                mod.main()
+            self.assertEqual(err.exception.code, 2)
+            reset.assert_not_called()
+        self.assertFalse(seen)
+        with mock.patch.object(mod.port, "WORK", root), mock.patch.object(mod, "summary") as summary, \
+                mock.patch.object(sys, "argv", ["run_levels", "summary"]):
+            self.assertEqual(mod.main(), 0)
+            summary.assert_called_once()
+
+    def test_harness_cases_offline(self):
         mod, seen = self.load_with_stub_common("coverage/harness_cases.py", "t2d_cov_harness_cases")
-        out = fresh("cov-harness")
-        with mock.patch.object(mod, "CASES", {"allowed": ("frame 30 call X Y\n", mod.ALLOW),
+        root = fresh("cov-harness")
+        out = root / "out"
+        pair = self.package(root)
+        with mock.patch.object(mod.port, "WORK", root), \
+                mock.patch.object(mod, "CASES", {"allowed": ("frame 30 call X Y\n", mod.ALLOW),
                                               "no-allowlist": ("frame 30 call X Y\n", None)}), \
                 mock.patch.object(sys, "argv", ["harness_cases.py", "--out", str(out)]), \
                 mock.patch("sys.stdout"):
             mod.main()
         self.assertEqual(len(seen), 2)
-        self.assertEqual(seen[0]["steam_appid"], 1718460)
+        for call in seen:
+            self.assertEqual((call["game_assembly"], call["il2cpp_data"]), pair)
+            self.assertIsNone(call["steam_appid"])
         self.assertEqual(seen[0]["env"]["RADICAL_TEST_CALLS_ALLOW"], f"@{REPO / 'coverage' / 'test-calls-allow.txt'}")
         self.assertNotIn("RADICAL_TEST_CALLS_ALLOW", seen[1]["env"])
 
@@ -309,7 +339,7 @@ class CoverageSteamAppId(unittest.TestCase):
                                    f"{ss}.saveStats()"])
         mod, seen = self.load_with_stub_common("coverage/run_levels.py", "t2d_cov_make_save")
         out = fresh("cov-make-save")
-        args = mock.Mock(out=out, exe=Path("e"), game="g", schemas=Path("s"), game_assembly=None, il2cpp_data=None)
+        args = mock.Mock(out=out, exe=Path("e"), game="g", schemas=Path("s"), game_assembly=Path("GA.dll"), il2cpp_data=Path("data"))
         mod.make_save(args)  # no save is written by the stub: it returns 1, after the run
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0]["env"]["RADICAL_TEST_CALLS_ALLOW"], f"@{allow}")

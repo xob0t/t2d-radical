@@ -14,8 +14,9 @@ Checks: the game loaded the files (the log has no new-save line, the files are u
 byte for byte), the Music slider is drawn where run A left it, and the Controls menu's key glyphs
 are run A's after the rebinding (K for Melee), not the defaults (compared with run A's shots).
 
+  python -I recovered/build.py
   python -I coverage/save_test.py [--game <T2D folder>] [--exe <radical>/build/radical.exe]
-      [--game-assembly <dll> --il2cpp-data <dir>]   # the recovered build (docs/recovered.md) instead
+      [--game-assembly <dll> --il2cpp-data <dir>]   # override both for another recovered build
 
 The controller bindings the settings hold (SettingsBlob's controller* strings, InControl's PlayerActionSet.Save) must
 each be InControl's own format (base64 of "BIND", version 1 or 2, the actions and their bindings), which
@@ -116,11 +117,8 @@ def run(args, work, script, shots, frames):
     """A plain run (no harness): common.child_env drops every inherited RADICAL_* variable."""
     (work / "input.txt").write_text(script)
     env = common.child_env(RADICAL_INPUT_SCRIPT=work / "input.txt", RADICAL_RENDER_SHOT=",".join(map(str, shots)))
-    # The un-stubbed shipped binary still calls real Steam; the recovered build stubs Steamworks out.
-    steam_appid = port.STEAM_APP_ID if args.game_assembly is None else None
     return common.run_radical(args.exe, args.game, work, args.schemas, frames, env,
-                              game_assembly=args.game_assembly, il2cpp_data=args.il2cpp_data,
-                              steam_appid=steam_appid)
+                              game_assembly=args.game_assembly, il2cpp_data=args.il2cpp_data)
 
 
 # InControl's BindingSourceType, and what each saves after it (PlayerAction.Save): a device control (int); a key
@@ -229,22 +227,15 @@ def main():
     ap.add_argument("--exe", type=Path, default=common.EXE)
     ap.add_argument("--schemas", type=Path, default=common.SCHEMAS)
     ap.add_argument("--out", type=Path, default=REPO / "work" / "coverage" / "saves")
-    ap.add_argument("--game-assembly", type=Path, help="with --il2cpp-data: run this GameAssembly.dll (the recovered "
-                    "build, work/recovered-build/x64/GameAssembly.dll) instead of the game's own")
-    ap.add_argument("--il2cpp-data", type=Path, help="the il2cpp_data folder built with --game-assembly")
-    args = ap.parse_args()
+    args = port.parse_coverage_args(ap)
     locate.radical(needs=("run_harness",), exe=True)
-    if (args.game_assembly is None) != (args.il2cpp_data is None):
-        ap.error("--game-assembly and --il2cpp-data go together")
-    if args.game_assembly is not None:
-        args.game_assembly, args.il2cpp_data = args.game_assembly.resolve(), args.il2cpp_data.resolve()
     # Only inside work/, and only a folder this tool made (it carries common.MARKER) is emptied.
     out = common.fresh_dir(args.out)
     a, b = out / "a", out / "b"
     a.mkdir()
     ok = True
 
-    text, (shot_keys_a, shot_rebound, shot_a), frames_a = script_a(achievements=args.game_assembly is not None)
+    text, (shot_keys_a, shot_rebound, shot_a), frames_a = script_a(achievements=True)
     rc = run(args, a, text, [shot_keys_a, shot_rebound, shot_a], frames_a)
     if rc != 0:
         print(f"  FAIL: run A exited {rc}")
