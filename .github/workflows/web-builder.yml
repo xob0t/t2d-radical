@@ -37,7 +37,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
-          ref: 5393173b2f1747e23aa7baba32fdfe4a058e8855
+          ref: f77e11612329415ced9467bd6a7ab595873ec99d
           path: radical
 
       - name: Checkout pinned dn2cpp + apply Radical patch
@@ -186,4 +186,4 @@ jobs:
     permissions:
       pages: write
       id-token: write
-    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@5393173b2f1747e23aa7baba32fdfe4a058e8855
+    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@f77e11612329415ced9467bd6a7ab595873ec99d
