@@ -30,7 +30,7 @@ _spec.loader.exec_module(vita_build)
 
 def setUpModule():
     # Resolve Radical before the build tests intercept subprocess.run (including git).
-    vita_build.locate.radical_tools("recovered", exe=False)
+    vita_build.locate.radical(exe=False)
 
 
 class Options(unittest.TestCase):
@@ -60,6 +60,28 @@ class Options(unittest.TestCase):
         self.refused(["--keep-cache"], "are for --run")
         self.refused(["--input", "x.txt"], "are for --run")
         self.refused(["--clear-saves"], "are for --run")
+
+    def test_parser_isolated_from_atlas_imports(self):
+        locate = vita_build.locate
+        self.addCleanup(locate._pipeline.cache_clear)
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [str(REPO / "tools/atlas-repack"), *sys.path]):
+            for atlas_first in (True, False):
+                locate._pipeline.cache_clear()
+                for name in ("pack", "build", "provenance"):
+                    sys.modules.pop(name, None)
+                if atlas_first:
+                    import pack
+                    sys.modules["build"] = vita_build
+                    sys.modules["provenance"] = object()
+                before = {name: sys.modules.get(name) for name in ("pack", "build", "provenance")}
+                paths = sys.path[:]
+                plan = locate.forwarded_stages(["--arch=armv7", "--schemas", "package", "recover"])
+                self.assertEqual(plan.stages, ["recover"])
+                self.assertEqual(sys.path, paths)
+                for name, module in before.items():
+                    self.assertIs(sys.modules.get(name), module)
+                import pack
+                self.assertEqual(Path(pack.__file__).resolve(), REPO / "tools/atlas-repack/pack.py")
 
     def test_owned_options_not_forwarded(self):
         for rest in (["--arch", "x64"], ["--arch=x64"], ["--ar", "x64"], ["--game", "C:/other"], ["--game=C:/other"],
