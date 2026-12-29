@@ -567,10 +567,12 @@ class WebBuilderTests(unittest.TestCase):
             schemas_dir=schemas_dir,
             scenes_path=scenes,
             signatures_path=sig,
-            version='v1.0.0-test',
+            version='v1.7.2',
             pin_path=fake_tc_json,
             unity_module_digests=fake_unity_digests,
         )
+        self.assertEqual((base_out / "version.txt").read_text(encoding="utf-8").strip(), "v1.7.2")
+        self.assertIn(b"01.72\x00", (base_out / "param.sfo").read_bytes())
         return base_out
 
     def test_stage_open_base_assemble_site_and_js_validation(self):

@@ -21,7 +21,7 @@ Build a ready-to-install PS Vita VPK from your own PC install of Terminator 2D: 
    - The first time you start the game, the Vita shows a progress bar while it compiles the shaders from `cg-jobs.bin`. If you close the game partway through, it resumes from the last checkpoint next time. Later launches reuse the cached shaders.
 5. **Native PS Vita Trophies (optional):** the VPK includes all 33 native trophies (1 Platinum, 5 Gold, 12 Silver, 15 Bronze) in 13 languages. On retail PS Vita hardware, install **NoTrpDrm** under `*main` in `ur0:tai/config.txt` to enable native trophy popups; without it the game still runs normally using its built-in achievement banners. See [docs/trophies.md](docs/trophies.md) for details and the full trophy list.
 
-The browser builder uses **zero encrypted game assets and zero hosted game binaries** — neither `eboot.bin` nor `frametable.json.gz` is hosted on GitHub Pages or Releases. GitHub Actions automatically builds and deploys the open-source browser AOT toolchain (`xob0t/radical` `aot-toolchain-v1` + `T2dAotWasm`) alongside Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (fetched from Unity's CDN at deploy time with SHA-256 verification, never committed to git) on push to `main`.
+The browser builder uses **zero encrypted game assets and zero hosted game binaries** — neither `eboot.bin` nor `frametable.json.gz` is hosted on GitHub Pages or Releases. GitHub Actions automatically builds and deploys the open-source browser AOT toolchain (`xob0t/radical` `aot-toolchain-v1` + `T2dAotWasm`) alongside Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (fetched from Unity's CDN at deploy time with SHA-256 verification, never committed to git) on relevant changes to `main` and published releases.
 
 ## Performance
 
@@ -40,7 +40,7 @@ Measured, not estimated. Each figure names the build it comes from.
 
 Longer runs of the same audio fixes on Radical `main` before the release (level 1, 7,200 frames): 0 ms of output silence, frame time p50 16.47 ms and p99 16.89 ms, and level 1 → level 2 loading in about 1 s.
 
-The current release, v0.4.0 (2026-12-05), carries these audio fixes; v0.3.0 could stutter in busy scenes. Known issue: one playtest hung while loading level 2 (the music kept playing); it hasn't been reproduced yet.
+The audio fixes shipped in v0.4.0. Earlier builds could stutter in busy scenes. Known issue: one playtest hung while loading level 2 (the music kept playing); it hasn't been reproduced yet.
 
 **PC** (x64, Direct3D 11, deterministic timing; 2026-11-29): all 19 levels play. A frame's own CPU work is about 1.4–1.6 ms (p50) and 3.7–3.8 ms (p99) in Desert Town and Cyberdyne HQ, with 30–50 draw calls a frame; see [docs/performance.md](docs/performance.md).
 
@@ -84,7 +84,9 @@ python -I scripts/vita/build.py --run --frames 2400 --seconds 300 --env RADICAL_
 python -I scripts/vita/stage_web.py --assemble-site work/web-site    # stage clean browser UI locally (see .github/workflows/web-builder.yml for --stage-open-base)
 ```
 
-GitHub Pages builds and deploys the zero-encryption format-3 browser AOT site automatically on push to `main` (`.github/workflows/web-builder.yml`): it publishes `tools/web-aot/T2dAotWasm.csproj`, fetches Radical's pinned open-source `aot-toolchain-v1` release and Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (SHA-256 verified, never committed to git), generates type-tree schemas, runs `--stage-open-base` + `--verify-base`, and publishes the site with zero hosted game files or encryption.
+The browser and native VPKs use the port release tag for the Vita app version. Release `v1.0.0` appears as `01.00` on the console. Fetch tags before building locally.
+
+GitHub Pages builds and deploys the zero-encryption format-3 browser AOT site on release publication and relevant changes to `main` (`.github/workflows/web-builder.yml`): it publishes `tools/web-aot/T2dAotWasm.csproj`, fetches Radical's pinned open-source `aot-toolchain-v1` release and Unity's public `6000.0.60f1` player `UnityEngine.*.dll` modules (SHA-256 verified, never committed to git), generates type-tree schemas, runs `--stage-open-base` + `--verify-base`, and publishes the site with zero hosted game files or encryption.
 
 To check the entire browser build, stage the complete site locally using the workflow above, then run these commands from the port checkout.
 
