@@ -473,7 +473,7 @@ async function startFromEntries(rootName, fileEntries) {
   let py;
   let verdict;
   try {
-    py = attachCoordinatorWorker(new Worker('worker.js?v=8', { type: 'module' }), progressEvents(0.55, 0.45));
+    py = attachCoordinatorWorker(new Worker('worker.js?v=9', { type: 'module' }), progressEvents(0.55, 0.45));
     verdict = await py.call('check', [{
       binary: scanned.binary,
       metadata: scanned.metadata,
@@ -509,7 +509,7 @@ async function startFromEntries(rootName, fileEntries) {
 
     // 2. Release Rewind and .NET before Clang starts. Keep the frame table
     // on the page until the data worker needs it for the texture pack.
-    const script = 'aot_t2d_worker.js?v=8';
+    const script = 'aot_t2d_worker.js?v=9';
     const events = progressEvents(0.02, 0.53);
     const { frametableJson, ...sources } = await inWorker(script, events, async client => {
       const [gameBinary, metadata] = await Promise.all([

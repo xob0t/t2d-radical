@@ -558,6 +558,9 @@ class WebBuilderTests(unittest.TestCase):
         sig.write_bytes(b'REWIND-SIG-SYNTHETIC')
 
         base_out = root / 'site' / 'web' / 'base'
+        rule = root / 'tools/downgrade/repairs/rules/Fake.cs'
+        rule.parent.mkdir(parents=True, exist_ok=True)
+        rule.write_text('// Synthetic input for game pack validation')
         stage_web.stage_open_base(
             base_out,
             radical_root=RADICAL,
@@ -567,6 +570,7 @@ class WebBuilderTests(unittest.TestCase):
             schemas_dir=schemas_dir,
             scenes_path=scenes,
             signatures_path=sig,
+            vita_port_dir=root,
             version='v1.7.2',
             pin_path=fake_tc_json,
             unity_module_digests=fake_unity_digests,
@@ -592,6 +596,12 @@ class WebBuilderTests(unittest.TestCase):
         ):
             self.assertTrue((site / rel).is_file(), f'missing staged file: {rel}')
         self.assertFalse((site / 'web' / 'base-release.txt').exists())
+
+        # A cached v8 worker cannot provide steps.json to the new managed entry point.
+        for parent, child in (('index.html', 'app.js'), ('app.js', 'worker.js'),
+                              ('app.js', 'aot_t2d_worker.js'), ('aot_t2d_worker.js', 't2d_aot_wasm.mjs'),
+                              ('aot_t2d_worker.js', 'browser_compile.js')):
+            self.assertIn(child + '?v=9', (site / 'web' / parent).read_text(encoding='utf-8'))
 
         # Verify web/py/packages.zip and files.json contain pure-Python UnityPy & tpk_ar without native binaries.
         py_files_doc = json.loads((site / 'web' / 'py' / 'files.json').read_text(encoding='utf-8'))
@@ -629,7 +639,7 @@ class WebBuilderTests(unittest.TestCase):
 
         # Deterministic AOT archives + pinned SHA-256 rejection for tampered Unity modules
         sig = self.tmp / 'unity-6000.0.60f1-windows-x64.sig'
-        self.assertEqual(stage_web.pack_t2d_aot_sources(REPO, sig), stage_web.pack_t2d_aot_sources(REPO, sig))
+        self.assertEqual(stage_web.pack_t2d_aot_sources(REPO, sig, []), stage_web.pack_t2d_aot_sources(REPO, sig, []))
         self.assertEqual(
             stage_web.pack_unity_6000_bundle(self.tmp / 'unity-6000', expected_digests=self._fake_unity_digests),
             stage_web.pack_unity_6000_bundle(self.tmp / 'unity-6000', expected_digests=self._fake_unity_digests),
@@ -753,6 +763,7 @@ globalThis.fakeFs = {{
   rmdir() {{}},
 }};
 globalThis.translate = (binary, meta, sig, unity, bcl, src, gate, work, out, table, calls, classes) => {{
+  assert.equal(files.get(gate.replace('gate.txt', 'steps.json'))[0], 13);
   assert.deepEqual([binary, meta, sig, unity + '/u.dll', bcl + '/b.dll', src + '/a.cs', gate, calls, classes]
     .map(path => files.get(path)[0]), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   files.set(out + '/generated.h', Uint8Array.of(10));
@@ -771,7 +782,7 @@ const loaded = await loadT2dAotWasm('https://verified-only.invalid/base/aot/t2d-
 const result = loaded.runPipeline({{
   gameBinaryBytes: [1], metadataBytes: [2], signaturesBytes: [3],
   unity6000Dlls: [['u.dll', [4]]], bclDlls: [['b.dll', [5]]], incontrolSources: [['a.cs', [6]]],
-  gateBytes: [7], persistentCallsBytes: Uint8Array.of(8), engineClassesBytes: Uint8Array.of(9),
+  stepsBytes: [13], gateBytes: [7], persistentCallsBytes: Uint8Array.of(8), engineClassesBytes: Uint8Array.of(9),
 }});
 assert.deepEqual([result.generatedH[0], result.cppFiles.get('game.cpp')[0], result.frametableJson[0]], [10, 11, 12]);
 assert.equal(files.size, 0);

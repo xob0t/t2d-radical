@@ -11,8 +11,8 @@
 
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { verifyArtifactBytes } from './aot_tar.js';
-import { compileTranslated, unpackToolArchive } from './browser_compile.js';
-import { loadT2dAotWasm } from './t2d_aot_wasm.mjs?v=8';
+import { compileTranslated, unpackToolArchive } from './browser_compile.js?v=9';
+import { loadT2dAotWasm } from './t2d_aot_wasm.mjs?v=9';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -63,8 +63,9 @@ async function loadToolchain(baseFolder, filesMap, aotSpec) {
 
   const signaturesBytes = sourcesMap.get('signatures/unity-6000.0.60f1-windows-x64.sig');
   const gateBytes = sourcesMap.get('gate.txt');
-  if (!signaturesBytes || !gateBytes) {
-    throw new Error('aot/sources.tar.gz is missing signatures or gate.txt');
+  const stepsBytes = sourcesMap.get('steps.json');
+  if (!signaturesBytes || !gateBytes || !stepsBytes) {
+    throw new Error('aot/sources.tar.gz is missing signatures, steps.json or gate.txt');
   }
   const incontrolSources = [];
   for (const [k, v] of sourcesMap.entries()) {
@@ -77,6 +78,7 @@ async function loadToolchain(baseFolder, filesMap, aotSpec) {
 
   return {
     signaturesBytes,
+    stepsBytes,
     gateBytes,
     incontrolSources,
     unity6000Dlls,
@@ -120,7 +122,7 @@ bindWorkerApi({
       verifyResource: verifyFrameworkResource,
       frameworkJsNames,
       onStdout: (line) => {
-        if (line && (line.startsWith('[') || line.startsWith('pass ') || line.startsWith('dn2cpp: ') || line.startsWith('InControl:'))) {
+        if (line && (line.startsWith('[') || line.startsWith('ERROR') || line.startsWith('pass ') || line.startsWith('dn2cpp: ') || line.startsWith('InControl:'))) {
           log(`aot: ${line}`);
         }
         if (line.startsWith('[1/5]')) progress(0.14, 'Decompiling GameAssembly.dll (Rewind)');
@@ -144,6 +146,7 @@ bindWorkerApi({
       bclDlls: tc.bclDlls,
       incontrolSources: tc.incontrolSources,
       gateBytes: tc.gateBytes,
+      stepsBytes: tc.stepsBytes,
       persistentCallsBytes: persistentCalls ? new Uint8Array(persistentCalls) : null,
       engineClassesBytes: engineClasses ? new Uint8Array(engineClasses) : null,
     });
