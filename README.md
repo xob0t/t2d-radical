@@ -36,7 +36,7 @@ Measured, not estimated. Each figure names the build it comes from.
 | Start-up | the first frame 6.4 s after launch, 1.4 s of it compiling shaders (first launch only); frame 100 at 14 s, after the game's 12 texture atlases are identified |
 | Memory in level 1 | C heap about 51–66 MiB, managed heap about 13 MiB, textures resident 52–55 MiB of a 64 MiB budget |
 | Scene cuts | one pause of about 0.75 s when Start skips the opening cutscene into level 1 (texture pages loaded at the cut) |
-| Garbage collection | a pause of about 60 ms roughly every 30 s (61 and 62 ms, 36 s apart, in this run); an incremental collector in review brings the longest pause to 3.7 ms |
+| Garbage collection | a pause of about 60 ms roughly every 30 s (61 and 62 ms, 36 s apart, in that v0.4.0 run); incremental GC (`gc_time_slice_ms: 3`) shipped subsequently and brings the longest pause to 3.7 ms |
 
 Longer runs of the same audio fixes on Radical `main` before the release (level 1, 7,200 frames): 0 ms of output silence, frame time p50 16.47 ms and p99 16.89 ms, and level 1 → level 2 loading in about 1 s.
 
@@ -62,7 +62,7 @@ The audio fixes shipped in v0.4.0. Earlier builds could stutter in busy scenes. 
 - `tools/atlas-repack/`: repacks T2D's twelve 4096² atlases into Radical's format 8 LZ4 texture pack container and manifest ([docs/atlas-repack.md](docs/atlas-repack.md)).
 - `scripts/vita/`: `build.py` (builds T2D's Vita VPK with `dn2cpp`, the Vita's only backend, and runs it on Vita3K or console), `stage_data.py` (stages T2D's data and verified texture packs), `stage_web.py` (stages/bundles the browser builder), and `scripts/input/` (input scripts for menus and levels).
 - `coverage/`: level coverage runs (all 19 levels on PC), save round-trip checks, and test harnesses.
-- `docs/`: measured results and notes for the recovered build, coverage, performance, Vita probes, Vita hardware/Vita3K runs, and native Vita trophies ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md), [trophies.md](docs/trophies.md)).
+- `docs/`: measured results and notes for the recovered build, coverage, performance, Vita hardware/Vita3K runs, Unity oracle comparison, and native Vita trophies ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita.md](docs/vita.md), [vs-unity.md](docs/vs-unity.md), [unity-oracle.md](docs/unity-oracle.md), [trophies.md](docs/trophies.md)).
 
 Nothing from the game is in this repo. The recovered pipeline, atlas repack, Vita staging tools, and browser builder all verify your install's build identity (`GameAssembly.dll` and `global-metadata.dat` SHA-256); a direct `radical.exe` run of the shipped PC binary does not.
 
@@ -70,8 +70,8 @@ Nothing from the game is in this repo. The recovered pipeline, atlas repack, Vit
 
 If you only want to play on PS Vita, use the **[Browser VPK Builder](https://xob0t.github.io/t2d-radical/)** above — you do not need to build anything from source.
 
-To develop or rebuild `eboot.bin`, the recovered PC build, or a new Release base bundle, you need:
-- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must match the API versions this repo expects (`tools/api.json`: `pipeline` 4, `run_harness` 3, `vita_target` 10, `texture_pack` 8, `web_builder` 6, `port_helpers` 1), and `build/radical.exe` must be up to date with its sources (`ninja -n` clean). `scripts/locate.py` verifies this with Radical's own `tools/port_locate.py` and prints the checkout, revision, and versions; the recovered build records all three repos' revisions in `work/recovered/sources.json`.
+To develop or rebuild `eboot.bin`, the recovered PC build, or the browser builder site, you need:
+- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must match the API versions this repo expects (`tools/api.json`: `pipeline` 4, `run_harness` 3, `vita_target` 10, `vita_staging` 1, `texture_pack` 8, `web_builder` 6, `web_site` 1, `port_helpers` 1), and `build/radical.exe` must be up to date with its sources (`ninja -n` clean). `scripts/locate.py` verifies this with Radical's own `tools/port_locate.py` and prints the checkout, revision, and versions; the recovered build records all three repos' revisions in `work/recovered/sources.json`.
 - **The T2D Vita port** (`t2d-no-fate-vita`), for the recovered-IL toolchain only: next to this repo, or `T2D_PORT` (read-only). Provides the Rewind fork and 6000.0.60f1 signature library, the repair rules, Mono.Cecil 0.10.0-beta6, the UnityEngine reference assemblies and the scene data (`scenes.json`). The repair engine is Radical's copy (`tools/recovered/engine`). The Vita VPK is always built with `dn2cpp` (zero-Unity): Radical retired the `libil2cpp` Vita track.
 - **The game**: your own install of T2D (build `24040403`). Radical is store-agnostic and does not check Steam or any other store; `recovered/passes/Platform.cs` stubs Steamworks in the recovered build.
 

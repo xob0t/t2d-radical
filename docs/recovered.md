@@ -1,6 +1,6 @@
 # T2D's code from recovered IL, on PC
 
-The Vita can't run T2D's shipped x64 `GameAssembly.dll`, so the Vita build must compile the game's code from IL that Rewind recovers from that binary. Radical's pipeline (`tools/recovered/build.py` there) builds the same recovered IL for Windows, runs it under Radical with the user's own game data, and compares it with the shipped binary on the same input. Recovery bugs then show up on PC. This page covers what is T2D's: the game pack in `recovered/`, the gaps, what the comparison found, and what's left for the Vita. Radical's `docs/recovered.md` covers the pipeline, its generic passes and the comparison tools, and its `docs/game-pack.md` the pack's format.
+The Vita can't run T2D's shipped x64 `GameAssembly.dll`, so the Vita build must compile the game's code from IL that Rewind recovers from that binary. Radical's pipeline (`tools/recovered/build.py` there) builds the same recovered IL for Windows, runs it under Radical with the user's own game data, and compares it with the shipped binary on the same input. Recovery bugs then show up on PC. This page covers what is T2D's: the game pack in `recovered/`, the gaps, what the comparison found, and what's left for the Vita. Radical's `docs/game-pack.md` covers the pipeline, its generic passes, and the pack's format.
 
 Measured on 2026-11-29 from Radical's main at e5ffd81; the Steam removal (below) on 2026-11-30 from main at 3054922; InControl's replacement (below) on 2026-11-30 from main at acc9d44. All of this was in Radical's repo until 2026-11-30 and moved here with Radical's PR "chore/move-t2d-out"; the move's own check is under "Since the move". T2D is Steam build 24040403 (Unity 6000.0.60f1). Rewind is the T2D Vita port's fork at 39afe89 with its 6000.0.60f1 signature library.
 
@@ -40,19 +40,19 @@ The pack, the platform pass, the InControl replacement, the rules, the gate list
 
 ## Pipeline
 
-The pipeline is Radical's (`tools/recovered/build.py`, Radical's `docs/recovered.md`). This repo gives it T2D's game pack, `recovered/game-pack.json` (format: Radical's `docs/game-pack.md`):
+The pipeline is Radical's (`tools/recovered/build.py`, Radical's `docs/game-pack.md`). This repo gives it T2D's game pack, `recovered/game-pack.json`:
 
 | Pack entry | T2D's |
 | --- | --- |
 | `game` | the Steam install, `GameAssembly.dll` and `Terminator 2D NO FATE_Data/il2cpp_data/Metadata/global-metadata.dat`; one known build, Steam build 24040403 (depot 1718464, manifest 503866610356912072), by the SHA-256 pair the T2D Vita port's `tools/downgrade/doctor.py` uses |
 | `toolchain` | from the T2D Vita port (`${T2D_PORT}`): its Rewind fork and the 6000.0.60f1 signature library, Mono.Cecil 0.10.0-beta6, and its Unity 6000.0.60f1 extraction. No `engine`: the pack takes Radical's own repair engine (`tools/recovered/engine`, Radical's `port_helpers` 1), a copy of the port's `tools/downgrade/repairs` that the port's rules are written against |
 | `rules` | the port's rules (`tools/downgrade/repairs/rules/*.cs`), then this repo's (`recovered/rules/*.cs`) |
-| `pass_sources` | `recovered/passes/Platform.cs`, `recovered/passes/ScenePreload.cs` |
+| `pass_sources` | `recovered/passes/Platform.cs`, `recovered/passes/ScenePreload.cs`, `recovered/passes/AtlasFastLoad.cs`, `recovered/passes/SpriteBatch.cs` |
 | `gate` | `recovered/gate.txt` |
-| Assembly-CSharp | every rule not named `InControl_*`; the passes `Platform` and `ScenePreload`; forbids `Steamworks` and P/Invokes into `steam_api*` |
+| Assembly-CSharp | every rule not named `InControl_*`; the passes `Platform`, `ScenePreload`, `AtlasFastLoad`, and `SpriteBatch`; forbids `Steamworks` and P/Invokes into `steam_api*` |
 | InControl | the rules named `InControl_*` (only with `--recovered InControl`); replaced by `recovered/incontrol`, against mscorlib, System, System.Core, netstandard, UnityEngine.CoreModule and UnityEngine.InputLegacyModule; Assembly-CSharp must bind to it |
 
-`recovered/build.py` runs Radical's `build.py` with that pack and this repo's `work/`, with `T2D_PORT` set. It finds Radical and the port as `scripts/locate.py` says: `RADICAL_ROOT` and `T2D_PORT`, or the sibling checkouts `../radical` and `../t2d-no-fate-vita`. Radical must have the API versions `scripts/locate.py` names (its `tools/api.json`: pipeline 4 and vita_target 9 here); `scripts/locate.py` loads Radical's `tools/port_locate.py` to check them (`port_helpers` 1). The wrapper prints which checkout it took, and writes this repo's, Radical's and the port's revisions to `work/recovered/sources.json`. `--pack` and `--work` are the wrapper's, and it refuses them in any spelling, abbreviations included. A clean x64 build takes about 6 minutes: about 1 minute to repair and link, and 2 minutes for each of the two il2cpp passes (the C++ object cache makes the second cheaper).
+`recovered/build.py` runs Radical's `build.py` with that pack and this repo's `work/`, with `T2D_PORT` set. It finds Radical and the port as `scripts/locate.py` says: `RADICAL_ROOT` and `T2D_PORT`, or the sibling checkouts `../radical` and `../t2d-no-fate-vita`. Radical must have the API versions `scripts/locate.py` names (its `tools/api.json`: `pipeline` 4 and `vita_target` 10 here); `scripts/locate.py` loads Radical's `tools/port_locate.py` to check them (`port_helpers` 1). The wrapper prints which checkout it took, and writes this repo's, Radical's and the port's revisions to `work/recovered/sources.json`. `--pack` and `--work` are the wrapper's, and it refuses them in any spelling, abbreviations included. A clean x64 build takes about 6 minutes: about 1 minute to repair and link, and 2 minutes for each of the two il2cpp passes (the C++ object cache makes the second cheaper).
 
 ```
 python -I recovered/build.py                                        # all stages, from the game
@@ -65,7 +65,7 @@ RADICAL_WINDOW=hidden RADICAL_AUDIO=null RADICAL_FIXED_DT=1 <radical>/build/radi
     --game-assembly work/recovered-build/x64/GameAssembly.dll --il2cpp-data work/recovered-build/x64/Data/il2cpp_data
 ```
 
-T2D's settings for il2cpp are Radical's defaults: null and bounds checks on, incremental GC at 3 ms; `--config Master` is ReleasePlus, T2D's. The game itself was built with MSVC 14.50, which the port has in `tools/external/msvc-14.50`; for behaviour the installed 14.44 is close enough. The port's `build_sigtest.py` `replay_msvc.py` can relink with 14.50 if a byte-level match is ever needed. The linked set holds 41 assemblies: the set the game ships minus `UnityEngine.dll`, `__Generated.dll` and `Steamworks.dll`. `--rewind-output` takes only an earlier recover stage's output with its provenance record (Radical's `docs/recovered.md`), after the ownership check on the install, and copies only Assembly-CSharp, InControl and the assemblies they reference, 15 of Rewind's 44. The port's own `work/recover/assemblies` has no such record, so it is refused: nothing in it says which build it came from. Rewind takes about 30 s here, so a fresh recover is the way.
+T2D's settings for il2cpp are Radical's defaults: null and bounds checks on, incremental GC at 3 ms; `--config Master` is ReleasePlus, T2D's. The game itself was built with MSVC 14.50, which the port has in `tools/external/msvc-14.50`; for behaviour the installed 14.44 is close enough. The port's `build_sigtest.py` `replay_msvc.py` can relink with 14.50 if a byte-level match is ever needed. The linked set holds 41 assemblies: the set the game ships minus `UnityEngine.dll`, `__Generated.dll` and `Steamworks.dll`. `--rewind-output` takes only an earlier recover stage's output with its provenance record (Radical's `docs/game-pack.md`), after the ownership check on the install, and copies only Assembly-CSharp, InControl and the assemblies they reference, 15 of Rewind's 44. The port's own `work/recover/assemblies` has no such record, so it is refused: nothing in it says which build it came from. Rewind takes about 30 s here, so a fresh recover is the way.
 
 The repair stage doesn't run the port's 2018.2 retargeting or its fold-back passes: Radical keeps Unity 6's engine and class libraries. Steamworks isn't repaired or built.
 
@@ -228,7 +228,7 @@ Off the game's paths, as the port found: `SaveStats.saveStats` (119 markers, the
 
 ## Comparison tooling
 
-Radical's: the icall trace (`RADICAL_ICALL_TRACE`), `tools/recovered/compare.py`, `disasm.py` and ILDump (Radical's `docs/recovered.md`, "Comparison tooling"). Run `compare.py` with `--work work` from this repo, so its output stays here.
+Radical's: the icall trace (`RADICAL_ICALL_TRACE`), `tools/recovered/compare.py`, `disasm.py` and ILDump (Radical's `docs/game-pack.md`). Run `compare.py` with `--work work` from this repo, so its output stays here.
 
 ## Divergences found
 

@@ -1,5 +1,5 @@
 """The Rewind output the frame table is read from, bound to the checked game build through Radical's recovery
-provenance (Radical's docs/recovered.md, "Pipeline"; docs/game-pack.md).
+provenance (Radical's docs/game-pack.md).
 
 Radical's recover stage, run with this repo's game pack (`python -I recovered/build.py recover`), writes
 work/recovered/rewind/assemblies and, beside it, provenance.json. The record names the pack, the build it checked

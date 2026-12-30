@@ -1,6 +1,6 @@
 # T2D's performance on PC: meshes, draws, start-up
 
-Moved from Radical's `docs/performance.md` on 2026-11-30; Radical keeps how the figures are taken. What T2D costs under Radical in memory, draw calls and CPU time, as input for the Vita budget, and what each change did to it. Numbers and descriptions only; the runs stay under `work/`.
+Historical PC baseline (moved from Radical on 2026-11-30). What T2D cost under Radical on PC in memory, draw calls and CPU time before the Vita atlas repack ([atlas-repack.md](atlas-repack.md)), `SpriteBatch`, and dynamic heap ([vita.md](vita.md), [vs-unity.md](vs-unity.md)). Numbers and descriptions only; the runs stay under `work/`.
 
 Measured on 2026-11-29: x64, D3D11, deterministic (`RADICAL_FIXED_DT=1`), hidden window, null audio, T2D 6000.0.60f1 from Steam. Level runs are `coverage/run_levels.py` here (14,400 frames of play unless noted; it was Radical's `tools/coverage/run_levels.py` then). "main" is 16deda9 plus the stats commit, which only adds log lines. Its `coverage/compare_runs.py` compares two sets of runs: screenshots byte for byte, and the figures below.
 
@@ -125,7 +125,7 @@ All 19 levels (14,400 frames of play, a screenshot every 400 frames) and the lev
 | Device buffers | one pair per mesh drawn (up to 1,350 + 1,349) | 3 vertex + 2 index |
 | Frame 100 ends | 2,927 ms | 1,815 ms |
 
-## What still dominates memory for the Vita
+## What dominated memory in that baseline (before Vita repack and `SpriteBatch`)
 
 From the final build's mem line, the same in every level:
 
