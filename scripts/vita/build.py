@@ -433,6 +433,16 @@ def run_console(a, radical, vpk=None):
     sys.exit(subprocess.run(lock + cmd, env=env).returncode)
 
 
+def find_bash(radical):
+    helper = Path(radical) / "tools" / "find_bash.py"
+    if helper.is_file():
+        spec = importlib.util.spec_from_file_location("radical_find_bash", helper)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.find_bash()
+    return shutil.which("bash")
+
+
 def run(a):
     radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)
     vpk_file = VPK
@@ -440,7 +450,7 @@ def run(a):
         sys.exit(f"no {vpk_file}: build it first (python -I scripts/vita/build.py)")
     if a.console:
         return run_console(a, radical, vpk=vpk_file)
-    bash = shutil.which("bash")
+    bash = find_bash(radical)
     if not bash:
         sys.exit("no bash on PATH (Git Bash runs Radical's tools/recovered/vita_emu.sh)")
     cmd = [bash, str(radical / "tools" / "recovered" / "vita_emu.sh"), "--vpk", str(vpk_file),

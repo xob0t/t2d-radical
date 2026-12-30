@@ -93,7 +93,7 @@ These are from the same runs: x64, D3D11, deterministic and hidden. They're the 
 | | Value |
 |---|---|
 | Live native objects | 4 GameObjects, 2 MonoBehaviours, 32 AudioSources, 930 AudioClips, 4 Shaders, 4 Materials, 13 Texture2Ds, 4 RenderTextures and **about 154,000 Meshes** (154,058 to 154,126) |
-| Meshes | The game makes them all at start: `BitmapData.CreateMultiMesh` builds four quads, one per flip, for every frame of every image. 22.3 MiB of CPU vertex and index data, and almost none ever gets device buffers (0.06 MiB). Our native `render::Mesh` is 648 bytes on x64 before its heap allocations (fourteen channel vectors and a submesh vector), so these objects alone cost an estimated 100 to 150 MiB of private memory. **On the Vita the Mesh object needs a compact form**, for example a small header with lazily allocated channels, or a quad fast path. At the current size it would take most of the console's memory. Measured since: 138.8 MiB, now 35.4 MiB with shared mesh data (`docs/performance.md`) |
+| Meshes | The game makes them all at start: `BitmapData.CreateMultiMesh` builds four quads, one per flip, for every frame of every image. 22.3 MiB of CPU vertex and index data, and almost none ever gets device buffers (0.06 MiB). In the 2026-11-29 baseline, `render::Mesh` was 648 bytes on x64 (138.8 MiB total), later reduced to 35.4 MiB with shared mesh data (`docs/performance.md`) and avoided on Vita by `SpriteBatch.cs` (`Radical.QuadBatch`). |
 | Textures | 13 Texture2Ds, 769.4 MiB on the device: the twelve 4096² RGBA32 atlases and one more. The CPU copies are freed after upload. RenderTextures: 4, 16.2 MiB |
 | GC heap | 31.1 MiB at the title, 32.5 MiB in every level. Used peaks at 21.9 to 23.5 MiB per level; the Vita port measured 20 to 23 MB of managed heap on the console |
 | Process | 1,207 to 1,275 MiB private, 407 to 473 MiB working set. Private bytes include the D3D11 driver's allocations behind the 770 MiB of textures |
@@ -104,7 +104,7 @@ These are from the same runs: x64, D3D11, deterministic and hidden. They're the 
 
 ## Audio
 
-No level has a silent second. The mix's median loudness is −16 to −11.6 dBFS. Every level's peaks pass full scale: 1.1 to 1.6 in most, 2.0 to 2.3 in Cyberdyne HQ level 7 and Future War 3. That comes from several loud effects at once, summed at unity gain, and our mixer has no limiter, like FMOD's default. On PC the float output clips in the device. **The Vita's 16-bit `sceAudioOut` path must clamp**, or add a limiter. The overall level hasn't been compared with Unity's own output.
+No level has a silent second. The mix's median loudness is −16 to −11.6 dBFS. Every level's peaks pass full scale: 1.1 to 1.6 in most, 2.0 to 2.3 in Cyberdyne HQ level 7 and Future War 3. That came from several loud effects at once, summed at unity gain before Radical added its 0 dBFS stereo output limiter and clamped 16-bit `sceAudioOut` output. The overall level hasn't been compared with Unity's own output.
 
 ## Saves
 
@@ -129,5 +129,4 @@ Not covered yet: story progress past a level's end (`storyLevelNumber > 0` and t
 
 - **Finishing levels by script.** The blind pattern gets each level through its opening and then stalls at a ladder, a drop or a door. Per-level routes, or a probe that reads the player's position and the level's state, would take runs to the end of each level, its boss and its results screen. Story progress across levels could then be checked too.
 - Modes not tried yet: Arcade, Infinite, Boss Rush, Mother of the Future, and the attract demos.
-- The Mesh memory above, before the Vita: about 154,000 objects with a 648-byte native header each.
-- Audio peaks above full scale, and a comparison of the overall level against Unity's.
+- Audio level comparison against Unity's own output.

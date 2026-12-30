@@ -1,6 +1,6 @@
 """Texture memory per level, from a pack.py run's report.json: the pages each of T2D's 19 levels draws from by the
 scene data (the port's scenes.json), their bytes as RGBA 4444 and as RGBA8, and the union with the level's
-briefing and HUD scenes it shares pages with. Levels in the order of Radical's tools/coverage (its docs/coverage.md).
+briefing and HUD scenes it shares pages with. Levels in the order of coverage/run_levels.py (docs/coverage.md).
 
 Usage: python -I -B tools/atlas-repack/levels.py [work/texture-pack/rgba4444/report.json]
 """

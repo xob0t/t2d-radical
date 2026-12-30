@@ -88,13 +88,23 @@ def script_b():
     return "\n".join(s) + "\n", f + 240
 
 
+def find_bash(radical):
+    helper = Path(radical) / "tools" / "find_bash.py"
+    if helper.is_file():
+        spec = importlib.util.spec_from_file_location("radical_find_bash", helper)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.find_bash() or "bash"
+    return shutil.which("bash") or "bash"
+
+
 def run(radical, held, name, script, frames, shots, args, clear, inner=False):
     out = OUT / name
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     (out / "input.txt").write_text(script, encoding="utf-8")
-    cmd = [shutil.which("bash") or "bash", str(radical / "tools" / "recovered" / "vita_emu.sh")]
+    cmd = [find_bash(radical), str(radical / "tools" / "recovered" / "vita_emu.sh")]
     if inner:
         cmd.append("--inner")
     cmd += ["--vpk", str(VPK), "--out", str(out), "--instance", str(args.instance), "--seconds", str(args.seconds),
