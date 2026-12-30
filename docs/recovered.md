@@ -228,7 +228,7 @@ Off the game's paths, as the port found: `SaveStats.saveStats` (119 markers, the
 
 ## Comparison tooling
 
-Radical's: the icall trace (`RADICAL_ICALL_TRACE`), `tools/recovered/compare.py`, `disasm.py` and ILDump (Radical's `docs/game-pack.md`). Run `compare.py` with `--work work` from this repo, so its output stays here.
+Radical's: the icall trace (`RADICAL_ICALL_TRACE`), `tools/recovered/compare.py`, `disasm.py` and ILDump (Radical's `docs/game-pack.md`). Note: `compare.py run` launches the shipped binary (which can relaunch Steam) and is historical only; use `compare.py diff` on existing captures, and keep outputs under `--work work`.
 
 ## Divergences found
 
